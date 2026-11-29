@@ -4,6 +4,8 @@
  * Upstream: https://github.com/elpapi42/pi-observational-memory (src/session-ledger/types.ts)
  * Modified: optional evidence timestamps and supersede annotations.
  */
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+
 export const OM_OBSERVATIONS_RECORDED = "om.observations.recorded";
 export const OM_OBSERVATIONS_COVERAGE = "om.observations.coverage";
 export const OM_OBSERVATIONS_UNANCHORED = "om.observations.unanchored";
@@ -54,7 +56,7 @@ export type Reflection = {
   tokenCount: number;
 };
 
-export type ObservationsRecordedEntryData = {
+export type ObservationsRecordedEntryData = WorkerDiagnostics & {
   observations: Observation[];
   coversUpToId: string;
   /** Delivered start of this batch. Legacy records omit it and use citation checks. */
@@ -73,18 +75,46 @@ export type ObservationsCoverageEntryData = {
  * claim, so no cursor or marker scan may advance on it — it only feeds the
  * observation pool (fold, preamble, reflector, dropper).
  */
-export type ObservationsUnanchoredEntryData = {
+export type ObservationsUnanchoredEntryData = WorkerDiagnostics & {
   observations: Observation[];
 };
 
-export type ReflectionsRecordedEntryData = {
+export type ReflectionsRecordedEntryData = WorkerDiagnostics & {
   reflections: Reflection[];
   coversUpToId: string;
 };
 
-export type ObservationsDroppedEntryData = {
+export type ObservationsDroppedEntryData = WorkerDiagnostics & {
   observationIds: string[];
   coversUpToId: string;
+};
+
+/**
+ * Provider usage aggregated over the run that produced an entry (or over the
+ * batches behind one merged entry). Diagnostics only: entry validators ignore
+ * it, and no worker prompt renderer reads it (#200).
+ */
+export type WorkerUsage = {
+  calls: number;
+  failedCalls: number;
+  durationMs: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  modelsTried: string[];
+};
+
+/**
+ * Diagnostic attribution for a memory entry. Optional throughout: legacy
+ * entries omit it, and malformed values must never invalidate the record.
+ */
+export type WorkerDiagnostics = {
+  /** Exact `<provider>/<id>` of the model that produced the entry. */
+  model?: string;
+  /** Pi thinking level used for the producing call. */
+  thinking?: ModelThinkingLevel;
+  usage?: WorkerUsage;
 };
 
 export type MemoryDetails = {
@@ -121,6 +151,25 @@ export function isMemoryId(value: unknown): value is string {
 
 function isTokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * A complete usage snapshot. Diagnostics are best-effort: a malformed value is
+ * simply not attached by the builders and never invalidates a memory record.
+ */
+export function isWorkerUsage(value: unknown): value is WorkerUsage {
+  if (!isPlainRecord(value)) return false;
+  return (
+    isTokenCount(value.calls) &&
+    isTokenCount(value.failedCalls) &&
+    isTokenCount(value.durationMs) &&
+    isTokenCount(value.input) &&
+    isTokenCount(value.output) &&
+    isTokenCount(value.cacheRead) &&
+    isTokenCount(value.cacheWrite) &&
+    Array.isArray(value.modelsTried) &&
+    value.modelsTried.every(isNonEmptyString)
+  );
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -282,17 +331,38 @@ export function isObservationsDroppedEntry(entry: Entry): entry is Entry & {
   );
 }
 
+/**
+ * Attach only well-formed diagnostics. A malformed value is dropped rather
+ * than written: the memory record stays valid either way.
+ */
+function withWorkerDiagnostics<T extends object>(
+  data: T,
+  diagnostics: WorkerDiagnostics | undefined,
+): T & WorkerDiagnostics {
+  if (!diagnostics) return data;
+  return {
+    ...data,
+    ...(isNonEmptyString(diagnostics.model) ? { model: diagnostics.model } : {}),
+    ...(isNonEmptyString(diagnostics.thinking) ? { thinking: diagnostics.thinking } : {}),
+    ...(isWorkerUsage(diagnostics.usage) ? { usage: diagnostics.usage } : {}),
+  };
+}
+
 export function buildObservationsRecordedData(
   observations: Observation[],
   coversUpToId: string,
   coversFromId?: string,
+  diagnostics?: WorkerDiagnostics,
 ): ObservationsRecordedEntryData | undefined {
   if (observations.length === 0 || !isNonEmptyString(coversUpToId)) return undefined;
-  return {
-    observations,
-    coversUpToId,
-    ...(isNonEmptyString(coversFromId) ? { coversFromId } : {}),
-  };
+  return withWorkerDiagnostics(
+    {
+      observations,
+      coversUpToId,
+      ...(isNonEmptyString(coversFromId) ? { coversFromId } : {}),
+    },
+    diagnostics,
+  );
 }
 
 export function buildObservationsCoverageData(
@@ -305,23 +375,26 @@ export function buildObservationsCoverageData(
 
 export function buildObservationsUnanchoredData(
   observations: Observation[],
+  diagnostics?: WorkerDiagnostics,
 ): ObservationsUnanchoredEntryData | undefined {
   if (observations.length === 0) return undefined;
-  return { observations };
+  return withWorkerDiagnostics({ observations }, diagnostics);
 }
 
 export function buildReflectionsRecordedData(
   reflections: Reflection[],
   coversUpToId: string,
+  diagnostics?: WorkerDiagnostics,
 ): ReflectionsRecordedEntryData | undefined {
   if (reflections.length === 0 || !isNonEmptyString(coversUpToId)) return undefined;
-  return { reflections, coversUpToId };
+  return withWorkerDiagnostics({ reflections, coversUpToId }, diagnostics);
 }
 
 export function buildObservationsDroppedData(
   observationIds: string[],
   coversUpToId: string,
+  diagnostics?: WorkerDiagnostics,
 ): ObservationsDroppedEntryData | undefined {
   if (observationIds.length === 0 || !isNonEmptyString(coversUpToId)) return undefined;
-  return { observationIds, coversUpToId };
+  return withWorkerDiagnostics({ observationIds, coversUpToId }, diagnostics);
 }

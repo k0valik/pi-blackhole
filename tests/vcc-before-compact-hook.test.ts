@@ -606,6 +606,122 @@ describe("unobserved safe deferral", () => {
   });
 });
 
+describe("unobserved overflow minimal fallback (#219)", () => {
+  const model = { contextWindow: 100_000, provider: "test", id: "test" };
+  const longRun = () => [
+    msg("m1", "user", "Run the autonomous task"),
+    msg("m2", "assistant", "step 1"),
+    msg("m3", "toolResult", "result 1"),
+    msg("m4", "assistant", "step 2"),
+    msg("m5", "toolResult", "result 2"),
+    msg("m6", "assistant", "step 3"),
+    msg("m7", "toolResult", "result 3"),
+    msg("m8", "assistant", "step 4"),
+    msg("m9", "toolResult", "result 4"),
+    msg("m10", "assistant", "step 5"),
+    msg("m11", "toolResult", "result 5"),
+    msg("m12", "assistant", "step 6"),
+  ];
+  const overflow = (entries: any[], piCut?: string) => {
+    const event = makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION);
+    event.reason = "overflow";
+    event.preparation.firstKeptEntryId = piCut;
+    event.preparation.settings = { reserveTokens: 1000, keepRecentTokens: 1000 };
+    return event;
+  };
+
+  test("falls back to Pi's minimal split-turn cut before yielding", () => {
+    const { pi, invoke, omRuntime, notifyCalls } = createMockPi(
+      { tailBehavior: "unobserved", contextPressureFallback: "vcc" },
+      model,
+    );
+    registerBeforeCompactHook(pi, omRuntime);
+
+    const result = invoke(overflow(longRun(), "m8"));
+
+    expect(result.compaction.firstKeptEntryId).toBe("m8");
+    expect(result.compaction.details.sourceMessageCount).toBeGreaterThan(0);
+    expect(notifyCalls.some((call) => call.msg.includes("minimal tail cut"))).toBe(true);
+  });
+
+  test("compacts all in-house when minimal has no Pi boundary", () => {
+    const { pi, invoke, omRuntime } = createMockPi(
+      { tailBehavior: "unobserved", contextPressureFallback: "vcc" },
+      model,
+    );
+    registerBeforeCompactHook(pi, omRuntime);
+
+    const result = invoke(overflow(longRun()));
+
+    expect(result.compaction.firstKeptEntryId).toBe("");
+    expect(result.compaction.details.sourceMessageCount).toBe(longRun().length);
+  });
+
+  test("still yields when minimal cannot make progress", () => {
+    const { pi, invoke, omRuntime, notifyCalls } = createMockPi(
+      { tailBehavior: "unobserved", contextPressureFallback: "vcc" },
+      model,
+    );
+    registerBeforeCompactHook(pi, omRuntime);
+
+    expect(invoke(overflow([msg("m1", "user"), msg("m2", "assistant")]))).toBeUndefined();
+    expect(notifyCalls.some((call) => call.msg.includes("yielding this compaction to Pi"))).toBe(
+      true,
+    );
+    expect(notifyCalls.some((call) => call.msg.includes("minimal tail cut"))).toBe(false);
+  });
+
+  test("does not use the minimal fallback outside overflow", () => {
+    const { pi, invoke, omRuntime, notifyCalls } = createMockPi(
+      { tailBehavior: "unobserved" },
+      model,
+    );
+    registerBeforeCompactHook(pi, omRuntime);
+    const event = makeEvent(longRun(), PI_VCC_COMPACT_INSTRUCTION);
+    event.reason = "threshold";
+
+    expect(invoke(event)).toEqual({ cancel: true });
+    expect(notifyCalls.some((call) => call.msg.includes("minimal tail cut"))).toBe(false);
+  });
+
+  test("keeps the unobserved cut when it can progress on overflow", () => {
+    const { pi, invoke, omRuntime } = createMockPi(
+      { tailBehavior: "unobserved", contextPressureFallback: "vcc" },
+      model,
+    );
+    registerBeforeCompactHook(pi, omRuntime);
+    const entries = [
+      msg("m1", "user", "old task"),
+      msg("m2", "assistant", "old response"),
+      {
+        id: "om1",
+        type: "custom",
+        customType: "om.observations.recorded",
+        data: {
+          coversUpToId: "m2",
+          observations: [
+            {
+              id: "aaaaaaaaaaaa",
+              content: "Completed old task",
+              timestamp: "2026-01-01T00:00:00Z",
+              relevance: "high",
+              tokenCount: 5,
+              sourceEntryIds: ["m1", "m2"],
+            },
+          ],
+        },
+      },
+      msg("m3", "user", "new task"),
+      msg("m4", "assistant", "work"),
+      msg("m5", "assistant", "more"),
+    ];
+
+    const result = invoke(overflow(entries, "m5"));
+
+    expect(result.compaction.firstKeptEntryId).toBe("m3");
+  });
+});
+
 test("unobserved successful compaction preserves raw tool output and continuity intent", () => {
   const { pi, invoke, omRuntime } = createMockPi(
     { tailBehavior: "unobserved", retainedToolOutputMaxTokens: 1 },

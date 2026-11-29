@@ -17,6 +17,7 @@ import type { ConfiguredModel } from "./config.js";
 import { debugLog, withDebugLogContext } from "./debug-log.js";
 import { type ResolveResult, type Runtime, type RuntimeGeneration } from "./runtime.js";
 import { withProviderAttributionHeaders } from "./provider-stream.js";
+import { workerCacheKey } from "./worker-cache-key.js";
 import { runWorkerAttempt, WorkerAttemptTimeoutError } from "./worker-attempt.js";
 import {
   getDiscardedCount,
@@ -93,7 +94,9 @@ import {
   type Entry,
   type Observation,
   type Reflection,
+  type WorkerUsage,
 } from "./ledger/index.js";
+import { WorkerUsageTracker, modelIdentity, workerDiagnostics } from "./worker-usage.js";
 
 export type ResolvedModel = Extract<ResolveResult, { ok: true }>;
 
@@ -984,6 +987,7 @@ function handleWorkerErrorAfterClose(args: {
   resolved: ResolvedModel;
   stageModelForThinking: ConfiguredModel | undefined;
   coverageId: string | undefined;
+  usage?: WorkerUsage;
 }): void {
   const {
     runtime,
@@ -995,6 +999,7 @@ function handleWorkerErrorAfterClose(args: {
     resolved,
     stageModelForThinking,
     coverageId,
+    usage,
   } = args;
   const afterClose = new Error(workerStreamErrorMessage(worker, errorText));
   const deterministic = isDeterministicError(afterClose);
@@ -1015,12 +1020,14 @@ function handleWorkerErrorAfterClose(args: {
       error: errorText,
       deterministic,
       coversUpToId: coverageId,
+      usage,
     });
   } else {
     debugLog("reflector.error_after_close", {
       error: errorText,
       deterministic,
       observationCoverageId: coverageId,
+      usage,
     });
   }
   if (deterministic) {
@@ -1048,9 +1055,26 @@ function handleWorkerErrorAfterClose(args: {
   }
 }
 
+/**
+ * Run one worker stage with a stage-cycle usage tracker. The tracker feeds the
+ * `worker.usage` debug summary (including failed and empty runs); ledger
+ * entries receive a per-run snapshot from the caller instead.
+ */
+async function withWorkerUsage<T>(
+  stage: "observer" | "reflector" | "dropper",
+  run: (usage: WorkerUsageTracker) => Promise<T>,
+): Promise<T> {
+  const usage = new WorkerUsageTracker();
+  try {
+    return await run(usage);
+  } finally {
+    debugLog("worker.usage", { stage, usage: usage.snapshot() });
+  }
+}
+
 // ── Observer stage (with fallback) ──────────────────────────────────────────
 
-export async function runObserverStage(
+export function runObserverStage(
   pi: ExtensionAPI,
   runtime: Runtime,
   ctx: ConsolidationCtx,
@@ -1059,6 +1083,34 @@ export async function runObserverStage(
   drain = false,
   drainRemaining: number = OBSERVER_DRAIN_MAX_BATCHES,
   options?: { dueAfterTokens: number; maxAttempts: number; maxTurns: number; signal: AbortSignal },
+): Promise<StageOutcome> {
+  return withWorkerUsage("observer", (usage) =>
+    runObserverStageBody(
+      pi,
+      runtime,
+      ctx,
+      generation,
+      resolveModel,
+      drain,
+      drainRemaining,
+      options,
+      usage,
+    ),
+  );
+}
+
+async function runObserverStageBody(
+  pi: ExtensionAPI,
+  runtime: Runtime,
+  ctx: ConsolidationCtx,
+  generation: RuntimeGeneration,
+  resolveModel: (stage: "observer") => Promise<ResolvedModel | undefined>,
+  drain: boolean,
+  drainRemaining: number,
+  options:
+    | { dueAfterTokens: number; maxAttempts: number; maxTurns: number; signal: AbortSignal }
+    | undefined,
+  stageUsage: WorkerUsageTracker,
 ): Promise<StageOutcome> {
   if (options)
     generation = { ...generation, signal: AbortSignal.any([generation.signal, options.signal]) };
@@ -1135,7 +1187,19 @@ export async function runObserverStage(
   const continueSources = (): StageOutcome | Promise<StageOutcome> => {
     if (options || drainRemaining <= 0) return "continue";
     if (!coversUpToId || coversUpToId === lastSourceEntryId) return "continue";
-    return runObserverStage(pi, runtime, ctx, generation, resolveModel, true, drainRemaining - 1);
+    // Share the stage tracker across drain batches so the debug summary
+    // covers the whole stage cycle; each entry keeps its own run snapshot.
+    return runObserverStageBody(
+      pi,
+      runtime,
+      ctx,
+      generation,
+      resolveModel,
+      true,
+      drainRemaining - 1,
+      undefined,
+      stageUsage,
+    );
   };
   let chunkTokens = estimateStringTokens(chunk);
   // Issue #110 follow-up: expose the post-cap size on the normal path (the
@@ -1405,6 +1469,18 @@ export async function runObserverStage(
       ctx.ui,
       `Observational memory: observer running on ~${chunkTokens.toLocaleString()}-token chunk (of ${effectiveTokens.toLocaleString()} accumulated)`,
     );
+
+    // Candidate provenance is captured during resolution so a settings reload
+    // cannot change which model config owns this attempt.
+    const stageModelForThinking =
+      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
+    const thinking = stageThinkingLevel(runtime, "observer", stageModelForThinking);
+    debugLog("model.resolved", {
+      stage: "observer",
+      model: modelIdentity(resolved.model as any),
+      source: resolved.source,
+      thinking,
+    });
     debugLog("observer.start", {
       tokens,
       maxChunkTokens,
@@ -1416,12 +1492,9 @@ export async function runObserverStage(
       sourceEntryCount: sourceEntryIds.length,
       priorReflections: priorReflections.length,
       priorObservations: priorObservations.length,
+      model: modelIdentity(resolved.model as any),
+      thinking,
     });
-
-    // Candidate provenance is captured during resolution so a settings reload
-    // cannot change which model config owns this attempt.
-    const stageModelForThinking =
-      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
 
     // Check if the full estimated prompt fits in the model's context window:
     // chunk + rendered preamble + measured static overhead (system, the one
@@ -1470,6 +1543,12 @@ export async function runObserverStage(
       continue;
     }
 
+    // Provider usage for the run that produces this attempt's output. Only
+    // this run's snapshot reaches a ledger entry; stageUsage keeps the
+    // stage-cycle aggregate for the debug summary.
+    const runUsage = new WorkerUsageTracker();
+    stageUsage.recordModel(resolved.model as any);
+    runUsage.recordModel(resolved.model as any);
     try {
       attempt += 1;
       const { runObserver } = await import("./agents/observer/agent.js");
@@ -1500,7 +1579,12 @@ export async function runObserverStage(
             signal,
             modelRegistry: ctx.modelRegistry,
             sessionId,
+            cacheKey: workerCacheKey("observer", sessionId),
             cacheRetention: runtime.config.cacheRetention,
+            onUsage: (call) => {
+              stageUsage.recordCall(call);
+              runUsage.recordCall(call);
+            },
           }),
       );
       if (!runtime.isGenerationActive(generation)) return "abort";
@@ -1527,6 +1611,7 @@ export async function runObserverStage(
           resolved,
           stageModelForThinking,
           coverageId: coversUpToId,
+          usage: runUsage.snapshot(),
         });
       }
 
@@ -1566,7 +1651,8 @@ export async function runObserverStage(
           return true;
         });
         const unanchoredCount = freshObservations.length;
-        const unanchoredData = buildObservationsUnanchoredData(freshObservations);
+        const diagnostics = workerDiagnostics(resolved.model as any, thinking, runUsage);
+        const unanchoredData = buildObservationsUnanchoredData(freshObservations, diagnostics);
         const unanchoredCitedIds = [
           ...new Set(freshObservations.flatMap((o) => o.sourceEntryIds ?? [])),
         ];
@@ -1577,6 +1663,7 @@ export async function runObserverStage(
               count: unanchoredCount,
               citedIds: unanchoredCitedIds,
               sessionId,
+              ...diagnostics,
             });
           } else {
             if (!appendEntry(pi, runtime, generation, OM_OBSERVATIONS_UNANCHORED, unanchoredData))
@@ -1584,6 +1671,7 @@ export async function runObserverStage(
             debugLog("observer.unanchored_kept", {
               count: unanchoredCount,
               citedIds: unanchoredCitedIds,
+              ...diagnostics,
             });
           }
           // Fresh ids already joined the shared seen set in the filter above,
@@ -1650,10 +1738,12 @@ export async function runObserverStage(
         }
         const coverageId: string = result.partialCoverageId ?? coversUpToId;
         const deliveredFromId = sourceEntryIds[0];
+        const diagnostics = workerDiagnostics(resolved.model as any, thinking, runUsage);
         const data = buildObservationsRecordedData(
           result.observations,
           coverageId,
           deliveredFromId,
+          diagnostics,
         );
         if (!data) {
           return "continue";
@@ -1663,6 +1753,7 @@ export async function runObserverStage(
           observationTokens: result.observations.reduce((s: number, o: any) => s + o.tokenCount, 0),
           coversUpToId: coverageId,
           ...(result.partialCoverageId ? { partial: true, chunkCoversUpToId: coversUpToId } : {}),
+          ...diagnostics,
         });
         if (isManualMode(runtime.config)) {
           savePendingObservation(sessionId, { coversUpToId: coverageId, data });
@@ -1719,7 +1810,11 @@ export async function runObserverStage(
           ? "info"
           : "warning"
         : "warning";
-      debugLog("observer.empty", { coversUpToId, reason: reason?.kind });
+      debugLog("observer.empty", {
+        coversUpToId,
+        reason: reason?.kind,
+        ...workerDiagnostics(resolved.model as any, thinking, runUsage),
+      });
       if (result.coverageComplete === true && sourceEntryIds[0]) {
         const coverage = buildObservationsCoverageData(sourceEntryIds[0], coversUpToId);
         if (!coverage) return "continue";
@@ -1840,6 +1935,7 @@ export async function runObserverStage(
         cooldownWorthy: isCooldownWorthyError(error),
         // Records written before a stream error and discarded with the run.
         discardedCount: getDiscardedCount(error),
+        usage: runUsage.snapshot(),
       });
       // A timed-out session model has no candidate config to cool down, so
       // the loop would re-resolve the same stalled model and burn the full
@@ -1990,12 +2086,25 @@ function computeReflectorInput(
 
 // ── Reflector stage (with fallback) ─────────────────────────────────────────
 
-export async function runReflectorStage(
+export function runReflectorStage(
   pi: ExtensionAPI,
   runtime: Runtime,
   ctx: ConsolidationCtx,
   generation: RuntimeGeneration,
   resolveModel: (stage: "reflector") => Promise<ResolvedModel | undefined>,
+): Promise<ReflectorStageResult> {
+  return withWorkerUsage("reflector", (usage) =>
+    runReflectorStageBody(pi, runtime, ctx, generation, resolveModel, usage),
+  );
+}
+
+async function runReflectorStageBody(
+  pi: ExtensionAPI,
+  runtime: Runtime,
+  ctx: ConsolidationCtx,
+  generation: RuntimeGeneration,
+  resolveModel: (stage: "reflector") => Promise<ResolvedModel | undefined>,
+  stageUsage: WorkerUsageTracker,
 ): Promise<ReflectorStageResult> {
   if (!runtime.isGenerationActive(generation)) return { outcome: "abort", sameRunReflections: [] };
   let entries: Entry[];
@@ -2075,7 +2184,12 @@ export async function runReflectorStage(
     reflections: Reflection[] | undefined,
     errorText: string | undefined,
     resolved: ResolvedModel,
+    runUsage: WorkerUsageTracker,
   ): ReflectorStageResult => {
+    const stageModelForThinking =
+      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
+    const thinking = stageThinkingLevel(runtime, "reflector", stageModelForThinking);
+    const diagnostics = workerDiagnostics(resolved.model as any, thinking, runUsage);
     if (errorText) {
       handleWorkerErrorAfterClose({
         runtime,
@@ -2085,9 +2199,9 @@ export async function runReflectorStage(
         keptNoun: "completed review",
         errorText,
         resolved,
-        stageModelForThinking:
-          resolved.source === "candidate" ? resolved.candidateConfig : undefined,
+        stageModelForThinking,
         coverageId: observationCoverageId,
+        usage: runUsage.snapshot(),
       });
     }
     if (!reflections || reflections.length === 0) {
@@ -2102,11 +2216,17 @@ export async function runReflectorStage(
       runtime.advanceCursor("reflector", entries.at(-1)?.id ?? "unknown", "empty");
       return { outcome: "continue", sameRunReflections: [] };
     }
-    const data = buildReflectionsRecordedData(reflections, observationCoverageId);
+    const data = buildReflectionsRecordedData(reflections, observationCoverageId, diagnostics);
     if (!data) {
       runtime.advanceCursor("reflector", observationCoverageId, "empty");
       return { outcome: "continue", sameRunReflections: [] };
     }
+    debugLog("reflector.records", {
+      count: reflections.length,
+      reflectionTokens: reflections.reduce((s, r) => s + r.tokenCount, 0),
+      coversUpToId: observationCoverageId,
+      ...diagnostics,
+    });
     if (isManualMode(runtime.config)) {
       savePendingReflection(sessionId, {
         coversUpToId: data.coversUpToId,
@@ -2141,6 +2261,11 @@ export async function runReflectorStage(
     const bestModel = best.resolved.model as any;
     const stageModelForBatch =
       best.resolved.source === "candidate" ? best.resolved.candidateConfig : undefined;
+    const batchThinking = stageThinkingLevel(runtime, "reflector", stageModelForBatch);
+    // Every batch contributes to the single entry committed below, so this
+    // tracker aggregates the calls that produced that entry (including
+    // split retries); stageUsage keeps the whole stage cycle for the log.
+    const batchUsage = new WorkerUsageTracker();
     // New reflections travel whole in every batch, so they ride in the fixed
     // per-batch overhead alongside the summaries (mirroring the normal-path
     // fit-check, which prices them inside newItemsTokens).
@@ -2274,8 +2399,11 @@ export async function runReflectorStage(
         batchCount: planned.length,
         batchObsCount: batch.length,
         model: `${bestModel.provider}/${bestModel.id}`,
+        thinking: batchThinking,
       });
       try {
+        stageUsage.recordModel(bestModel);
+        batchUsage.recordModel(bestModel);
         const { runReflector } = await import("./agents/reflector/agent.js");
         const result = await runWorkerAttempt(
           "reflector",
@@ -2302,7 +2430,12 @@ export async function runReflectorStage(
               signal,
               modelRegistry: ctx.modelRegistry,
               sessionId,
+              cacheKey: workerCacheKey("reflector", sessionId),
               cacheRetention: runtime.config.cacheRetention,
+              onUsage: (call) => {
+                stageUsage.recordCall(call);
+                batchUsage.recordCall(call);
+              },
             }),
         );
         if (!runtime.isGenerationActive(generation))
@@ -2341,7 +2474,12 @@ export async function runReflectorStage(
         return voidBatchedRun(error);
       }
     }
-    return commitReflectorResult(merged.length > 0 ? merged : undefined, firstError, best.resolved);
+    return commitReflectorResult(
+      merged.length > 0 ? merged : undefined,
+      firstError,
+      best.resolved,
+      batchUsage,
+    );
   };
 
   // Largest-window model resolved so far (shrink target) and whether any
@@ -2367,22 +2505,30 @@ export async function runReflectorStage(
       return { outcome: "abort", sameRunReflections: [] };
     }
 
+    // Candidate provenance is captured during resolution so a settings reload
+    // cannot change which model config owns this attempt.
+    const stageModelForThinking =
+      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
+    const thinking = stageThinkingLevel(runtime, "reflector", stageModelForThinking);
+    debugLog("model.resolved", {
+      stage: "reflector",
+      model: modelIdentity(resolved.model as any),
+      source: resolved.source,
+      thinking,
+    });
     debugLog("reflector.start", {
       tokens: input.effectiveReflectionTokens,
       inputTokens: input.reflectorInputTokens,
       newObsCount: input.newObservations.length,
       newRefCount: input.newReflections.length,
+      model: modelIdentity(resolved.model as any),
+      thinking,
     });
     runtime.tryEmitWorkerInfo(
       ctx.hasUI,
       ctx.ui,
       `Observational memory: reflector running (~${input.effectiveReflectionTokens.toLocaleString()} tokens accumulated, ~${input.reflectorInputTokens.toLocaleString()}-token input)`,
     );
-
-    // Candidate provenance is captured during resolution so a settings reload
-    // cannot change which model config owns this attempt.
-    const stageModelForThinking =
-      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
 
     // Check if the full estimated prompt fits in the model's context window:
     // new items + actual (capped) summaries + measured static overhead
@@ -2426,6 +2572,9 @@ export async function runReflectorStage(
       continue;
     }
 
+    const runUsage = new WorkerUsageTracker();
+    stageUsage.recordModel(resolved.model as any);
+    runUsage.recordModel(resolved.model as any);
     try {
       attempt += 1;
       const { runReflector } = await import("./agents/reflector/agent.js");
@@ -2458,13 +2607,18 @@ export async function runReflectorStage(
             signal,
             modelRegistry: ctx.modelRegistry,
             sessionId,
+            cacheKey: workerCacheKey("reflector", sessionId),
             cacheRetention: runtime.config.cacheRetention,
+            onUsage: (call) => {
+              stageUsage.recordCall(call);
+              runUsage.recordCall(call);
+            },
           }),
       );
       if (!runtime.isGenerationActive(generation))
         return { outcome: "abort", sameRunReflections: [] };
 
-      return commitReflectorResult(result.reflections, result.errorAfterClose, resolved);
+      return commitReflectorResult(result.reflections, result.errorAfterClose, resolved, runUsage);
     } catch (error) {
       if (!runtime.isGenerationActive(generation))
         return { outcome: "abort", sameRunReflections: [] };
@@ -2524,6 +2678,7 @@ export async function runReflectorStage(
         cooldownWorthy: isCooldownWorthyError(error),
         // Reflections recorded before the run failed and discarded with it.
         discardedCount: getDiscardedCount(error),
+        usage: runUsage.snapshot(),
       });
       // A timed-out session model has no candidate config to cool down, so
       // retrying would stall on the same model for the full deadline again. A
@@ -2644,7 +2799,7 @@ function computeDropperInput(
   };
 }
 
-export async function runDropperStage(
+export function runDropperStage(
   pi: ExtensionAPI,
   runtime: Runtime,
   ctx: ConsolidationCtx,
@@ -2652,6 +2807,30 @@ export async function runDropperStage(
   resolveModel: (stage: "dropper") => Promise<ResolvedModel | undefined>,
   sameRunReflections: Reflection[],
   sameRunReflectionCoverageId: string | undefined,
+): Promise<StageOutcome> {
+  return withWorkerUsage("dropper", (usage) =>
+    runDropperStageBody(
+      pi,
+      runtime,
+      ctx,
+      generation,
+      resolveModel,
+      sameRunReflections,
+      sameRunReflectionCoverageId,
+      usage,
+    ),
+  );
+}
+
+async function runDropperStageBody(
+  pi: ExtensionAPI,
+  runtime: Runtime,
+  ctx: ConsolidationCtx,
+  generation: RuntimeGeneration,
+  resolveModel: (stage: "dropper") => Promise<ResolvedModel | undefined>,
+  sameRunReflections: Reflection[],
+  sameRunReflectionCoverageId: string | undefined,
+  stageUsage: WorkerUsageTracker,
 ): Promise<StageOutcome> {
   if (!runtime.isGenerationActive(generation)) return "abort";
   let entries: Entry[];
@@ -2764,7 +2943,15 @@ export async function runDropperStage(
 
   // Shared commit tail: normal and batched runs both advance the cursor at
   // most once, after all work for this invocation is done.
-  const commitDropperResult = (droppedIds: string[] | undefined): StageOutcome => {
+  const commitDropperResult = (
+    droppedIds: string[] | undefined,
+    resolved: ResolvedModel,
+    runUsage: WorkerUsageTracker,
+  ): StageOutcome => {
+    const stageModelForThinking =
+      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
+    const thinking = stageThinkingLevel(runtime, "dropper", stageModelForThinking);
+    const diagnostics = workerDiagnostics(resolved.model as any, thinking, runUsage);
     const latestReflectionCoverageId = isManualMode(runtime.config)
       ? input.pending?.reflection?.coversUpToId
       : latestCoverageMarkerId(entries, OM_REFLECTIONS_RECORDED);
@@ -2776,9 +2963,14 @@ export async function runDropperStage(
     );
     const data =
       coversUpToId && droppedIds
-        ? buildObservationsDroppedData(droppedIds, coversUpToId)
+        ? buildObservationsDroppedData(droppedIds, coversUpToId, diagnostics)
         : undefined;
     if (data && coversUpToId) {
+      debugLog("dropper.records", {
+        count: data.observationIds.length,
+        coversUpToId,
+        ...diagnostics,
+      });
       if (isManualMode(runtime.config)) {
         savePendingDropped(sessionId, { coversUpToId, data });
       } else {
@@ -2818,6 +3010,11 @@ export async function runDropperStage(
     const bestModel = best.resolved.model as any;
     const stageModelForBatch =
       best.resolved.source === "candidate" ? best.resolved.candidateConfig : undefined;
+    const batchThinking = stageThinkingLevel(runtime, "dropper", stageModelForBatch);
+    // Every batch contributes to the single entry committed below, so this
+    // tracker aggregates the calls that produced that entry; stageUsage keeps
+    // the whole stage cycle for the log.
+    const batchUsage = new WorkerUsageTracker();
     // Pool-wide pressure basis (stored counts, the same basis the trigger
     // and the agent use): every batch quotes these numbers.
     const poolTokens = input.newObservations.reduce(
@@ -2837,7 +3034,7 @@ export async function runDropperStage(
     // pool and config alone (stored counts, pool budget, threshold), never
     // from a window, so a later larger model cannot change it — only a pool
     // change (new signature) re-arms the run.
-    if (globalMaxDrops <= 0) return commitDropperResult(undefined);
+    if (globalMaxDrops <= 0) return commitDropperResult(undefined, best.resolved, batchUsage);
     const batchFixedOverhead =
       input.summaryTokens +
       dropperReflectionsTokens +
@@ -2963,8 +3160,11 @@ export async function runDropperStage(
         batchCount: planned.length,
         batchCandidateCount: batch.length,
         model: `${bestModel.provider}/${bestModel.id}`,
+        thinking: batchThinking,
       });
       try {
+        stageUsage.recordModel(bestModel);
+        batchUsage.recordModel(bestModel);
         const { runDropper } = await import("./agents/dropper/agent.js");
         const proposed = await runWorkerAttempt(
           "dropper",
@@ -2991,7 +3191,12 @@ export async function runDropperStage(
               signal,
               modelRegistry: ctx.modelRegistry,
               sessionId,
+              cacheKey: workerCacheKey("dropper", sessionId),
               cacheRetention: runtime.config.cacheRetention,
+              onUsage: (call) => {
+                stageUsage.recordCall(call);
+                batchUsage.recordCall(call);
+              },
             }),
         );
         if (!runtime.isGenerationActive(generation)) return "abort";
@@ -3035,7 +3240,11 @@ export async function runDropperStage(
       globalMaxDrops,
       input.reflectionsForDropper,
     );
-    return commitDropperResult(selected.length > 0 ? selected : undefined);
+    return commitDropperResult(
+      selected.length > 0 ? selected : undefined,
+      best.resolved,
+      batchUsage,
+    );
   };
 
   // Largest-window model resolved so far (shrink target) and whether any
@@ -3060,16 +3269,29 @@ export async function runDropperStage(
       return "abort";
     }
 
+    // Candidate provenance is captured during resolution so a settings reload
+    // cannot change which model config owns this attempt.
+    const stageModelForThinking =
+      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
+    const thinking = stageThinkingLevel(runtime, "dropper", stageModelForThinking);
+    debugLog("model.resolved", {
+      stage: "dropper",
+      model: modelIdentity(resolved.model as any),
+      source: resolved.source,
+      thinking,
+    });
+    debugLog("dropper.start", {
+      tokens: input.effectiveDropTokens,
+      inputTokens: input.dropperInputTokens,
+      candidateCount: input.newObservations.length,
+      model: modelIdentity(resolved.model as any),
+      thinking,
+    });
     runtime.tryEmitWorkerInfo(
       ctx.hasUI,
       ctx.ui,
       `Observational memory: dropper running (~${input.effectiveDropTokens.toLocaleString()} tokens accumulated, ~${input.dropperInputTokens.toLocaleString()}-token input)`,
     );
-
-    // Candidate provenance is captured during resolution so a settings reload
-    // cannot change which model config owns this attempt.
-    const stageModelForThinking =
-      resolved.source === "candidate" ? resolved.candidateConfig : undefined;
 
     // Check if the full estimated prompt fits in the model's context window:
     // candidates + reflections + actual (capped) summary + measured static
@@ -3116,6 +3338,9 @@ export async function runDropperStage(
       continue;
     }
 
+    const runUsage = new WorkerUsageTracker();
+    stageUsage.recordModel(resolved.model as any);
+    runUsage.recordModel(resolved.model as any);
     try {
       attempt += 1;
       const { runDropper } = await import("./agents/dropper/agent.js");
@@ -3146,11 +3371,16 @@ export async function runDropperStage(
             signal,
             modelRegistry: ctx.modelRegistry,
             sessionId,
+            cacheKey: workerCacheKey("dropper", sessionId),
             cacheRetention: runtime.config.cacheRetention,
+            onUsage: (call) => {
+              stageUsage.recordCall(call);
+              runUsage.recordCall(call);
+            },
           }),
       );
       if (!runtime.isGenerationActive(generation)) return "abort";
-      return commitDropperResult(droppedIds);
+      return commitDropperResult(droppedIds, resolved, runUsage);
     } catch (error) {
       if (!runtime.isGenerationActive(generation)) return "abort";
       if (isStaleExtensionContextError(error)) {
@@ -3209,6 +3439,7 @@ export async function runDropperStage(
         cooldownWorthy: isCooldownWorthyError(error),
         // Drop candidates recorded before the run failed and discarded with it.
         discardedCount: getDiscardedCount(error),
+        usage: runUsage.snapshot(),
       });
       // A timed-out session model has no candidate config to cool down, so
       // retrying would stall on the same model for the full deadline again. A

@@ -84,6 +84,7 @@ async function runStage(model: { provider: string; id: string }, headers = {}) {
   return runObserverSpy.mock.calls[0]![0] as {
     headers?: Record<string, string>;
     sessionId?: string;
+    cacheKey?: string;
   };
 }
 
@@ -117,5 +118,16 @@ describe("stage session headers follow the stage's own resolved provider", () =>
   test("openrouter stage still threads the session id for future providers", async () => {
     const arg = await runStage({ provider: "openrouter", id: "m" });
     expect(arg.sessionId).toBe(SESSION_ID);
+  });
+
+  test("observer stage scopes the prompt-cache key to the session", async () => {
+    const arg = await runStage({ provider: "openrouter", id: "m" });
+    expect(arg.cacheKey).toBe(`om:observer:${SESSION_ID}`);
+  });
+
+  test("namespaced cache key leaves OpenCode attribution on the raw session id", async () => {
+    const arg = await runStage({ provider: "opencode-go", id: "m" });
+    expect(arg.cacheKey).toBe(`om:observer:${SESSION_ID}`);
+    expect(arg.headers?.["x-opencode-session"]).toBe(SESSION_ID);
   });
 });

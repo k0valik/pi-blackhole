@@ -49,6 +49,11 @@ import {
   WorkerStreamError,
   workerStreamErrorMessage,
 } from "../../retryable-error.js";
+import {
+  captureStreamEventUsage,
+  type UsageCaptureState,
+  type WorkerCallUsage,
+} from "../../worker-usage.js";
 
 interface RunReflectorArgs {
   supersedesEnabled?: boolean;
@@ -84,12 +89,20 @@ interface RunReflectorArgs {
   /** Model registry for streamSimple resolution (custom providers, OAuth). */
   modelRegistry?: any;
   /**
-   * Pi session id, forwarded through standard stream options
-   * (`SimpleStreamOptions.sessionId`). agentLoop spreads the full config into
-   * stream opts, so the bridge can derive provider-required headers (e.g.
-   * OpenCode `x-opencode-session`) without per-provider branching upstream.
+   * Raw Pi session id, used as the stream cache/routing key only when no
+   * explicit `cacheKey` is supplied. Consolidation stages pass it for
+   * provider attribution (e.g. OpenCode `x-opencode-session`), which they
+   * pre-merge into `headers` from this same raw value.
    */
   sessionId?: string;
+  /**
+   * Prompt-cache/routing key forwarded as `SimpleStreamOptions.sessionId`.
+   * pi-ai maps it to OpenAI `prompt_cache_key` and Anthropic/OpenRouter
+   * session-affinity headers; consolidation scopes it per worker stage and
+   * session (`workerCacheKey`). It does not affect attribution headers, which
+   * are pre-merged from the raw session id. Wins over `sessionId`.
+   */
+  cacheKey?: string;
   /**
    * Provider-neutral prompt-cache retention preference
    * (`SimpleStreamOptions.cacheRetention`). Unset defers to pi's effective
@@ -97,6 +110,8 @@ interface RunReflectorArgs {
    * support.
    */
   cacheRetention?: CacheRetention;
+  /** Provider usage callback for each assistant call in this run. Diagnostics only. */
+  onUsage?: (usage: WorkerCallUsage) => void;
 }
 
 function joinOrEmpty(items: string[]): string {
@@ -329,12 +344,13 @@ export async function runReflector(args: RunReflectorArgs): Promise<ReflectorRes
         // case this guard prevents.
         Math.max(1, Math.floor(args.maxOutputTokens))
       : boundedMaxTokens(model, AGENT_LOOP_MAX_TOKENS);
+  const streamSessionId = args.cacheKey ?? args.sessionId;
   const config: AgentLoopConfig & ProviderFetchOption & LegacyTurnCapOption = {
     model,
     apiKey,
     headers,
     env,
-    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(streamSessionId ? { sessionId: streamSessionId } : {}),
     ...(args.cacheRetention ? { cacheRetention: args.cacheRetention } : {}),
     ...(providerFetch ? { fetch: providerFetch } : {}),
     maxTokens: maxOutputTokens,
@@ -357,8 +373,10 @@ export async function runReflector(args: RunReflectorArgs): Promise<ReflectorRes
   const stream = loop(prompts, context, config, signal, streamFn);
   let agentError: string | undefined;
   let failureKind: string | undefined;
+  const usageState: UsageCaptureState = { sawTurnEndUsage: false };
   try {
     for await (const event of stream) {
+      captureStreamEventUsage(event, usageState, args.onUsage);
       // Tool execution collects records.
       if (event.type === "agent_end") {
         const msgs = ((event as any).messages || []) as Array<{
