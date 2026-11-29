@@ -94,15 +94,41 @@ Identifies the *safest* active observations to remove from compacted memory; the
 
 ## Session ledger
 
-The session ledger stores observations and reflections as custom entries appended to the Pi branch. Three custom types are used:
+The session ledger stores observations and reflections as custom entries appended to the Pi branch. The main custom types are:
 
 | Custom type | Constant | Contents |
 |-------------|----------|----------|
 | `om.observations.recorded` | `OM_OBSERVATIONS_RECORDED` | `Observation[]` + `coversUpToId` |
 | `om.reflections.recorded` | `OM_REFLECTIONS_RECORDED` | `Reflection[]` + `coversUpToId` |
 | `om.observations.dropped` | `OM_OBSERVATIONS_DROPPED` | `observationIds[]` + `coversUpToId` (tombstones) |
+| `om.observations.unanchored` | `OM_OBSERVATIONS_UNANCHORED` | `Observation[]` (coverage-inert) |
 
 Types defined in [[src/om/ledger/types.ts]]. Each observation and reflection has a 12-char hex identifier. Type guards (`isObservation`, `isReflection`, etc.) validate data shape.
+
+### Worker diagnostics on entries
+
+Memory entries may carry optional, entry-level worker diagnostics in the same `data` payload as the content fields:
+
+```typescript
+{
+  model?: string;    // exact "<provider>/<id>" that produced the entry
+  thinking?: ModelThinkingLevel;
+  usage?: {
+    calls: number;
+    failedCalls: number;
+    durationMs: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    modelsTried: string[]; // ordered, deduplicated "<provider>/<id>"
+  };
+}
+```
+
+The fields are attached when a stage commits the result, so a fallback chain names the run that actually produced the entry rather than a stage-wide "last model" guess. A batched reflector/dropper run aggregates the calls that produced its single merged entry; the `worker.usage` debug event keeps the full stage-cycle aggregate (including failed attempts and the observer's in-run drain batches).
+
+This metadata is diagnostic only: `foldLedger` reads the `observations`, `reflections` and `observationIds` arrays, and the preamble/reflector/dropper renderers read content fields, so diagnostics never become part of an `Observation`/`Reflection` record and never enter a worker prompt. Legacy entries omit the fields; malformed values are ignored by the record validators and are dropped at write time rather than invalidating a memory record. `isWorkerUsage` validates a complete usage snapshot where one is actually consumed.
 
 ### Ledger folding
 

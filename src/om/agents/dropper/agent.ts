@@ -29,6 +29,11 @@ import {
   WorkerStreamError,
   workerStreamErrorMessage,
 } from "../../retryable-error.js";
+import {
+  captureStreamEventUsage,
+  type UsageCaptureState,
+  type WorkerCallUsage,
+} from "../../worker-usage.js";
 import { AGENT_LOOP_MAX_TOKENS, boundedMaxTokens } from "../../model-budget.js";
 import { reflectionToSummaryLine, type Observation, type Reflection } from "../../ledger/index.js";
 import { DROPPER_SYSTEM } from "./prompts.js";
@@ -99,6 +104,8 @@ interface RunDropperArgs {
    * support.
    */
   cacheRetention?: CacheRetention;
+  /** Provider usage callback for each assistant call in this run. Diagnostics only. */
+  onUsage?: (usage: WorkerCallUsage) => void;
 }
 
 export {
@@ -355,8 +362,10 @@ export async function runDropper(args: RunDropperArgs): Promise<string[] | undef
   const stream = loop(prompts, context, config, signal, streamFn);
   let agentError: string | undefined;
   let failureKind: string | undefined;
+  const usageState: UsageCaptureState = { sawTurnEndUsage: false };
   try {
     for await (const event of stream) {
+      captureStreamEventUsage(event, usageState, args.onUsage);
       // Tool execution collects candidate ids.
       if (event.type === "agent_end") {
         const msgs = ((event as any).messages || []) as Array<{

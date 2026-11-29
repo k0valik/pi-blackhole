@@ -49,6 +49,11 @@ import {
   WorkerStreamError,
   workerStreamErrorMessage,
 } from "../../retryable-error.js";
+import {
+  captureStreamEventUsage,
+  type UsageCaptureState,
+  type WorkerCallUsage,
+} from "../../worker-usage.js";
 
 interface RunReflectorArgs {
   supersedesEnabled?: boolean;
@@ -97,6 +102,8 @@ interface RunReflectorArgs {
    * support.
    */
   cacheRetention?: CacheRetention;
+  /** Provider usage callback for each assistant call in this run. Diagnostics only. */
+  onUsage?: (usage: WorkerCallUsage) => void;
 }
 
 function joinOrEmpty(items: string[]): string {
@@ -357,8 +364,10 @@ export async function runReflector(args: RunReflectorArgs): Promise<ReflectorRes
   const stream = loop(prompts, context, config, signal, streamFn);
   let agentError: string | undefined;
   let failureKind: string | undefined;
+  const usageState: UsageCaptureState = { sawTurnEndUsage: false };
   try {
     for await (const event of stream) {
+      captureStreamEventUsage(event, usageState, args.onUsage);
       // Tool execution collects records.
       if (event.type === "agent_end") {
         const msgs = ((event as any).messages || []) as Array<{

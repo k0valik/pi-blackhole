@@ -554,7 +554,7 @@ describe("observer never covers source entries it was never shown", () => {
       ([customType]) => customType === "om.observations.unanchored",
     );
     expect(unanchoredWrites).toHaveLength(1);
-    expect(unanchoredWrites[0][1]).toEqual({ observations: [tailFact] });
+    expect(unanchoredWrites[0][1]).toMatchObject({ observations: [tailFact] });
     // The cursor never moves for kept facts: the first advance is the halved
     // retry's cited prefix, not the tail.
     expect(advance.mock.calls[0]).toEqual(["observer", "s0", "recorded"]);
@@ -616,7 +616,7 @@ describe("observer never covers source entries it was never shown", () => {
     expect(pi.appendEntry).not.toHaveBeenCalled();
     const pending = readPendingState("test-session");
     expect(pending.unanchoredBatches).toHaveLength(1);
-    expect(pending.unanchoredBatches?.[0].data).toEqual({ observations: [tailFact] });
+    expect(pending.unanchoredBatches?.[0].data).toMatchObject({ observations: [tailFact] });
     expect(observedInput(1).allowedSourceEntryIds).toEqual(["s0", "s1"]);
   });
 
@@ -973,7 +973,7 @@ describe("observer never covers source entries it was never shown", () => {
       ([customType]) => customType === "om.observations.unanchored",
     );
     expect(unanchoredWrites).toHaveLength(1);
-    expect(unanchoredWrites[0][1]).toEqual({
+    expect(unanchoredWrites[0][1]).toMatchObject({
       observations: [observation("cccccccccccc", { sourceEntryIds: ["s3"] })],
     });
   });

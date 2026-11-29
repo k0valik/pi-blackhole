@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- **Memory entries record which worker model produced them and what they cost.** `om.observations.recorded`, `om.reflections.recorded`, `om.observations.dropped` and coverage-inert `om.observations.unanchored` entries now carry optional entry-level `model` (`<provider>/<id>`), `thinking` and `usage` (`calls`, `failedCalls`, `durationMs`, input/output/cache-read/cache-write tokens, ordered `modelsTried`) metadata. It is attached where the producing result is committed, so a fallback chain attributes the successful run rather than a stage-wide "last model" guess; batched reflector/dropper runs aggregate the calls behind their single merged entry. The metadata never enters an `Observation`/`Reflection` record, a fold, or a worker prompt, legacy entries without it remain valid, and malformed diagnostics are ignored instead of invalidating the memory record. With `debugLog` enabled, stage starts and `model.resolved` now expose model/thinking, and a `worker.usage` stage summary is emitted for every invocation, including empty and failed runs that write no ledger entry ([#200](https://github.com/k0valik/pi-blackhole/issues/200)).
+
 ### Changed
 
 - **Session Goal renders up to 10 goals and keeps a long first prompt as a clipped anchor.** The cap moved from 8 to 10 in both extraction and merge. When the first user block has no short goal line — for example a single injected preamble longer than 200 characters — extraction now keeps a prose-like clipped prefix (word-boundary cut with `…`) as the founding goal, with the existing `(#N)` recall ref, instead of emitting no header. The fallback never fires when the same block already has a real short goal, rejects code/path/data lines, and is subject to the same recency cap ([#216](https://github.com/k0valik/pi-blackhole/issues/216)).

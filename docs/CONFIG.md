@@ -700,6 +700,8 @@ Warnings and errors are unaffected: model fallback/unavailability, context-windo
 | `debug` | boolean | false | Writes detailed debug snapshots to `/tmp/pi-blackhole-debug.json` |
 | `debugLog` | boolean | false | Writes structured JSONL debug logs to the agent directory |
 
+With `debugLog` enabled, each worker stage also traces `model.resolved` (`stage`, exact `<provider>/<id>`, resolution source, thinking level), `observer.start` / `reflector.start` / `dropper.start` (including model and thinking), `worker.usage` (aggregate calls, failed calls, duration, input/output/cache tokens and models tried for the stage cycle, emitted even when the run writes no ledger entry), and `observer.records` / `reflector.records` / `dropper.records` (entry diagnostics). The always-on durable record is the optional `model`/`thinking`/`usage` metadata on the memory entries themselves; the debug log is the opt-in operational detail.
+
 ## Deprecated Keys
 
 These keys are still accepted for backward compatibility but are silently migrated to the new surface on load. They are removed from the in-memory config object and not written back by the overlay.
