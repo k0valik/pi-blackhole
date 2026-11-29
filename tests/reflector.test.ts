@@ -59,6 +59,44 @@ describe("V3 reflector agent", () => {
     expect(seenSessionId).toBe("session-abc");
   });
 
+  it("forwards cacheKey as the stream session id", async () => {
+    let seenSessionId: unknown;
+    const loop = fakeAgentLoop((_prompts, _context, config) => {
+      seenSessionId = config.sessionId;
+    });
+
+    await runReflector({ ...baseArgs, agentLoop: loop, cacheKey: "om:reflector:session-abc" });
+
+    expect(seenSessionId).toBe("om:reflector:session-abc");
+  });
+
+  it("prefers cacheKey over sessionId", async () => {
+    let seenSessionId: unknown;
+    const loop = fakeAgentLoop((_prompts, _context, config) => {
+      seenSessionId = config.sessionId;
+    });
+
+    await runReflector({
+      ...baseArgs,
+      agentLoop: loop,
+      sessionId: "raw-session",
+      cacheKey: "om:reflector:session-abc",
+    });
+
+    expect(seenSessionId).toBe("om:reflector:session-abc");
+  });
+
+  it("leaves sessionId unset when neither key is provided", async () => {
+    let seenSessionId: unknown = "sentinel";
+    const loop = fakeAgentLoop((_prompts, _context, config) => {
+      seenSessionId = config.sessionId;
+    });
+
+    await runReflector({ ...baseArgs, agentLoop: loop });
+
+    expect(seenSessionId).toBeUndefined();
+  });
+
   it("forwards cacheRetention to the agent loop config", async () => {
     let seenCacheRetention: unknown;
     const loop = fakeAgentLoop((_prompts, _context, config) => {

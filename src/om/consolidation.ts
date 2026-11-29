@@ -17,6 +17,7 @@ import type { ConfiguredModel } from "./config.js";
 import { debugLog, withDebugLogContext } from "./debug-log.js";
 import { type ResolveResult, type Runtime, type RuntimeGeneration } from "./runtime.js";
 import { withProviderAttributionHeaders } from "./provider-stream.js";
+import { workerCacheKey } from "./worker-cache-key.js";
 import { runWorkerAttempt, WorkerAttemptTimeoutError } from "./worker-attempt.js";
 import {
   getDiscardedCount,
@@ -1578,6 +1579,7 @@ async function runObserverStageBody(
             signal,
             modelRegistry: ctx.modelRegistry,
             sessionId,
+            cacheKey: workerCacheKey("observer", sessionId),
             cacheRetention: runtime.config.cacheRetention,
             onUsage: (call) => {
               stageUsage.recordCall(call);
@@ -2428,6 +2430,7 @@ async function runReflectorStageBody(
               signal,
               modelRegistry: ctx.modelRegistry,
               sessionId,
+              cacheKey: workerCacheKey("reflector", sessionId),
               cacheRetention: runtime.config.cacheRetention,
               onUsage: (call) => {
                 stageUsage.recordCall(call);
@@ -2604,6 +2607,7 @@ async function runReflectorStageBody(
             signal,
             modelRegistry: ctx.modelRegistry,
             sessionId,
+            cacheKey: workerCacheKey("reflector", sessionId),
             cacheRetention: runtime.config.cacheRetention,
             onUsage: (call) => {
               stageUsage.recordCall(call);
@@ -3187,6 +3191,7 @@ async function runDropperStageBody(
               signal,
               modelRegistry: ctx.modelRegistry,
               sessionId,
+              cacheKey: workerCacheKey("dropper", sessionId),
               cacheRetention: runtime.config.cacheRetention,
               onUsage: (call) => {
                 stageUsage.recordCall(call);
@@ -3366,6 +3371,7 @@ async function runDropperStageBody(
             signal,
             modelRegistry: ctx.modelRegistry,
             sessionId,
+            cacheKey: workerCacheKey("dropper", sessionId),
             cacheRetention: runtime.config.cacheRetention,
             onUsage: (call) => {
               stageUsage.recordCall(call);

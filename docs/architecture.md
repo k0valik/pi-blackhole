@@ -81,6 +81,7 @@ src/
     provider-stream.ts        # Provider stream bridge for jiti agents
     retryable-error.ts        # Retryable error detection
     worker-usage.ts           # Provider usage capture + entry diagnostics (#200)
+    worker-cache-key.ts       # Stage-scoped prompt-cache key for worker streams
     reverse-recall.ts         # OM id → session entry reverse lookup
     serialize.ts              # Branch entry serialization
     tokens.ts                 # Token counting

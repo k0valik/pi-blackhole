@@ -574,6 +574,8 @@ Provider-neutral prompt-cache retention preference forwarded to the observer, re
 
 Accepted via plain config, `/blackhole settings`, or `PI_BLACKHOLE_CACHE_RETENTION`; values are case-insensitive on every path, so `"LONG"` resolves to `long`. The settings modal shows an explicit `unset` option so an untouched field never pins a value, and switching back to `unset` removes a stored value from the file; invalid file or env values are dropped at load and the previous value stays. The setting only affects memory workers, never foreground Pi chat requests.
 
+Worker requests also carry a derived cache/routing key as the stream `sessionId`: `om:<stage>:<sessionId>`, scoped per stage because the three workers build structurally different prompt prefixes. Session ids long enough to exceed OpenAI's 64-character `prompt_cache_key` limit are hashed instead of tail-truncated, and a session without an id sends no key. `none` suppresses the key along with provider-side caching. Provider-required attribution headers (e.g. OpenCode `x-opencode-session`) still use the raw session id.
+
 | Type | Default | Values |
 |------|---------|--------|
 | string | unset | `none` \| `short` \| `long` |
