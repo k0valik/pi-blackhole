@@ -140,7 +140,7 @@ Controls how much of the recent transcript stays *visible* after compaction. Onl
 |-------|----------|
 | `"pi-default"` | Use Pi's `firstKeptEntryId` — respects Pi's `keepRecentTokens` (~20k tokens kept). Messages before Pi's cut are compiled into the summary and removed from view. |
 | `"minimal"` | Keep only the last user message, unless Pi provides a later safe split-turn boundary for an oversized current turn. Everything before the chosen boundary gets compiled and removed (default for both auto-triggered and manual `/blackhole`). When the live window has no user message after its first message (one long run), Pi's cut applies; with no usable Pi cut (for example overflow recovery that finds none), everything is compiled and no tail is kept. |
-| `"unobserved"` | Keep original context after completed observer coverage, backing up to a safe user-turn boundary. Unknown or incomplete coverage keeps extra context; an oversized protected tail defers compaction. Opt-in; default stays `"minimal"`. |
+| `"unobserved"` | Keep original context after completed observer coverage, backing up to a safe user-turn boundary. Unknown or incomplete coverage keeps extra context; an oversized protected tail defers compaction. During overflow recovery, a tool-safe intra-turn cut runs first; if it still selects nothing, the minimal tail cut is tried, and only then a yield to Pi's summarizer replaces the deferral. Opt-in; default stays `"minimal"`. |
 
 **Visual comparison:**
 
@@ -574,6 +574,8 @@ Provider-neutral prompt-cache retention preference forwarded to the observer, re
 
 Accepted via plain config, `/blackhole settings`, or `PI_BLACKHOLE_CACHE_RETENTION`; values are case-insensitive on every path, so `"LONG"` resolves to `long`. The settings modal shows an explicit `unset` option so an untouched field never pins a value, and switching back to `unset` removes a stored value from the file; invalid file or env values are dropped at load and the previous value stays. The setting only affects memory workers, never foreground Pi chat requests.
 
+Worker requests also carry a derived cache/routing key as the stream `sessionId`: `om:<stage>:<sessionId>`, scoped per stage because the three workers build structurally different prompt prefixes. Session ids long enough to exceed OpenAI's 64-character `prompt_cache_key` limit are hashed instead of tail-truncated, and a session without an id sends no key. `none` suppresses the key along with provider-side caching. Provider-required attribution headers (e.g. OpenCode `x-opencode-session`) still use the raw session id.
+
 | Type | Default | Values |
 |------|---------|--------|
 | string | unset | `none` \| `short` \| `long` |
@@ -699,6 +701,8 @@ Warnings and errors are unaffected: model fallback/unavailability, context-windo
 |-----|------|---------|-------------|
 | `debug` | boolean | false | Writes detailed debug snapshots to `/tmp/pi-blackhole-debug.json` |
 | `debugLog` | boolean | false | Writes structured JSONL debug logs to the agent directory |
+
+With `debugLog` enabled, each worker stage also traces `model.resolved` (`stage`, exact `<provider>/<id>`, resolution source, thinking level), `observer.start` / `reflector.start` / `dropper.start` (including model and thinking), `worker.usage` (aggregate calls, failed calls, duration, input/output/cache tokens and models tried for the stage cycle, emitted even when the run writes no ledger entry), and `observer.records` / `reflector.records` / `dropper.records` (entry diagnostics). The always-on durable record is the optional `model`/`thinking`/`usage` metadata on the memory entries themselves; the debug log is the opt-in operational detail.
 
 ## Deprecated Keys
 
@@ -923,7 +927,7 @@ See [`docs/APPEND_COMPACTION.md`](docs/APPEND_COMPACTION.md) for the fallback, b
 
 `tailBehavior: "unobserved"` retains original messages after trustworthy completed OM observation coverage, backing up to a complete user turn to avoid splitting tool interactions. Missing, invalid or disconnected coverage retains extra original history. Compaction and VCC never advance OM coverage. Pending observer input remains the original branch, including across restart and repeated compactions; no blocking observer flush is added.
 
-The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole explicitly defers compaction rather than dropping the tail or invoking native summarization. Token estimates are not a provider acceptance guarantee.
+The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole defers compaction rather than dropping the tail or invoking native summarization. Overflow recovery is the exception: after its tool-safe intra-turn cut, an empty unobserved selection retries in-house with the minimal tail cut (Pi's split-turn boundary, or compact-all when Pi offers none), and only if that cannot progress yields to Pi's native summarizer so the same oversized request is not retried unchanged. Token estimates are not a provider acceptance guarantee.
 ### Reusable VCC pressure fallback (opt-in)
 
 `contextPressureFallback: "vcc"` enables a pressure fallback independently of `tailBehavior`; the default is `"off"`, so existing modes retain their behavior. A preferred context that fits is left alone. Otherwise VCC bridges older retained messages and keeps a recent raw suffix bounded by Pi's `keepRecentTokens`, using the model window minus `reserveTokens` and the current system prompt. Whole user-turn boundaries conservatively keep tool interactions together. If the newest turn cannot fit, capacity is unknown, or no useful summary is available, compaction explicitly defers. No native fallback silently drops the protected backlog.

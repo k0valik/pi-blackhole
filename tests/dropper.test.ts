@@ -82,6 +82,44 @@ describe("V3 dropper agent", () => {
     expect(seenSessionId).toBe("session-abc");
   });
 
+  it("forwards cacheKey as the stream session id", async () => {
+    let seenSessionId: unknown;
+    const loop = fakeAgentLoop((_prompts, _context, config) => {
+      seenSessionId = config.sessionId;
+    });
+
+    await runDropper({ ...baseArgs, agentLoop: loop, cacheKey: "om:dropper:session-abc" });
+
+    expect(seenSessionId).toBe("om:dropper:session-abc");
+  });
+
+  it("prefers cacheKey over sessionId", async () => {
+    let seenSessionId: unknown;
+    const loop = fakeAgentLoop((_prompts, _context, config) => {
+      seenSessionId = config.sessionId;
+    });
+
+    await runDropper({
+      ...baseArgs,
+      agentLoop: loop,
+      sessionId: "raw-session",
+      cacheKey: "om:dropper:session-abc",
+    });
+
+    expect(seenSessionId).toBe("om:dropper:session-abc");
+  });
+
+  it("leaves sessionId unset when neither key is provided", async () => {
+    let seenSessionId: unknown = "sentinel";
+    const loop = fakeAgentLoop((_prompts, _context, config) => {
+      seenSessionId = config.sessionId;
+    });
+
+    await runDropper({ ...baseArgs, agentLoop: loop });
+
+    expect(seenSessionId).toBeUndefined();
+  });
+
   it("forwards cacheRetention to the agent loop config", async () => {
     let seenCacheRetention: unknown;
     const loop = fakeAgentLoop((_prompts, _context, config) => {

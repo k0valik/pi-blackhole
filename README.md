@@ -52,7 +52,7 @@ Then `/reload` or restart Pi. The config file at `~/.pi/agent/pi-blackhole/pi-bl
 > - **Compaction yields now say which model will summarize** — every hand-off to Pi's summarizer traces the reason and session-model identity, and blackhole warns once per cooldown window when that model is inside one of its own persisted windows.
 > - **Transient worker failures recover in minutes, not hours** — `cooldownMinutesTransient` (default: 5) shortens network, overload and 5xx cooldowns, and a content-policy refusal skips the current chunk without benching the model.
 > - **Running the test suite inside Pi can no longer delete `~/.pi/agent`** — test setup always pins `PI_CODING_AGENT_DIR` to a fresh temp dir and guards every deletion path.
-> - **Session Goals now follow the latest work, not the first eight** — compaction keeps the most recent goals and preserves the latest scope change, so long sessions stop re-injecting asks that were already replaced.
+> - **Session Goals now follow the latest work, not just the opening goals** — compaction keeps the most recent goals and preserves the latest scope change, so long sessions stop re-injecting asks that were already replaced.
 > - **Busy memory pipelines no longer drop deferred consolidation work** — a trigger that arrives mid-pipeline is coalesced and re-evaluated once after cleanup, so unobserved backlog no longer waits for the next user message.
 >
 > See [`CHANGELOG.md`](CHANGELOG.md) for detailed fixes and contribution history.
@@ -157,7 +157,7 @@ With the default `compactionEngine: "blackhole"`, blackhole's `session_before_co
 
 `tailBehavior: "unobserved"` retains original messages after trustworthy completed OM observation coverage, backing up to a complete user turn to avoid splitting tool interactions. Missing, invalid or disconnected coverage retains extra original history. Compaction and VCC never advance OM coverage. Pending observer input remains the original branch, including across restart and repeated compactions; no blocking observer flush is added.
 
-The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole explicitly defers compaction rather than dropping the tail or invoking native summarization. Token estimates are not a provider acceptance guarantee.
+The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole defers compaction rather than dropping the tail or invoking native summarization. Overflow recovery is the exception: after its tool-safe intra-turn cut, an empty unobserved selection retries in-house with the minimal tail cut (Pi's split-turn boundary, or compact-all when Pi offers none), and only if that cannot progress yields to Pi's native summarizer so the same oversized request is not retried unchanged. Token estimates are not a provider acceptance guarantee.
 
 ### Reusable VCC pressure fallback (opt-in)
 

@@ -68,7 +68,8 @@ Extracts task goals and scope changes from user message blocks. Defined in [[src
 - **Template signals**: Stops at `For each`, `Do NOT implement`
 - **Scope change**: Emits `[Scope change]` marker when detected
 - **Leading test**: Only checks first 200 chars of user blocks (prevents pasted output false positives)
-- **Limit**: Max 8 goals, keeping the most recent lines; the latest scope change is never truncated, and a goal re-asked in the fresh window moves to the recent end
+- **Limit**: Max 10 goals, keeping the most recent lines; the latest scope change is never truncated, and a goal re-asked in the fresh window moves to the recent end
+- **Long first message**: if the first user block has no short goal line, a prose-like line over 200 chars contributes a clipped prefix (word-boundary cut + `…`) with its `(#N)` recall ref
 
 ### Files extraction
 
@@ -272,7 +273,7 @@ This prevents broken state after manual session editing.
 
 `tailBehavior: "unobserved"` retains original messages after trustworthy completed OM observation coverage, backing up to a complete user turn to avoid splitting tool interactions. Missing, invalid or disconnected coverage retains extra original history. Compaction and VCC never advance OM coverage. Pending observer input remains the original branch, including across restart and repeated compactions; no blocking observer flush is added.
 
-The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole explicitly defers compaction rather than dropping the tail or invoking native summarization. Token estimates are not a provider acceptance guarantee.
+The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole defers compaction rather than dropping the tail or invoking native summarization. Overflow recovery is the exception: after its tool-safe intra-turn cut, an empty unobserved selection retries in-house with the minimal tail cut (Pi's split-turn boundary, or compact-all when Pi offers none), and only if that cannot progress yields to Pi's native summarizer so the same oversized request is not retried unchanged. Token estimates are not a provider acceptance guarantee.
 ### Reusable VCC pressure fallback (opt-in)
 
 `contextPressureFallback: "vcc"` enables a pressure fallback independently of `tailBehavior`; the default is `"off"`, so existing modes retain their behavior. A preferred context that fits is left alone. Otherwise VCC bridges older retained messages and keeps a recent raw suffix bounded by Pi's `keepRecentTokens`, using the model window minus `reserveTokens` and the current system prompt. Whole user-turn boundaries conservatively keep tool interactions together. If the newest turn cannot fit, capacity is unknown, or no useful summary is available, compaction explicitly defers. No native fallback silently drops the protected backlog.

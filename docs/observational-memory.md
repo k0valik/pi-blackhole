@@ -42,7 +42,7 @@ Each worker runs an `agentLoop` driven by a system prompt and a single record/dr
 
 All three workers share the same loop configuration: `toolExecution: "sequential"`, `thinkingLevel: "low"` (default), `maxTurns` capped by the config's `agentMaxTurns` (default 16) through `createTurnCap` in [[src/om/agents/turn-cap.ts]], which emits both Pi's `shouldStopAfterTurn` (0.85/0.86) and `finishTurn` (0.87+) hooks so either generation enforces the same budget, and `maxTokens` bounded by `boundedMaxTokens(model, AGENT_LOOP_MAX_TOKENS)` where [[src/om/model-budget.ts]] `AGENT_LOOP_MAX_TOKENS = 32_000`. The cap still ends the run at the budget, but only reports exhaustion for a turn that did tool work — a run that stopped naturally on exactly its last allowed turn keeps its result instead of failing as cap-cut. A length cut landing on the same turn the cap fires still reports as the cap (a config limit, never a provider failure), except a provider `error`, which keeps its own classification since error turns never spend budget. Record identity is a content hash (`hashId` in [[src/om/ids.ts]]), so identical content is deduplicated within and across calls.
 
-Each worker also forwards the consolidation `sessionId` (keeping provider prompt caching scoped to one pipeline run) and the optional [`cacheRetention`](CONFIG.md) preference when configured. When a worker's stream fails outright — before it can emit `agent_end` at all, or when `result()` rejects — the run rethrows that error unchanged with the number of records it had already written attached, so `observer.error` / `reflector.error` / `dropper.error` still report `discardedCount`. It is attached rather than wrapped in `WorkerStreamError` on purpose: the stage's catch switches on the identity of stale-context and timeout errors, and replacing one would send it down the cooldown path instead of aborting or breaking. The final stream function is wrapped (`neverThrow`), so a throwing stream arrives as the provider's own terminal error stream — classified like any provider error — instead of an unhandled rejection plus a hung run. The hard `workerAttemptTimeoutMs` deadline is the deliberate exception: it rejects immediately with its own error instead of waiting to learn what the worker had recorded, so that path still logs `discardedCount: undefined`. Observer and reflector loops end early through a `complete: true` flag on their final tool call: when that batch is flagged complete and rejected nothing, the host sends `terminate`, so a finished run stops instead of spending the remaining turn budget. The gate is per batch, not per run — an incomplete batch, or a complete batch that rejected entries, lets the loop continue so the model can correct and close on a later batch.
+Each worker forwards a stage-scoped prompt-cache key (`om:<stage>:<sessionId>`, hashed when it would exceed OpenAI's 64-character limit) as the stream `sessionId`, so pi-ai can emit `prompt_cache_key` on OpenAI-compatible endpoints and session-affinity headers on Anthropic/OpenRouter-style ones for the stage's stable system-prompt prefix. Provider attribution headers keep using the raw session id. The optional [`cacheRetention`](CONFIG.md) preference is forwarded separately; `none` suppresses the key. When a worker's stream fails outright — before it can emit `agent_end` at all, or when `result()` rejects — the run rethrows that error unchanged with the number of records it had already written attached, so `observer.error` / `reflector.error` / `dropper.error` still report `discardedCount`. It is attached rather than wrapped in `WorkerStreamError` on purpose: the stage's catch switches on the identity of stale-context and timeout errors, and replacing one would send it down the cooldown path instead of aborting or breaking. The final stream function is wrapped (`neverThrow`), so a throwing stream arrives as the provider's own terminal error stream — classified like any provider error — instead of an unhandled rejection plus a hung run. The hard `workerAttemptTimeoutMs` deadline is the deliberate exception: it rejects immediately with its own error instead of waiting to learn what the worker had recorded, so that path still logs `discardedCount: undefined`. Observer and reflector loops end early through a `complete: true` flag on their final tool call: when that batch is flagged complete and rejected nothing, the host sends `terminate`, so a finished run stops instead of spending the remaining turn budget. The gate is per batch, not per run — an incomplete batch, or a complete batch that rejected entries, lets the loop continue so the model can correct and close on a later batch.
 
 ### Observer contract
 
@@ -94,15 +94,41 @@ Identifies the *safest* active observations to remove from compacted memory; the
 
 ## Session ledger
 
-The session ledger stores observations and reflections as custom entries appended to the Pi branch. Three custom types are used:
+The session ledger stores observations and reflections as custom entries appended to the Pi branch. The main custom types are:
 
 | Custom type | Constant | Contents |
 |-------------|----------|----------|
 | `om.observations.recorded` | `OM_OBSERVATIONS_RECORDED` | `Observation[]` + `coversUpToId` |
 | `om.reflections.recorded` | `OM_REFLECTIONS_RECORDED` | `Reflection[]` + `coversUpToId` |
 | `om.observations.dropped` | `OM_OBSERVATIONS_DROPPED` | `observationIds[]` + `coversUpToId` (tombstones) |
+| `om.observations.unanchored` | `OM_OBSERVATIONS_UNANCHORED` | `Observation[]` (coverage-inert) |
 
 Types defined in [[src/om/ledger/types.ts]]. Each observation and reflection has a 12-char hex identifier. Type guards (`isObservation`, `isReflection`, etc.) validate data shape.
+
+### Worker diagnostics on entries
+
+Memory entries may carry optional, entry-level worker diagnostics in the same `data` payload as the content fields:
+
+```typescript
+{
+  model?: string;    // exact "<provider>/<id>" that produced the entry
+  thinking?: ModelThinkingLevel;
+  usage?: {
+    calls: number;
+    failedCalls: number;
+    durationMs: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    modelsTried: string[]; // ordered, deduplicated "<provider>/<id>"
+  };
+}
+```
+
+The fields are attached when a stage commits the result, so a fallback chain names the run that actually produced the entry rather than a stage-wide "last model" guess. A batched reflector/dropper run aggregates the calls that produced its single merged entry; the `worker.usage` debug event keeps the full stage-cycle aggregate (including failed attempts and the observer's in-run drain batches).
+
+This metadata is diagnostic only: `foldLedger` reads the `observations`, `reflections` and `observationIds` arrays, and the preamble/reflector/dropper renderers read content fields, so diagnostics never become part of an `Observation`/`Reflection` record and never enter a worker prompt. Legacy entries omit the fields; malformed values are ignored by the record validators and are dropped at write time rather than invalidating a memory record. `isWorkerUsage` validates a complete usage snapshot where one is actually consumed.
 
 ### Ledger folding
 
@@ -477,7 +503,7 @@ Host limit: the locally inspected `pi-subagents` SDK host emits child shutdown e
 
 `tailBehavior: "unobserved"` retains original messages after trustworthy completed OM observation coverage, backing up to a complete user turn to avoid splitting tool interactions. Missing, invalid or disconnected coverage retains extra original history. Compaction and VCC never advance OM coverage. Pending observer input remains the original branch, including across restart and repeated compactions; no blocking observer flush is added.
 
-The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole explicitly defers compaction rather than dropping the tail or invoking native summarization. Token estimates are not a provider acceptance guarantee.
+The default remains `"minimal"`; `"pi-default"` is unchanged. This mode does not truncate retained tool outputs. If the raw tail plus summary cannot fit the model context minus Pi's `reserveTokens`, capacity is unknown, or no useful summary exists, Blackhole explicitly defers compaction rather than dropping the tail or invoking native summarization. Overflow recovery is the exception: after its tool-safe intra-turn cut, an empty unobserved selection retries in-house with the minimal tail cut (Pi's split-turn boundary, or compact-all when Pi offers none), and only if that cannot progress yields to Pi's native summarizer so the same oversized request is not retried unchanged. Token estimates are not a provider acceptance guarantee.
 ### Reusable VCC pressure fallback (opt-in)
 
 `contextPressureFallback: "vcc"` enables a pressure fallback independently of `tailBehavior`; the default is `"off"`, so existing modes retain their behavior. A preferred context that fits is left alone. Otherwise VCC bridges older retained messages and keeps a recent raw suffix bounded by Pi's `keepRecentTokens`, using the model window minus `reserveTokens` and the current system prompt. Whole user-turn boundaries conservatively keep tool interactions together. If the newest turn cannot fit, capacity is unknown, or no useful summary is available, compaction explicitly defers. No native fallback silently drops the protected backlog.
