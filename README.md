@@ -46,14 +46,14 @@ Then `/reload` or restart Pi. The config file at `~/.pi/agent/pi-blackhole/pi-bl
 
 ## ✨ What's new
 
-> **Latest release: [0.5.19](CHANGELOG.md#0519---2026-11-21)**
+> **Latest release: [0.5.20](CHANGELOG.md#0520---2026-11-29)**
 >
+> - **Memory entries now record the worker model and usage behind them** — observations and reflections carry optional `model`, `thinking` and `usage` metadata (including batched and fallback runs) without ever leaking into folded worker prompts; `debugLog` adds per-stage `worker.usage` summaries even for empty or failed runs.
+> - **Memory workers now reuse provider prompt caches** — stage-scoped `om:<stage>:<sessionId>` keys let pi-ai send OpenAI `prompt_cache_key` and Anthropic/OpenRouter session-affinity hints, hashed past OpenAI's 64-character limit, while provider attribution keeps using the raw session id.
+> - **Unobserved compaction no longer doubles summaries or dead-ends on overflow** — repeated empty compactions are a fixed point, and an overflow cut that selects nothing now retries in-house with the minimal tail before yielding to Pi's summarizer.
+> - **Session Goals keep up with pivots, and headerless summaries stop losing context** — the goal cap is now 10 with a clipped first-prompt anchor, and summaries without a VCC header carry their transcript through merges instead of dropping it.
 > - **Active user restrictions survive a full reflection pool** — reflections can carry a `relevance` marker, priority records claim up to half the bounded pool before ordinary recency fill, and anything still left out surfaces as a one-line notice pointing at its recall ids — default-on, no new config key.
 > - **Compaction yields now say which model will summarize** — every hand-off to Pi's summarizer traces the reason and session-model identity, and blackhole warns once per cooldown window when that model is inside one of its own persisted windows.
-> - **Transient worker failures recover in minutes, not hours** — `cooldownMinutesTransient` (default: 5) shortens network, overload and 5xx cooldowns, and a content-policy refusal skips the current chunk without benching the model.
-> - **Running the test suite inside Pi can no longer delete `~/.pi/agent`** — test setup always pins `PI_CODING_AGENT_DIR` to a fresh temp dir and guards every deletion path.
-> - **Session Goals now follow the latest work, not just the opening goals** — compaction keeps the most recent goals and preserves the latest scope change, so long sessions stop re-injecting asks that were already replaced.
-> - **Busy memory pipelines no longer drop deferred consolidation work** — a trigger that arrives mid-pipeline is coalesced and re-evaluated once after cleanup, so unobserved backlog no longer waits for the next user message.
 >
 > See [`CHANGELOG.md`](CHANGELOG.md) for detailed fixes and contribution history.
 
