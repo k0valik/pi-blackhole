@@ -625,6 +625,42 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       return { cancel: true };
     }
 
+    // On overflow, an unobserved cut that selects nothing cannot advance
+    // firstKept; the same raw window would remain. Before yielding to Pi's
+    // summarizer, try the minimal tail cut in-house: it can honor Pi's
+    // split-turn boundary even when unobserved has no usable user-turn
+    // boundary (#219). Non-overflow compaction keeps the unobserved retention
+    // contract and defers instead.
+    if (
+      event.reason === "overflow" &&
+      effectiveTailBehavior === "unobserved" &&
+      !ownCut.compactAll &&
+      ownCut.selectedIds.length === 0
+    ) {
+      const minimalCut = buildOwnCut(
+        branchEntries as any[],
+        preparation.firstKeptEntryId,
+        "minimal",
+      );
+      if (minimalCut.ok && (minimalCut.compactAll || minimalCut.selectedIds.length > 0)) {
+        ownCut = minimalCut;
+        trace("before_compact.unobserved_minimal_fallback", {
+          firstKeptEntryId: minimalCut.firstKeptEntryId,
+          selected: minimalCut.selectedIds.length,
+          compactAll: minimalCut.compactAll,
+        });
+        ctx.ui?.notify?.(
+          "blackhole: unobserved tail cannot advance; using the minimal tail cut to recover from overflow.",
+          "warning",
+        );
+      } else {
+        trace("before_compact.unobserved_minimal_fallback", {
+          ok: false,
+          reason: minimalCut.ok ? "empty_selection" : minimalCut.reason,
+        });
+      }
+    }
+
     const pressureEnabled = omRuntime.config.contextPressureFallback === "vcc";
     let pressureBridged = false;
     if (pressureEnabled) {
