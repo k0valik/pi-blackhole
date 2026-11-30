@@ -119,7 +119,7 @@ New compaction summaries render sticky aliases and exact source anchors (`[m12 @
 
 Every recall response is capped at `recallResponseMaxChars` (default 48,000 ≈ 12k tokens). Search snippet lines, ref bodies, drill-down bodies, and related observation bodies are clipped to keep a single huge stored message from flooding the context; a truncation marker names the omitted entries and how to continue (`#N:text` / `#N:path` / `page:N`). A capped drill-down cuts only at line boundaries and names the first line it did not show, so the next `#N:path:offset:limit` call continues there without skipping or repeating lines.
 
-Search pages hold 5 hits; refs-only pages hold 10 items. The `/blackhole-recall` command exposes the same service, grammar, and budget to the user. Results are shown as a collapsible message and auto-fed to the agent as context. Removed `scope:`/`mode:` tokens are literal search text.
+Search pages hold 5 hits; refs-only pages hold 10 items and cap inline bodies (10k for one entry, 25k shared across a multi-entry page) so a page stays below the host display cap. `page` must be a positive integer. The `/blackhole-recall` command exposes the same service, grammar, and budget to the user. Results are shown as a collapsible message and auto-fed to the agent as context. Removed `scope:`/`mode:` tokens are literal search text.
 
 </details>
 

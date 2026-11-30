@@ -45,7 +45,7 @@ export function registerRecallTool(
       refs: Type.Optional(
         Type.Union([Type.String(), Type.Array(Type.String())], {
           description:
-            "Exact refs to open: #123, #123-147, #123:text, #123:path, a sticky mN alias, or a 12-hex memory id. Comma-separated string or array.",
+            "Exact refs to open: #123, #123-147, #123:text, #123:path, a sticky mN alias, or a 12-hex memory id. String or array; invalid tokens are reported and valid refs still open.",
         }),
       ),
       source: Type.Optional(
@@ -57,7 +57,7 @@ export function registerRecallTool(
       page: Type.Optional(
         Type.Number({
           description:
-            "Page number (1-based). Search pages hold 5 hits; refs-only pages hold 10 items; touched-file pages are budget-limited.",
+            "Page number (positive integer, 1-based). Search pages hold 5 hits; refs-only pages hold 10 items; touched-file pages are budget-limited.",
         }),
       ),
     }),

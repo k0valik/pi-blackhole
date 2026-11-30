@@ -30,6 +30,13 @@ export interface LeadingRefs {
   invalid: string[];
 }
 
+export interface ParsedRefsInput {
+  refs: ParsedRef[];
+  invalid: string[];
+  /** Invalid tokens that are ordinary text, not malformed refs. */
+  invalidText: string[];
+}
+
 export interface ParsedRecallModifiers {
   text: string;
   source: RecallSource;
@@ -192,6 +199,51 @@ export function parseLeadingRefs(text: string): LeadingRefs {
   return { refs, query: text.slice(index).trim(), invalid };
 }
 
+/** A token that looks like an attempted ref, even if malformed. */
+const looksLikeRefToken = (raw: string): boolean =>
+  raw.startsWith("#") || /^m\d/i.test(raw) || /^[a-f0-9]{12,}$/i.test(raw);
+
+/**
+ * Parse a refs list, tolerating invalid tokens. Unlike the query grammar,
+ * which stops at the first non-ref token (the rest is search text), the refs
+ * surface keeps scanning: `#1,bogus,#94` opens #1 and #94 and reports `bogus`.
+ */
+function parseRefList(text: string): ParsedRefsInput {
+  const refs: ParsedRef[] = [];
+  const invalid: string[] = [];
+  const invalidText: string[] = [];
+  let index = 0;
+
+  while (index < text.length) {
+    index = skipSeparators(text, index);
+    if (index >= text.length) break;
+
+    const token = readToken(text, index);
+    if (token.kind === "ref") {
+      refs.push(token.ref);
+      index = skipSeparators(text, token.end);
+      continue;
+    }
+    if (token.kind === "invalid") {
+      invalid.push(token.raw);
+      if (!looksLikeRefToken(token.raw)) invalidText.push(token.raw);
+      index = skipSeparators(text, token.end);
+      continue;
+    }
+
+    const raw = readInvalidToken(text, index);
+    if (!raw) {
+      index++;
+      continue;
+    }
+    invalid.push(raw);
+    if (!looksLikeRefToken(raw)) invalidText.push(raw);
+    index = skipSeparators(text, index + raw.length);
+  }
+
+  return { refs, invalid, invalidText };
+}
+
 function normalizeRefsValues(refs: string | string[]): string[] {
   if (Array.isArray(refs)) return refs;
   const trimmed = refs.trim();
@@ -209,27 +261,22 @@ function normalizeRefsValues(refs: string | string[]): string[] {
   return [refs];
 }
 
-export function parseRefsInput(refs: string | string[]): {
-  refs: ParsedRef[];
-  invalid: string[];
-} {
+export function parseRefsInput(refs: string | string[]): ParsedRefsInput {
   const values = normalizeRefsValues(refs);
   const parsed: ParsedRef[] = [];
   const invalid: string[] = [];
+  const invalidText: string[] = [];
 
   for (const value of values) {
     const trimmed = value.trim();
     if (!trimmed) continue;
-    const leading = parseLeadingRefs(trimmed);
-    if (leading.query) {
-      invalid.push(trimmed);
-      continue;
-    }
-    parsed.push(...leading.refs);
-    invalid.push(...leading.invalid);
+    const list = parseRefList(trimmed);
+    parsed.push(...list.refs);
+    invalid.push(...list.invalid);
+    invalidText.push(...list.invalidText);
   }
 
-  return { refs: parsed, invalid };
+  return { refs: parsed, invalid, invalidText };
 }
 
 const SOURCE_MODIFIER = /\bsource:(all|file)\b/i;
@@ -249,7 +296,7 @@ export function parseRecallModifiers(text: string): ParsedRecallModifiers {
   }
 
   const pageMatch = text.match(PAGE_MODIFIER);
-  const page = pageMatch ? Math.max(1, Number.parseInt(pageMatch[1]!, 10)) : 1;
+  const page = pageMatch ? Number.parseInt(pageMatch[1]!, 10) : 1;
   const source: RecallSource = sourceMatch?.[1]?.toLowerCase() === "file" ? "file" : "all";
   const stripped = text
     .replace(SOURCE_MODIFIER, " ")

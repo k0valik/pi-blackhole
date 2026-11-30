@@ -614,4 +614,206 @@ describe("recall service refs details", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("keeps valid refs and reports invalid tokens in the same string", async () => {
+    const branch = [message("m0", "user", "zero"), message("m1", "user", "one")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: "#0,bogus,#1" }, context(file, branch, ["m0", "m1"]));
+      expect(out).toContain("#0 [user] zero");
+      expect(out).toContain("#1 [user] one");
+      expect(out).toContain("Invalid refs ignored: bogus");
+      expect(out).toContain("Refs accepts only refs; pass search text in query");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("teaches that trailing refs text belongs in query", async () => {
+    const branch = [message("m0", "user", "zero")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: "#0 please" }, context(file, branch, ["m0"]));
+      expect(out).toContain("#0 [user] zero");
+      expect(out).toContain("Invalid refs ignored: please");
+      expect(out).toContain("pass search text in query");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports how much of a range is on the active lineage", async () => {
+    const branch = Array.from({ length: 5 }, (_, i) => message(`m${i}`, "user", `item ${i}`));
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0-#9"] },
+        context(
+          file,
+          branch,
+          branch.map((entry) => entry.id),
+        ),
+      );
+      expect(out).toContain("5 of 10 entries on the active lineage");
+      expect(out).toContain("5 entries skipped (off-lineage)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects non-positive and fractional pages instead of silently clamping", async () => {
+    const branch = [message("m0", "user", "zero")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const zero = await recall({ page: 0 }, context(file, branch, ["m0"]));
+      expect(zero).toContain("page must be a positive integer");
+      expect(zero).toContain("got 0");
+      const fractional = await recall({ page: 2.5 }, context(file, branch, ["m0"]));
+      expect(fractional).toContain("page must be a positive integer");
+      expect(fractional).toContain("got 2.5");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a search hit when the drill-down errors", async () => {
+    const branch = [message("m0", "user", "alpha red")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:file"], query: "alpha" },
+        context(file, branch, ["m0"]),
+      );
+      expect(out).toContain("No file content found in entry #0");
+      expect(out).toContain("#0 [user] alpha red");
+      expect(out).not.toContain("shown as drill-down above");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a search hit when the drill-down is a partial window", async () => {
+    const body = Array.from({ length: 50 }, (_, i) =>
+      i === 40 ? "needle at line 41" : `line ${i + 1}`,
+    ).join("\n");
+    const branch = [message("m0", "user", body)];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:text:0:5"], query: "needle" },
+        context(file, branch, ["m0"]),
+      );
+      expect(out).toContain("needle at line 41");
+      expect(out).toContain("#0 [user]");
+      expect(out).not.toContain("shown as drill-down above");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parses a partial-window drill-down from query and keeps the hit", async () => {
+    const body = Array.from({ length: 50 }, (_, i) =>
+      i === 40 ? "needle at line 41" : `line ${i + 1}`,
+    ).join("\n");
+    const branch = [message("m0", "user", body)];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ query: "#0:text:0:5 needle" }, context(file, branch, ["m0"]));
+      expect(out).not.toContain("Invalid refs ignored");
+      expect(out).toContain("needle at line 41");
+      expect(out).not.toContain("shown as drill-down above");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caps a multi-entry refs page below the host display cap", async () => {
+    const branch = Array.from({ length: 10 }, (_, i) =>
+      message(`m${i}`, "user", `entry-${i} ` + "x".repeat(5_000)),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0-9"] },
+        context(
+          file,
+          branch,
+          branch.map((entry) => entry.id),
+        ),
+      );
+      expect(out.length).toBeLessThan(30_000);
+      for (let i = 0; i < 10; i++) expect(out).toContain(`#${i} [user]`);
+      expect(out).toContain("truncated — use recall");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points at the first omitted ref instead of the next page when capped", async () => {
+    const branch = Array.from({ length: 10 }, (_, i) =>
+      message(`m${i}`, "user", `entry-${i} ` + "x".repeat(500)),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0-9"] },
+        {
+          ...context(
+            file,
+            branch,
+            branch.map((entry) => entry.id),
+          ),
+          maxChars: 2_000,
+        },
+      );
+      expect(out).toContain("recall response capped");
+      expect(out).toContain('Use refs:"#');
+      expect(out).not.toContain("Use page:2 for more refs");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names the file count in a source:file page error", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "src/a.ts", content: "hello" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ source: "file", page: 2 }, context(file, branch, ["m0"]));
+      expect(out).toContain("outside the available range 1-1 (1 file touched)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names write/edit content when source:file has no matches", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "src/a.ts", content: "hello" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { source: "file", query: "zzzznotfound" },
+        context(file, branch, ["m0"]),
+      );
+      expect(out).toContain('No matches for "zzzznotfound" in write/edit content.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

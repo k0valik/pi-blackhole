@@ -180,9 +180,10 @@ describe("expandEntryFile", () => {
       ];
       writeFileSync(file, lines.join("\n") + "\n", "utf8");
       const result = expandEntryFile(file, 0, "auth.ts");
-      expect(result).toContain("No file content found");
-      expect(result).toContain("[#0:src/auth.ts] read(src/auth.ts)");
-      expect(result).toContain("Only write/edit tool calls store drillable content");
+      expect(result).toContain("has no write/edit content");
+      expect(result).toContain("read(src/auth.ts)");
+      expect(result).not.toContain("[#0:src/auth.ts]");
+      expect(result).toContain("Read calls do not store drillable content");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -212,8 +213,9 @@ describe("expandEntryFile", () => {
       ];
       writeFileSync(file, lines.join("\n") + "\n", "utf8");
       const result = expandEntryFile(file, 0, "file");
-      expect(result).toContain("No file content found");
-      expect(result).toContain("[#0:src/auth.ts] read(src/auth.ts)");
+      expect(result).toContain("has no write/edit content");
+      expect(result).toContain("read(src/auth.ts)");
+      expect(result).not.toContain("[#0:src/auth.ts]");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -267,6 +269,7 @@ describe("expandEntryFile", () => {
       ];
       writeFileSync(file, lines.join("\n") + "\n", "utf8");
       const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("has 1 file operation");
       expect(result).toContain("config.json");
       expect(result).toContain('"key": "value"');
     } finally {
@@ -315,6 +318,8 @@ describe("expandEntryFile", () => {
       expect(result).toContain("b.ts");
       expect(result).toContain("#0:a.ts");
       expect(result).toContain("#0:b.ts");
+      expect(result).toContain("#0:<path>");
+      expect(result).not.toContain("Use #0:path");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -651,6 +656,238 @@ describe("expandEntryFile with offset/limit", () => {
   });
 });
 
+describe("expandEntryFile read/bash guidance", () => {
+  const writeSession = (messages: Array<Record<string, unknown>>) => {
+    const dir = mkdtempSync(join(tmpdir(), "drilldown-guidance-"));
+    const file = join(dir, "session.jsonl");
+    writeFileSync(
+      file,
+      messages
+        .map((message, i) => JSON.stringify({ type: "message", id: `m${i}`, message }))
+        .join("\n") + "\n",
+      "utf8",
+    );
+    return { dir, file };
+  };
+
+  const readSession = () =>
+    writeSession([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "tc1",
+            name: "read",
+            arguments: { path: "/abs/.pi/skills/git-ops/SKILL.md" },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "read",
+        content: [{ type: "text", text: "--- name: git-ops ---\nbody" }],
+      },
+    ]);
+
+  it("points a read call at the following result", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = readSession();
+    try {
+      const result = expandEntryFile(file, 0, ".pi/skills/git-ops/SKILL.md");
+      expect(result).toContain("read(/abs/.pi/skills/git-ops/SKILL.md)");
+      expect(result).toContain("#1:text");
+      expect(result).toContain("Read calls do not store drillable content");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points #N:text on a read call at the result", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = readSession();
+    try {
+      const result = expandEntryFile(file, 0, "text");
+      expect(result).toContain("#1:text");
+      expect(result).not.toContain("has no message text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a relative path on a read result and points at #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = readSession();
+    try {
+      const result = expandEntryFile(file, 1, ".pi/skills/git-ops/SKILL.md");
+      expect(result).toContain("is a read result for /abs/.pi/skills/git-ops/SKILL.md");
+      expect(result).toContain("use #1:text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to the text hint when a read-result path does not match", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = readSession();
+    try {
+      const result = expandEntryFile(file, 1, "bogus");
+      expect(result).toContain('No file content found in entry #1 for "bogus"');
+      expect(result).toContain("use #1:text for the message body");
+      expect(result).not.toContain("is a read result for");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("renders a read result through #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = readSession();
+    try {
+      const result = expandEntryFile(file, 1, "text");
+      expect(result).toContain("--- name: git-ops ---");
+      expect(result).toContain("Entry #1 message text (2 lines");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const bashSession = () =>
+    writeSession([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "tc1",
+            name: "bash",
+            arguments: { command: "git status" },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "bash",
+        content: [{ type: "text", text: "clean" }],
+      },
+    ]);
+
+  it("points a bash tool call at its result", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = bashSession();
+    try {
+      const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("is a bash command");
+      expect(result).toContain("#1:text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shows a bash command for #N:text on the call", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = bashSession();
+    try {
+      const result = expandEntryFile(file, 0, "text");
+      expect(result).toContain("$ git status");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shows command and output for #N:text on a bash result", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = bashSession();
+    try {
+      const result = expandEntryFile(file, 1, "text");
+      expect(result).toContain("$ git status\nclean");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points a bash result at #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = bashSession();
+    try {
+      const result = expandEntryFile(file, 1, "file");
+      expect(result).toContain("is a bash result");
+      expect(result).toContain("use #1:text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points a text-only entry at #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      { role: "user", content: [{ type: "text", text: "hello" }] },
+    ]);
+    try {
+      const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("use #0:text for the message body");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points a tool result with text at #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "toolResult",
+        toolName: "grep",
+        content: [{ type: "text", text: "match" }],
+      },
+    ]);
+    try {
+      const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("use #0:text for the message body");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says an empty entry has nothing to drill", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([{ role: "assistant", content: [] }]);
+    try {
+      const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("is empty; nothing to drill");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adds a size preflight to file and text drill-downs", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "tc1",
+            name: "write",
+            arguments: { path: "small.txt", content: "one\ntwo\n" },
+          },
+        ],
+      },
+      { role: "user", content: [{ type: "text", text: "one\ntwo\n" }] },
+    ]);
+    try {
+      const fileResult = expandEntryFile(file, 0, "small.txt");
+      expect(fileResult).toContain("Tool: write (3 lines");
+      const textResult = expandEntryFile(file, 1, "text");
+      expect(textResult).toContain("Entry #1 message text (3 lines");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("expandEntryFile #N:text disambiguation", () => {
   const writeSession = (message: Record<string, unknown>) => {
     const dir = mkdtempSync(join(tmpdir(), "drilldown-text-"));
@@ -710,7 +947,7 @@ describe("expandEntryFile #N:text disambiguation", () => {
     const { dir, file } = writeSession({ role: "assistant", content: [] });
     try {
       const result = expandEntryFile(file, 0, "text");
-      expect(result).toContain("has no message text");
+      expect(result).toContain("is empty (no message text)");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

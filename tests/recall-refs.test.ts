@@ -164,15 +164,50 @@ describe("parseRefsInput", () => {
     expect(parseRefsInput('[ "#30", "#531" ]').invalid).toEqual([]);
   });
 
-  it("reports leftover query text in a refs element as invalid", () => {
-    expect(parseRefsInput(["#123:text foo"]).refs).toEqual([]);
-    expect(parseRefsInput(["#123:text foo"]).invalid).toEqual(["#123:text foo"]);
+  it("keeps the valid drill-down and reports trailing query text in a refs element", () => {
+    const result = parseRefsInput(["#123:text foo"]);
+    expect(result.refs).toHaveLength(1);
+    expect(result.refs[0]).toMatchObject({ kind: "drilldown", pathPattern: "text" });
+    expect(result.invalid).toEqual(["foo"]);
+    expect(result.invalidText).toEqual(["foo"]);
   });
 
   it("processes valid refs and reports invalid ones", () => {
     const result = parseRefsInput(["#30", "#-1", "a1b2c3d4e5f6a"]);
     expect(result.refs).toHaveLength(1);
     expect(result.invalid).toEqual(["#-1", "a1b2c3d4e5f6a"]);
+    expect(result.invalidText).toEqual([]);
+  });
+
+  it("keeps valid refs in a string when one token is invalid", () => {
+    for (const [input, bad] of [
+      ["#1,bogus", "bogus"],
+      ["#1;bogus", "bogus"],
+      ["#1, bogus", "bogus"],
+      ["#1 please", "please"],
+    ] as const) {
+      const result = parseRefsInput(input);
+      expect(result.refs).toHaveLength(1);
+      expect(result.refs[0]).toMatchObject({ kind: "entry", index: 1 });
+      expect(result.invalid).toEqual([bad]);
+      expect(result.invalidText).toEqual([bad]);
+    }
+  });
+
+  it("continues past an invalid token to later valid refs", () => {
+    const result = parseRefsInput("#1,bogus,#94");
+    expect(result.refs.map((ref) => (ref.kind === "entry" ? ref.index : ref.kind))).toEqual([
+      1, 94,
+    ]);
+    expect(result.invalid).toEqual(["bogus"]);
+    expect(result.invalidText).toEqual(["bogus"]);
+  });
+
+  it("does not flag ref-shaped invalid tokens as search text", () => {
+    const result = parseRefsInput("#1foo");
+    expect(result.refs).toEqual([]);
+    expect(result.invalid).toEqual(["#1foo"]);
+    expect(result.invalidText).toEqual([]);
   });
 });
 
@@ -191,6 +226,10 @@ describe("parseRecallModifiers", () => {
       source: "all",
       page: 1,
     });
+  });
+
+  it("passes page:0 through so the service can reject it", () => {
+    expect(parseRecallModifiers("draft page:0").page).toBe(0);
   });
 
   it("rejects an unknown source value instead of searching it literally", () => {

@@ -372,6 +372,27 @@ describe("drill-down cap hint resumes where the cap stopped", () => {
     }
   });
 
+  it("keeps #N:file paging aligned after the auto-select header", async () => {
+    const session = [writeEntry("huge.ts", numberedBody(500))];
+    const { dir, file } = makeSession(session as any);
+    try {
+      const tool = register(300);
+      const first = await invoke(tool, file, { query: "#0:file" }, session);
+      expect(first).toContain("has 1 file operation");
+
+      const query = hintQuery(first);
+      const resume = parseDrillDown(query);
+      expect(resume).toMatchObject({ index: 0, pathPattern: "file" });
+      expect(resume?.offset).toBeGreaterThan(0);
+
+      const second = await invoke(tool, file, { query }, session);
+      expect(second).toContain(`Lines ${resume!.offset! + 1}-`);
+      expect(second).toContain(`\n${lineToken(resume!.offset! + 1)}\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("resumes a capped #N:text body at the exact next line", async () => {
     const session = [textEntry(numberedBody(500))];
     const { dir, file } = makeSession(session as any);

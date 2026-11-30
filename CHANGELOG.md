@@ -4,6 +4,10 @@
 
 - **Recall surface rebuilt around refs and scoped search.** `recall` now takes `query`, `refs`, `source: "all"|"file"`, and `page`; `expand`, `mode`, `scope`, `context`, and `touched` are gone. Refs accept `#N`, `#N-M`, `#N:text`/`#N:path`, sticky `mN` aliases, and native 12-hex ids, and leading refs in a query are parsed so `#195 <terms>` searches within `#195` instead of for the literal string. A refs+query call searches the scoped corpus first and falls back to the active lineage only when the scope has zero hits; search pages hold 5 hits, refs-only pages 10 items, and `source:file` without a query returns a budget-limited touched-file aggregate. `/blackhole-recall` shares the same service, grammar, and 48k budget; old `scope:`/`mode:` tokens are literal search text. New compaction summaries render sticky `mN` aliases with exact coalesced source anchors (`[m12 @ #30,#420-422,#531]`); reflection anchors use the newest supporting observation by latest visible `#N`, dropped support still counts, and old hex summaries remain immutable and resolvable. Alias and anchor text counts against the OM pool budgets.
 
+### Fixed
+
+- **Recall refs and drill-downs stop losing or misleading content.** String refs now tolerate invalid tokens like arrays (`#1,bogus,#94` opens #1/#94 and reports `bogus`), trailing text teaches `query`, partially off-lineage ranges report coverage (`4 of 7 entries on the active lineage`), and non-positive/fractional pages are rejected instead of silently clamped. Drill-downs suppress a scoped search hit only when they fully rendered the entry; read/bash/user/empty entries point at the actual `#N:text` content instead of dead ends; multi-file lists use `#N:<path>` and single-file auto-select is labeled. Refs-only pages cap inline bodies (10k single / 25k multi) so a 10-item page stays below the host display cap, and a budget-capped page names the omitted ref range instead of advancing `page`. Drill-down headers carry `(N lines, M chars)`, `source:file` errors name the file count and write/edit corpus, and `#N:text` on a bash tool call/result now includes the command.
+
 ---
 
 ## [0.5.20] - 2026-11-29

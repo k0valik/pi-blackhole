@@ -12,6 +12,7 @@
  * - Inline queries like "check #42:auth.ts" are NOT drill-down — the ^ anchor
  *   requires the entire query to be the drill-down pattern.
  */
+import type { Message } from "@earendil-works/pi-ai";
 import { isContentBearing, textOf } from "./content.js";
 import { extractPath } from "./tool-args.js";
 import { loadAllMessages } from "./load-messages.js";
@@ -48,6 +49,7 @@ export interface DrillDownResult {
 }
 
 interface ContentBearingCall {
+  id?: string;
   name: string;
   path: string;
   content?: string;
@@ -57,8 +59,15 @@ interface ContentBearingCall {
 }
 
 interface PathCall {
+  id?: string;
   name: string;
   path: string;
+}
+
+interface CommandCall {
+  id?: string;
+  name: string;
+  command: string;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
@@ -78,6 +87,7 @@ function findContentBearingCalls(content: unknown[]): ContentBearingCall[] {
     const path = extractPath(args);
     if (!path) continue;
     const entry: ContentBearingCall = { name: (part as any).name ?? "", path };
+    if (typeof (part as any).id === "string") entry.id = (part as any).id;
     if (typeof args.content === "string") entry.content = args.content;
     if (Array.isArray(args.edits)) {
       entry.edits = args.edits.filter(
@@ -103,9 +113,136 @@ function findPathCalls(content: unknown[]): PathCall[] {
     const args = (part as any).arguments ?? {};
     const path = extractPath(args);
     if (!path) continue;
-    results.push({ name: (part as any).name ?? "", path });
+    const call: PathCall = { name: (part as any).name ?? "", path };
+    if (typeof (part as any).id === "string") call.id = (part as any).id;
+    results.push(call);
   }
   return results;
+}
+
+/** Bash-style calls carry a command instead of a path. */
+function findCommandCalls(content: unknown[]): CommandCall[] {
+  if (!Array.isArray(content)) return [];
+  const results: CommandCall[] = [];
+  for (const part of content) {
+    if (!part || (part as any).type !== "toolCall") continue;
+    const args = (part as any).arguments ?? {};
+    if (typeof args.command !== "string" || !args.command.trim()) continue;
+    const call: CommandCall = {
+      name: (part as any).name ?? "",
+      command: args.command,
+    };
+    if (typeof (part as any).id === "string") call.id = (part as any).id;
+    results.push(call);
+  }
+  return results;
+}
+
+const countLabel = (count: number, singular: string, pluralForm: string): string =>
+  `${count} ${count === 1 ? singular : pluralForm}`;
+
+const isReadCall = (call: { name: string }): boolean => call.name.toLowerCase() === "read";
+const isBashCall = (call: { name: string }): boolean => {
+  const name = call.name.toLowerCase();
+  return name === "bash" || name === "shell";
+};
+
+function pathMatches(path: string, pattern: string): boolean {
+  const normalizedPath = path.replace(/\\/g, "/");
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  return normalizedPath.includes(normalizedPattern);
+}
+
+interface ToolResultMatch {
+  index: number;
+  message: Message;
+}
+
+/** The tool result that follows a tool call, matched by toolCallId when present. */
+function findToolResult(
+  rawMessages: Message[],
+  callIndex: number,
+  toolCallId: string | undefined,
+): ToolResultMatch | undefined {
+  for (let index = callIndex + 1; index < rawMessages.length; index++) {
+    const message = rawMessages[index] as Record<string, unknown>;
+    if (message?.role !== "toolResult") continue;
+    if (!toolCallId || message.toolCallId === toolCallId)
+      return { index, message: message as Message };
+  }
+  return undefined;
+}
+
+/** The assistant tool call that produced a tool result, matched by toolCallId. */
+function findToolCallForResult(
+  rawMessages: Message[],
+  resultIndex: number,
+  toolCallId: string | undefined,
+): { index: number; arguments: Record<string, unknown> } | undefined {
+  for (let index = resultIndex - 1; index >= 0; index--) {
+    const message = rawMessages[index] as Record<string, unknown>;
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content as Array<Record<string, unknown>>) {
+      if (part?.type !== "toolCall") continue;
+      if (toolCallId && part.id !== toolCallId) continue;
+      return { index, arguments: (part.arguments ?? {}) as Record<string, unknown> };
+    }
+  }
+  return undefined;
+}
+
+function readResultPath(
+  rawMessages: Message[],
+  resultIndex: number,
+  message: Record<string, unknown>,
+): string | undefined {
+  const call = findToolCallForResult(
+    rawMessages,
+    resultIndex,
+    message.toolCallId as string | undefined,
+  );
+  return call ? (extractPath(call.arguments) ?? undefined) : undefined;
+}
+
+function readCallNote(entryIndex: number, readCalls: PathCall[], rawMessages: Message[]): string {
+  if (readCalls.length === 0) return "";
+  const lines = readCalls.map((call) => {
+    const result = findToolResult(rawMessages, entryIndex, call.id);
+    return `  read(${call.path})${result ? ` → #${result.index}:text` : " (result not on active lineage)"}`;
+  });
+  return `\n\nEntry #${entryIndex} has no write/edit content; it reads:\n${lines.join("\n")}\nRead calls do not store drillable content; use the read result's :text drill-down.`;
+}
+
+function bashCallNote(entryIndex: number, call: CommandCall, rawMessages: Message[]): string {
+  const result = findToolResult(rawMessages, entryIndex, call.id);
+  const resultHint = result
+    ? `its output is in #${result.index}:text`
+    : "its result is not on the active lineage";
+  return `\n\nEntry #${entryIndex} is a bash command; ${resultHint}. Use #${entryIndex}:text for the command${result ? `, or #${result.index}:text for the output` : ""}.`;
+}
+
+function bashResultNote(
+  entryIndex: number,
+  message: Record<string, unknown>,
+  rawMessages: Message[],
+): string {
+  const call = findToolCallForResult(
+    rawMessages,
+    entryIndex,
+    message.toolCallId as string | undefined,
+  );
+  const command = call ? (call.arguments.command as string | undefined) : undefined;
+  const prefix = command ? `Command: $ ${command}\n\n` : "";
+  return `\n\n${prefix}Entry #${entryIndex} is a bash result; use #${entryIndex}:text for the command and output.`;
+}
+
+function readResultNote(
+  entryIndex: number,
+  message: Record<string, unknown>,
+  rawMessages: Message[],
+): string {
+  const path = readResultPath(rawMessages, entryIndex, message);
+  return `\n\nEntry #${entryIndex} is a read result${path ? ` for ${path}` : ""}; use #${entryIndex}:text to read the output.`;
 }
 
 /** Name the non-content file operations when a drill-down has no body to show. */
@@ -113,14 +250,17 @@ function missingContentNote(
   entryIndex: number,
   pathCalls: PathCall[],
   contentCalls: ContentBearingCall[],
+  rawMessages: Message[],
 ): string {
   if (pathCalls.length === 0) return "";
   const contentPaths = new Set(contentCalls.map((call) => call.path));
   const nonContent = pathCalls.filter((call) => !contentPaths.has(call.path));
   if (nonContent.length === 0) return "";
-  const items = nonContent.map(
-    (call) => `  [#${entryIndex}:${call.path}] ${call.name}(${call.path})`,
-  );
+  const readCalls = nonContent.filter(isReadCall);
+  if (readCalls.length === nonContent.length) {
+    return readCallNote(entryIndex, readCalls, rawMessages);
+  }
+  const items = nonContent.map((call) => `  ${call.name}(${call.path})`);
   return `\n\nEntry #${entryIndex} has no write/edit content; it references:\n${items.join("\n")}\nOnly write/edit tool calls store drillable content; use #${entryIndex}:text for the message body.`;
 }
 
@@ -155,6 +295,7 @@ function formatToolCallContent(
   const limit = options?.limit;
   const allLines = body.split("\n");
   const totalLines = allLines.length;
+  const bodySize = `${countLabel(totalLines, "line", "lines")}, ${countLabel(body.length, "char", "chars")}`;
   const previewLimit = DRILLDOWN_PAGE_LINES;
   const MAX_FULL_BYTES = 50 * 1024;
 
@@ -164,7 +305,7 @@ function formatToolCallContent(
       const truncated = body.slice(0, MAX_FULL_BYTES);
       return {
         text: `File: ${tc.path}
-Tool: ${tc.name}
+Tool: ${tc.name} (${bodySize})
 
 ${truncated}
 
@@ -179,7 +320,7 @@ ${truncated}
     }
     return {
       text: `File: ${tc.path}
-Tool: ${tc.name}
+Tool: ${tc.name} (${bodySize})
 
 ${body}`,
       paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 3 },
@@ -201,7 +342,7 @@ ${body}`,
     }
 
     let result = `File: ${tc.path}
-Tool: ${tc.name}
+Tool: ${tc.name} (${bodySize})
 Lines ${displayStart}-${endLine} (of ${totalLines}):
 
 `;
@@ -229,7 +370,7 @@ Lines ${displayStart}-${endLine} (of ${totalLines}):
     const preview = allLines.slice(0, previewLimit).join("\n");
     return {
       text: `File: ${tc.path}
-Tool: ${tc.name}
+Tool: ${tc.name} (${bodySize})
 
 ${preview}
 
@@ -240,7 +381,7 @@ ${preview}
 
   return {
     text: `File: ${tc.path}
-Tool: ${tc.name}
+Tool: ${tc.name} (${bodySize})
 
 ${body}`,
     paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 3 },
@@ -274,11 +415,15 @@ function formatMessageText(
   msg: Record<string, unknown>,
   entryIndex: number,
   options?: { full?: boolean; offset?: number; limit?: number },
+  context?: { prefix?: string; fallback?: string },
 ): DrillDownResult {
-  const body = messageBodyText(msg);
+  const rawBody = messageBodyText(msg);
+  const body = rawBody.trim()
+    ? `${context?.prefix ?? ""}${rawBody}`
+    : (context?.fallback ?? rawBody);
   const trimmed = body.trim();
   if (!trimmed) {
-    return { text: `Entry #${entryIndex} has no message text.` };
+    return { text: `Entry #${entryIndex} is empty (no message text).` };
   }
 
   const full = options?.full ?? false;
@@ -286,6 +431,7 @@ function formatMessageText(
   const limit = options?.limit;
   const allLines = body.split("\n");
   const totalLines = allLines.length;
+  const bodySize = `${countLabel(totalLines, "line", "lines")}, ${countLabel(body.length, "char", "chars")}`;
   const previewLimit = DRILLDOWN_PAGE_LINES;
   const MAX_FULL_BYTES = 50 * 1024;
 
@@ -293,7 +439,7 @@ function formatMessageText(
     if (Buffer.byteLength(body, "utf8") > MAX_FULL_BYTES) {
       const truncated = body.slice(0, MAX_FULL_BYTES);
       return {
-        text: `Entry #${entryIndex} message text:\n\n${truncated}\n\n... (${Buffer.byteLength(body, "utf8") - MAX_FULL_BYTES} more bytes — entry exceeds 50KB display limit. Use #${entryIndex}:text:${previewLimit} for next page.)`,
+        text: `Entry #${entryIndex} message text (${bodySize}):\n\n${truncated}\n\n... (${Buffer.byteLength(body, "utf8") - MAX_FULL_BYTES} more bytes — entry exceeds 50KB display limit. Use #${entryIndex}:text:${previewLimit} for next page.)`,
         paging: {
           startLine: 0,
           shownLines: truncated.split("\n").length - 1,
@@ -303,7 +449,7 @@ function formatMessageText(
       };
     }
     return {
-      text: `Entry #${entryIndex} message text:\n\n${body}`,
+      text: `Entry #${entryIndex} message text (${bodySize}):\n\n${body}`,
       paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 2 },
     };
   }
@@ -321,7 +467,7 @@ function formatMessageText(
       };
     }
 
-    let result = `Entry #${entryIndex} message text — lines ${displayStart}-${endLine} (of ${totalLines}):\n\n`;
+    let result = `Entry #${entryIndex} message text — lines ${displayStart}-${endLine} (of ${totalLines}; ${countLabel(body.length, "char", "chars")}):\n\n`;
     result += visible.join("\n");
 
     if (endLine < totalLines) {
@@ -338,13 +484,13 @@ function formatMessageText(
   if (totalLines > previewLimit) {
     const preview = allLines.slice(0, previewLimit).join("\n");
     return {
-      text: `Entry #${entryIndex} message text:\n\n${preview}\n\n...(${totalLines - previewLimit} more lines — use #${entryIndex}:text:full for complete content, or #${entryIndex}:text:${previewLimit} for next ${previewLimit} lines)`,
+      text: `Entry #${entryIndex} message text (${bodySize}):\n\n${preview}\n\n...(${totalLines - previewLimit} more lines — use #${entryIndex}:text:full for complete content, or #${entryIndex}:text:${previewLimit} for next ${previewLimit} lines)`,
       paging: { startLine: 0, shownLines: previewLimit, totalLines, headerNewlines: 2 },
     };
   }
 
   return {
-    text: `Entry #${entryIndex} message text:\n\n${body}`,
+    text: `Entry #${entryIndex} message text (${bodySize}):\n\n${body}`,
     paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 2 },
   };
 }
@@ -462,10 +608,31 @@ export function expandEntryFileDetailed(
   }
 
   const msg = rawMessages[entryIndex];
+  const msgRecord = msg as unknown as Record<string, unknown>;
   const content = msg.content as unknown[];
   const calls = findContentBearingCalls(content);
   const pathCalls = findPathCalls(content);
-  const matched = calls.filter((tc) => tc.path.includes(pathPattern));
+  const commandCalls = findCommandCalls(content);
+  const readCalls = pathCalls.filter(isReadCall);
+  const matched = calls.filter((tc) => pathMatches(tc.path, pathPattern));
+  const hasMessageText = messageBodyText(msgRecord).trim().length > 0;
+  const role = typeof msgRecord.role === "string" ? msgRecord.role : "";
+  const toolName = typeof msgRecord.toolName === "string" ? msgRecord.toolName : "";
+  const isReadResult = role === "toolResult" && toolName.toLowerCase() === "read";
+  const isBashResult =
+    role === "toolResult" &&
+    (toolName.toLowerCase() === "bash" || toolName.toLowerCase() === "shell");
+  const bashCall = commandCalls.find(isBashCall);
+  const bashResultCommand = isBashResult
+    ? (findToolCallForResult(rawMessages, entryIndex, msgRecord.toolCallId as string | undefined)
+        ?.arguments.command as string | undefined)
+    : undefined;
+  const textContext =
+    isBashResult && bashResultCommand
+      ? { prefix: `$ ${bashResultCommand}\n` }
+      : !hasMessageText && bashCall
+        ? { fallback: `$ ${bashCall.command}` }
+        : undefined;
 
   // Special case: #42:text — message body text. Mirrors #42:file but renders
   // the entry's own text (user/assistant/toolResult/bash), letting a
@@ -475,24 +642,26 @@ export function expandEntryFileDetailed(
   // note (still reachable via a more-specific path or #N:file); when it has no
   // message text, legacy file-substring matching applies unchanged.
   if (pathPattern === "text") {
-    if (messageBodyText(msg as unknown as Record<string, unknown>).trim()) {
-      const rendered = formatMessageText(msg as unknown as Record<string, unknown>, entryIndex, {
-        full,
-        offset,
-        limit,
-      });
+    if (hasMessageText || textContext?.fallback) {
+      const rendered = formatMessageText(
+        msgRecord,
+        entryIndex,
+        { full, offset, limit },
+        textContext,
+      );
       if (matched.length > 0) {
         rendered.text += `\n\n--- Note: entry #${entryIndex} also has ${matched.length} file operation(s) matching "text" — use #${entryIndex}:<more-specific-path> or #${entryIndex}:file for file content ---`;
       }
       return rendered;
     }
+    if (readCalls.length > 0)
+      return { text: readCallNote(entryIndex, readCalls, rawMessages).trim() };
+    if (isReadResult) return { text: readResultNote(entryIndex, msgRecord, rawMessages).trim() };
+    if (bashCall) return { text: bashCallNote(entryIndex, bashCall, rawMessages).trim() };
+    if (isBashResult) return { text: bashResultNote(entryIndex, msgRecord, rawMessages).trim() };
     if (matched.length === 0) {
-      const rendered = formatMessageText(msg as unknown as Record<string, unknown>, entryIndex, {
-        full,
-        offset,
-        limit,
-      });
-      const note = missingContentNote(entryIndex, pathCalls, calls);
+      const rendered = formatMessageText(msgRecord, entryIndex, { full, offset, limit });
+      const note = missingContentNote(entryIndex, pathCalls, calls, rawMessages);
       return note ? { ...rendered, text: `${rendered.text}${note}` } : rendered;
     }
     // No message text but files match "text": fall through to file matching.
@@ -501,32 +670,58 @@ export function expandEntryFileDetailed(
   // Special case: #42:file keyword
   if (pathPattern === "file") {
     if (calls.length === 0) {
-      const note = missingContentNote(entryIndex, pathCalls, calls);
-      if (note) return { text: `No file content found in entry #${entryIndex}.${note}` };
-      if ((msg as unknown as Record<string, unknown>).role === "bashExecution") {
+      if (readCalls.length > 0)
+        return { text: readCallNote(entryIndex, readCalls, rawMessages).trim() };
+      if (isReadResult) return { text: readResultNote(entryIndex, msgRecord, rawMessages).trim() };
+      if (bashCall) return { text: bashCallNote(entryIndex, bashCall, rawMessages).trim() };
+      if (isBashResult) return { text: bashResultNote(entryIndex, msgRecord, rawMessages).trim() };
+      if (role === "bashExecution") {
         return {
           text: `Entry #${entryIndex} is a bash command; use #${entryIndex}:text to read its command and output.`,
         };
       }
-      return { text: `No file content found in entry #${entryIndex}.` };
+      if (hasMessageText) {
+        return {
+          text: `No file content found in entry #${entryIndex}; use #${entryIndex}:text for the message body.`,
+        };
+      }
+      return { text: `Entry #${entryIndex} is empty; nothing to drill.` };
     }
     if (calls.length === 1) {
-      return formatToolCallContent(calls[0], entryIndex, {
-        full,
-        offset,
-        limit,
-      });
+      const rendered = formatToolCallContent(calls[0], entryIndex, { full, offset, limit });
+      const prefix = `Entry #${entryIndex} has 1 file operation: ${calls[0].path}\n\n`;
+      return {
+        ...rendered,
+        text: `${prefix}${rendered.text}`,
+        paging: rendered.paging
+          ? { ...rendered.paging, headerNewlines: rendered.paging.headerNewlines + 2 }
+          : undefined,
+      };
     }
     // Multiple content-bearing calls — list them
     const items = calls.map((tc) => `  [#${entryIndex}:${tc.path}] ${tc.name}(${tc.path})`);
     return {
-      text: `Entry #${entryIndex} has ${calls.length} file operations:\n${items.join("\n")}\n\nUse #${entryIndex}:path to drill into a specific file.`,
+      text: `Entry #${entryIndex} has ${calls.length} file operations:\n${items.join("\n")}\n\nUse #${entryIndex}:<path> (one of the paths above) to drill into a specific file.`,
     };
   }
 
   if (matched.length === 0) {
-    const note = missingContentNote(entryIndex, pathCalls, calls);
-    return { text: `No file content found in entry #${entryIndex} for "${pathPattern}".${note}` };
+    if (readCalls.length > 0)
+      return { text: readCallNote(entryIndex, readCalls, rawMessages).trim() };
+    if (isReadResult) {
+      const path = readResultPath(rawMessages, entryIndex, msgRecord);
+      if (!path || pathMatches(path, pathPattern)) {
+        return { text: readResultNote(entryIndex, msgRecord, rawMessages).trim() };
+      }
+    }
+    if (bashCall) return { text: bashCallNote(entryIndex, bashCall, rawMessages).trim() };
+    if (isBashResult) return { text: bashResultNote(entryIndex, msgRecord, rawMessages).trim() };
+    if (hasMessageText) {
+      return {
+        text: `No file content found in entry #${entryIndex} for "${pathPattern}"; use #${entryIndex}:text for the message body.`,
+      };
+    }
+    return { text: `Entry #${entryIndex} is empty; nothing to drill.` };
   }
 
   if (matched.length > 1) {
