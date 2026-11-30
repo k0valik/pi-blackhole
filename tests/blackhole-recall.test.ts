@@ -188,6 +188,33 @@ describe("/blackhole-recall command", () => {
     expect(sentMessages[0].content).not.toContain("Secret info");
   });
 
+  it("refuses content already in the current context window", async () => {
+    const { pi, handlerMap, sentMessages, createSessionFile } = createMockEnvironment();
+    registerVccRecallCommand(pi as any);
+
+    const msgs = [
+      { role: "user", content: "older content" },
+      { role: "assistant", content: "live content" },
+    ];
+    const sessionFile = createSessionFile(msgs);
+
+    const ctx: any = {
+      sessionManager: {
+        getSessionFile: vi.fn(() => sessionFile),
+        getBranch: vi.fn(() => msgs.map((_, i) => ({ id: `m${i}` }))),
+        getSessionId: vi.fn(() => "test-session"),
+        buildSessionProjection: vi.fn(() => ({
+          entries: [{ sourceEntry: { id: "m1" }, messages: [{ role: "assistant" }] }],
+        })),
+      },
+    };
+
+    await handlerMap.get("blackhole-recall")!("#1", ctx);
+
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content).toContain("This context is already in the current window (#1)");
+  });
+
   it("pagination via page:N works", async () => {
     const { pi, handlerMap, sentMessages, createSessionFile } = createMockEnvironment();
     registerVccRecallCommand(pi as any);

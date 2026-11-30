@@ -115,7 +115,7 @@ The agent gets one unified `recall` tool that handles every form of historical l
 
 Leading refs are parsed from `query`, so `#42 both cloned learned` opens scoped search around `#42` instead of searching the literal string. A ref-like token after the first text token stays query text (`github issue #123 resolution`).
 
-New compaction summaries render sticky aliases and exact source anchors (`[m12 @ #134-147]`), not bounding spans. When a refs/search result includes transcript entries, related observations and reflections are shown alongside it.
+New compaction summaries render sticky aliases and exact source anchors (`[m12 @ #134-147]`), not bounding spans. When a refs/search result includes transcript entries, related observations and reflections are shown alongside it. Recall refuses refs and search hits already in the model's current context window (compaction-aware, including the kept tail); mixed results show only older history and name the omitted live entries. Detection is fail-open.
 
 Every recall response is capped at `recallResponseMaxChars` (default 48,000 ≈ 12k tokens). Search snippet lines, ref bodies, drill-down bodies, and related observation bodies are clipped to keep a single huge stored message from flooding the context; a truncation marker names the omitted entries and how to continue (`#N:text` / `#N:path` / `page:N`). A capped drill-down cuts only at line boundaries and names the first line it did not show, so the next `#N:path:offset:limit` call continues there without skipping or repeating lines.
 

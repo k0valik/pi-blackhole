@@ -30,6 +30,12 @@ import {
 } from "./recall-refs.js";
 import { visibleSourceIndices, formatAnchorIndices } from "./source-anchors.js";
 import {
+  contextIndicesFromEntryIds,
+  contextOmittedNote,
+  contextOnlyMessage,
+  type ContextWindowDetection,
+} from "./context-window.js";
+import {
   buildAliasMap,
   foldLedger,
   memoryDetailsFromCompaction,
@@ -72,6 +78,11 @@ export interface RecallServiceContext {
   branchEntries: Entry[];
   lineageEntryIds: Set<string>;
   maxChars?: number;
+  /**
+   * Compaction-aware model-context detection. Omitted/unavailable means the
+   * guard is disabled and recall behaves exactly as before.
+   */
+  contextWindow?: ContextWindowDetection;
 }
 
 interface EntryAt {
@@ -92,6 +103,10 @@ interface ResolvedRefs {
   invalidText: string[];
   /** Range coverage notes for partially off-lineage ranges. */
   rangeNotes: string[];
+  /** Entries omitted because they are already live model context. */
+  contextOmitted: Set<number>;
+  /** Valid refs that produced output (memory or non-context entries). */
+  visibleCount: number;
   validCount: number;
 }
 
@@ -205,6 +220,7 @@ async function resolveRefs(
   refs: ParsedRef[],
   invalid: string[],
   invalidText: string[],
+  contextIndices: Set<number> | undefined,
   context: RecallServiceContext,
   byIndex: Map<number, EntryAt>,
   aliasById: Map<string, string>,
@@ -219,8 +235,10 @@ async function resolveRefs(
   const drilldownIndices = new Set<number>();
   const suppressIndices = new Set<number>();
   const rangeNotes: string[] = [];
+  const contextOmitted = new Set<number>();
   const invalidRefs = [...invalid];
   let validCount = 0;
+  let visibleCount = 0;
   const dropped = foldLedger(branchEntries).droppedObservationIds;
   const retired = retiredReflectionIds(branchEntries);
   const latest = latestDetails(branchEntries);
@@ -234,9 +252,14 @@ async function resolveRefs(
         invalidRefs.push(`#${ref.index} (not on active lineage)`);
         continue;
       }
+      validCount++;
+      if (contextIndices?.has(ref.index)) {
+        contextOmitted.add(ref.index);
+        continue;
+      }
       entryIndices.add(ref.index);
       scope.add(ref.index);
-      validCount++;
+      visibleCount++;
       continue;
     }
     if (ref.kind === "range") {
@@ -246,7 +269,13 @@ async function resolveRefs(
         invalidRefs.push(`${ref.raw} (not on active lineage)`);
         continue;
       }
+      const visibleFound = contextIndices
+        ? found.filter((index) => !contextIndices.has(index))
+        : found;
       for (const index of found) {
+        if (contextIndices?.has(index)) contextOmitted.add(index);
+      }
+      for (const index of visibleFound) {
         entryIndices.add(index);
         scope.add(index);
       }
@@ -257,11 +286,17 @@ async function resolveRefs(
         );
       }
       validCount++;
+      if (visibleFound.length > 0) visibleCount++;
       continue;
     }
     if (ref.kind === "drilldown") {
       if (!byIndex.has(ref.index)) {
         invalidRefs.push(`${ref.raw} (not on active lineage)`);
+        continue;
+      }
+      validCount++;
+      if (contextIndices?.has(ref.index)) {
+        contextOmitted.add(ref.index);
         continue;
       }
       const expanded = expandEntryFileDetailed(
@@ -293,7 +328,7 @@ async function resolveRefs(
         suppressIndices.add(ref.index);
       }
       scope.add(ref.index);
-      validCount++;
+      visibleCount++;
       continue;
     }
 
@@ -316,6 +351,7 @@ async function resolveRefs(
     });
     for (const index of sourceIndices) scope.add(index);
     validCount++;
+    visibleCount++;
   }
 
   return {
@@ -328,6 +364,8 @@ async function resolveRefs(
     invalid: invalidRefs,
     invalidText,
     rangeNotes,
+    contextOmitted,
+    visibleCount,
     validCount,
   };
 }
@@ -531,6 +569,7 @@ async function globalSearch(
   rawMessages: Message[],
   branchEntries: Entry[],
   maxChars: number,
+  contextIndices?: Set<number>,
   scope?: Set<number>,
   fallback = false,
   prefixBlocks: string[] = [],
@@ -544,11 +583,23 @@ async function globalSearch(
     { cap: Number.POSITIVE_INFINITY },
     source === "file" ? "file" : undefined,
   );
-  const totalPages = Math.ceil(result.hits.length / SEARCH_PAGE_SIZE);
-  if (result.hits.length > 0 && page > totalPages) {
-    return `Page ${page} is outside the available range 1-${totalPages} (${plural(result.hits.length, "match", "matches")}). Use a page between 1 and ${totalPages}.`;
+  const contextHits = contextIndices
+    ? result.hits.filter((hit) => contextIndices.has(hit.index))
+    : [];
+  const hits = contextIndices
+    ? result.hits.filter((hit) => !contextIndices.has(hit.index))
+    : result.hits;
+  if (hits.length === 0 && contextHits.length > 0) {
+    return contextOnlyMessage(
+      contextHits.map((hit) => hit.index),
+      "matches",
+    );
   }
-  if (result.hits.length === 0) {
+  const totalPages = Math.ceil(hits.length / SEARCH_PAGE_SIZE);
+  if (hits.length > 0 && page > totalPages) {
+    return `Page ${page} is outside the available range 1-${totalPages} (${plural(hits.length, "match", "matches")}). Use a page between 1 and ${totalPages}.`;
+  }
+  if (hits.length === 0) {
     if (scope) {
       return source === "file"
         ? `No matches within refs or in write/edit content for "${query}".`
@@ -558,7 +609,7 @@ async function globalSearch(
       ? `No matches for "${query}" in write/edit content.`
       : `No matches for "${query}" in session history.`;
   }
-  const pageHits = result.hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
+  const pageHits = hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
   const suppressedHits = suppressIndices
     ? pageHits.filter((hit) => suppressIndices.has(hit.index))
     : [];
@@ -569,21 +620,29 @@ async function globalSearch(
     suppressedHits.length > 0
       ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
       : "";
-  const header = searchPage(
-    result.hits,
-    page,
-    query,
-    result.truncated,
-    result.totalBeforeCap,
-    result.scanned,
-    result.terms,
-    scope,
-    fallback,
-    scopeNotes,
-  );
+  const header = [
+    searchPage(
+      hits,
+      page,
+      query,
+      false,
+      hits.length,
+      result.scanned,
+      result.terms,
+      scope,
+      fallback,
+      scopeNotes,
+    ),
+    contextOmittedNote(
+      contextHits.map((hit) => hit.index),
+      "matches",
+    ),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const footer =
     page < totalPages
-      ? `--- ${plural(result.hits.length, "match", "matches")}${scope ? " globally" : ""}; use page:${page + 1} for more ---`
+      ? `--- ${plural(hits.length, "match", "matches")}${scope ? " globally" : ""}; use page:${page + 1} for more ---`
       : "";
   const related = relatedBlock(branchEntries, visibleHits);
   const capped = capRecallBlocks({
@@ -608,6 +667,7 @@ async function scopedSearch(
   rawMessages: Message[],
   branchEntries: Entry[],
   maxChars: number,
+  contextIndices?: Set<number>,
 ): Promise<string> {
   const scoped: EntryAt[] = [];
   for (const entry of rendered) {
@@ -631,39 +691,64 @@ async function scopedSearch(
       rawMessages,
       branchEntries,
       maxChars,
+      contextIndices,
       refs.scope,
       true,
       refs.drilldownBlocks,
       refs.suppressIndices,
-      refs.rangeNotes,
+      [...refs.rangeNotes, contextOmittedNote(refs.contextOmitted, "refs")].filter(Boolean),
     );
   }
 
-  const totalPages = Math.ceil(scopedResult.hits.length / SEARCH_PAGE_SIZE);
+  const contextHits = contextIndices
+    ? scopedResult.hits.filter((hit) => contextIndices.has(hit.index))
+    : [];
+  const scopedHits = contextIndices
+    ? scopedResult.hits.filter((hit) => !contextIndices.has(hit.index))
+    : scopedResult.hits;
+  if (scopedHits.length === 0 && contextHits.length > 0) {
+    return contextOnlyMessage(
+      contextHits.map((hit) => hit.index),
+      "matches",
+    );
+  }
+
+  const totalPages = Math.ceil(scopedHits.length / SEARCH_PAGE_SIZE);
   if (page > totalPages) {
     return `Page ${page} exceeds ${totalPages} scoped pages; drop refs to search globally.`;
   }
-  const pageHits = scopedResult.hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
+  const pageHits = scopedHits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
   const suppressedHits = pageHits.filter((hit) => refs.suppressIndices.has(hit.index));
   const visibleHits = pageHits.filter((hit) => !refs.suppressIndices.has(hit.index));
   const suppressedNote =
     suppressedHits.length > 0
       ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
       : "";
-  const header = searchPage(
-    scopedResult.hits,
-    page,
-    query,
-    scopedResult.truncated,
-    scopedResult.totalBeforeCap,
-    scopedResult.scanned,
-    scopedResult.terms,
-    refs.scope,
-    false,
-    refs.rangeNotes,
+  const scopeNotes = [...refs.rangeNotes, contextOmittedNote(refs.contextOmitted, "refs")].filter(
+    Boolean,
   );
+  const header = [
+    searchPage(
+      scopedHits,
+      page,
+      query,
+      false,
+      scopedHits.length,
+      scopedResult.scanned,
+      scopedResult.terms,
+      refs.scope,
+      false,
+      scopeNotes,
+    ),
+    contextOmittedNote(
+      contextHits.map((hit) => hit.index),
+      "matches",
+    ),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const footer =
-    `--- ${plural(scopedResult.hits.length, "match", "matches")} within refs; drop refs to search globally.` +
+    `--- ${plural(scopedHits.length, "match", "matches")} within refs; drop refs to search globally.` +
     (page < totalPages ? ` Use page:${page + 1} for more.` : "");
   const related = relatedBlock(branchEntries, visibleHits);
   const capped = capRecallBlocks({
@@ -705,7 +790,12 @@ function refsOnly(
     if (page > 1) {
       return `Page ${page} is outside the available range 1-1 (${plural(items.length, "ref item", "ref items")}). Use page 1.`;
     }
-    const prefix = invalidRefsLine(refs.invalid, refs.invalidText);
+    const prefix = [
+      invalidRefsLine(refs.invalid, refs.invalidText),
+      contextOmittedNote(refs.contextOmitted, "refs"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     return prefix ? `${prefix}\n\n${refs.blocks.join("\n\n")}` : refs.blocks.join("\n\n");
   }
   const totalPages = Math.max(1, Math.ceil(items.length / REF_PAGE_SIZE));
@@ -736,10 +826,12 @@ function refsOnly(
       : `#${item.index} is not available.`;
   });
   const invalidLine = invalidRefsLine(refs.invalid, refs.invalidText);
+  const contextNote = contextOmittedNote(refs.contextOmitted, "refs");
   const note = largeRangeNote(refs.entryIndices);
   const header = [
     invalidLine,
     ...refs.rangeNotes,
+    contextNote,
     note,
     totalPages > 1
       ? `Refs (page ${page}/${totalPages}, ${plural(items.length, "item", "items")}):`
@@ -809,11 +901,13 @@ export async function runRecall(
   const branchEntries = context.branchEntries;
   const aliasMap = buildAliasMap(branchEntries);
   const indexByEntryId = indexMapForAll(context.sessionFile);
+  const contextIndices = contextIndicesFromEntryIds(context.contextWindow, indexByEntryId);
 
   const resolved = await resolveRefs(
     refs,
     invalid,
     invalidText,
+    contextIndices,
     context,
     byIndex,
     new Map(aliasMap.byId),
@@ -824,6 +918,11 @@ export async function runRecall(
 
   if (refs.length > 0 && resolved.validCount === 0) {
     return invalidAll(resolved.invalid, resolved.invalidText);
+  }
+  if (refs.length > 0 && resolved.visibleCount === 0 && resolved.contextOmitted.size > 0) {
+    const invalid = invalidRefsLine(resolved.invalid, resolved.invalidText);
+    const teaching = contextOnlyMessage(resolved.contextOmitted, "refs");
+    return invalid ? `${invalid}\n\n${teaching}` : teaching;
   }
 
   // Refs-only output: memory/drill-down blocks first, then exact entries.
@@ -839,6 +938,7 @@ export async function runRecall(
       const prefixParts = [
         resolved.scope.size > 0 ? scopeHeader(resolved.scope, resolved.rangeNotes) : "",
         invalidRefsLine(resolved.invalid, resolved.invalidText),
+        contextOmittedNote(resolved.contextOmitted, "refs"),
       ].filter(Boolean);
       return formatTouchedAggregate(
         touched,
@@ -888,6 +988,7 @@ export async function runRecall(
       rawMessages,
       branchEntries,
       maxChars,
+      contextIndices,
     );
   }
 
@@ -901,6 +1002,7 @@ export async function runRecall(
     rawMessages,
     branchEntries,
     maxChars,
+    contextIndices,
   );
   if (resolved.invalid.length > 0) {
     return `${invalidRefsLine(resolved.invalid, resolved.invalidText)}\n\n${scoped}`;

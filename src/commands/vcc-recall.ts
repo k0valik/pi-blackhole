@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runRecall } from "../core/recall-service.js";
 import { parseRecallModifiers } from "../core/recall-refs.js";
 import { getActiveLineageEntryIds } from "../core/lineage.js";
+import { detectContextWindow } from "../core/context-window.js";
 import { DEFAULT_RECALL_RESPONSE_MAX_CHARS } from "../core/recall-budget.js";
 import type { Entry } from "../om/ledger/types.js";
 
@@ -37,6 +38,7 @@ export const registerVccRecallCommand = (
 
       const branchEntries = (ctx.sessionManager.getBranch?.() ?? []) as Entry[];
       const lineageEntryIds = getActiveLineageEntryIds(ctx.sessionManager);
+      const contextWindow = detectContextWindow(ctx.sessionManager);
       const text = await runRecall(
         {
           query: parsed.text || undefined,
@@ -48,6 +50,7 @@ export const registerVccRecallCommand = (
           branchEntries,
           lineageEntryIds,
           maxChars: omRuntime?.config?.recallResponseMaxChars ?? DEFAULT_RECALL_RESPONSE_MAX_CHARS,
+          contextWindow,
         },
       );
       pi.sendMessage(

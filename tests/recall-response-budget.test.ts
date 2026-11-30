@@ -180,6 +180,40 @@ describe("recall tool response budget", () => {
     }
   });
 
+  it("rejects a ref already in the current context window", async () => {
+    const entries = [
+      {
+        id: "m0",
+        type: "message",
+        message: { role: "user", content: [{ type: "text", text: "older" }] },
+      },
+      {
+        id: "m1",
+        type: "message",
+        message: { role: "assistant", content: [{ type: "text", text: "live" }] },
+      },
+    ];
+    const { dir, file } = makeSession(entries as any);
+    try {
+      const tool = register(48_000);
+      const result = await tool.execute("tool-call", { refs: ["#1"] }, undefined, undefined, {
+        sessionManager: {
+          getSessionFile: () => file,
+          getBranch: () => entries,
+          getEntries: () => entries,
+          buildSessionProjection: () => ({
+            entries: [{ sourceEntry: { id: "m1" }, messages: [{ role: "assistant" }] }],
+          }),
+        },
+      });
+      const text = result.content[0].text as string;
+      expect(text).toContain("This context is already in the current window (#1)");
+      expect(text).not.toContain("#1 [assistant] live");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads the budget live per call, so settings edits apply without reload", async () => {
     const { dir, file } = makeSession(bigEntries);
     try {

@@ -53,6 +53,7 @@ src/
     format-recall.ts          # Recall output formatting
     source-anchors.ts         # Exact lineage-visible #N source anchors
     recall-refs.ts            # Leading-ref grammar + command modifiers
+    context-window.ts         # Compaction-aware live-context detection for recall guard
     recall-service.ts         # Shared recall resolver/search/pagination/budget
     brief.ts                  # Compressed transcript builder with token counting
     content.ts                # Text utilities (clip, snippet, path detection)

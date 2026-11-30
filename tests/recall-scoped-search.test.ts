@@ -34,6 +34,18 @@ function context(file: string, branchEntries: Entry[], lineageIds: string[]): Re
   };
 }
 
+function liveContext(
+  file: string,
+  branchEntries: Entry[],
+  lineageIds: string[],
+  liveIds: string[],
+): RecallServiceContext {
+  return {
+    ...context(file, branchEntries, lineageIds),
+    contextWindow: { status: "available", entryIds: new Set(liveIds) },
+  };
+}
+
 async function recall(
   request: Parameters<typeof runRecall>[0],
   ctx: RecallServiceContext,
@@ -812,6 +824,304 @@ describe("recall service refs details", () => {
         context(file, branch, ["m0"]),
       );
       expect(out).toContain('No matches for "zzzznotfound" in write/edit content.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("recall current-context guard", () => {
+  const liveBranch = () => [
+    message("m0", "user", "older content"),
+    message("m1", "assistant", "live content"),
+  ];
+
+  it("rejects a ref that is already in the current window", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: ["#1"] }, liveContext(file, branch, ["m0", "m1"], ["m1"]));
+      expect(out).toContain("This context is already in the current window (#1)");
+      expect(out).toContain("Open an older entry");
+      expect(out).not.toContain("#1 [assistant] live content");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shows older refs and names omitted live refs", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0", "#1"] },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("#0 [user] older content");
+      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).not.toContain("#1 [assistant] live content");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("filters live entries out of a range", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0-#1"] },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("#0 [user] older content");
+      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).not.toContain("#1 [assistant] live content");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a range made entirely of live entries", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#1-#1"] },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("This context is already in the current window (#1)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("filters live search hits and keeps older matches", async () => {
+    const branch = [
+      message("m0", "user", "needle older"),
+      message("m1", "assistant", "needle live"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("#0 [user] needle older");
+      expect(out).toContain("1 match already in the current window (omitted): #1");
+      expect(out).not.toContain("#1 [assistant] needle live");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a search whose matches are all live", async () => {
+    const branch = [
+      message("m0", "user", "older content"),
+      message("m1", "assistant", "needle live"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("All matches are already in the current window (#1)");
+      expect(out).toContain("Refine the query");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a scoped search whose only hits are live", async () => {
+    const branch = [
+      message("m0", "user", "older content"),
+      message("m1", "assistant", "needle live"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0-#1"], query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("All matches are already in the current window (#1)");
+      expect(out).not.toContain("showing global results");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("searches the older refs when the live ref is omitted from the scope", async () => {
+    const branch = [
+      message("m0", "user", "needle older"),
+      message("m1", "assistant", "needle live"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0", "#1"], query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("#0 [user] needle older");
+      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).not.toContain("#1 [assistant] needle live");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a refs+query call whose refs are all live", async () => {
+    const branch = [
+      message("m0", "user", "older content"),
+      message("m1", "assistant", "live content"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#1"], query: "live" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("This context is already in the current window (#1)");
+      expect(out).not.toContain("Scope:");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts only older matches when live hits are filtered", async () => {
+    const branch = [
+      ...Array.from({ length: 6 }, (_, i) => message(`m${i}`, "user", `needle older ${i}`)),
+      message("m6", "assistant", "needle live"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { query: "needle" },
+        liveContext(
+          file,
+          branch,
+          branch.map((entry) => entry.id),
+          ["m6"],
+        ),
+      );
+      expect(out).toContain("Page 1/2 (6 matches");
+      expect(out).toContain("1 match already in the current window (omitted): #6");
+      expect(out).not.toContain("#6 [assistant] needle live");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not return a live global hit after a scoped fallback", async () => {
+    const branch = [
+      message("m0", "user", "older content"),
+      message("m1", "assistant", "needle live"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0"], query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("All matches are already in the current window (#1)");
+      expect(out).not.toContain("showing global results");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a drill-down targeting a live entry", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#1:text"] },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("This context is already in the current window (#1)");
+      expect(out).not.toContain("Entry #1 message text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps an older drill-down and omits the live one", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:text", "#1"] },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("Entry #0 message text");
+      expect(out).toContain("older content");
+      expect(out).toContain("1 entry already in the current window (omitted): #1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the no-arg recent orientation unfiltered", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({}, liveContext(file, branch, ["m0", "m1"], ["m1"]));
+      expect(out).toContain("#1 [assistant] live content");
+      expect(out).not.toContain("already in the current window");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("filters live source:file hits", async () => {
+    const branch = [
+      message("m0", "user", "older content"),
+      message("m1", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "live.txt", content: "needle live" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { source: "file", query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("All matches are already in the current window (#1)");
+      expect(out).not.toContain("live.txt");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not reject a summarized entry that is not live", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: ["#0"] }, liveContext(file, branch, ["m0", "m1"], ["m1"]));
+      expect(out).toContain("#0 [user] older content");
+      expect(out).not.toContain("already in the current window");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to unguarded recall when detection is unavailable", async () => {
+    const branch = liveBranch();
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#1"] },
+        {
+          ...context(file, branch, ["m0", "m1"]),
+          contextWindow: { status: "unavailable", reason: "no projection" },
+        },
+      );
+      expect(out).toContain("#1 [assistant] live content");
+      expect(out).not.toContain("already in the current window");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

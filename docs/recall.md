@@ -71,6 +71,16 @@ Read and bash entries point at the entry that actually has the content:
 
 Drill-down headers include a size preflight (`N lines, M chars`), so `:full` is not an unknown-size request.
 
+## Current-context guard
+
+Recall is for history the model cannot already see. The tool asks pi for the compaction-aware model projection (`buildSessionProjection()`): the newest compaction summary, the kept tail starting at `firstKeptEntryId`, and everything after it, with `context_edit` replacements applied. A projected entry with a non-empty message body is live. A `context_edit` with `replacement: null` has no body and is not live; a non-null `context_edit` replaces the source body, so the original entry remains recallable.
+
+- A transcript ref (`#N`), range, or drill-down that resolves only to live entries returns `This context is already in the current window (#N); recall would only duplicate it. Open an older entry or search older history.`
+- Mixed refs render the older entries and add `N entries already in the current window (omitted): #...`.
+- A query whose hits are all live returns `All matches are already in the current window...`; mixed queries render only older hits and name the omitted live matches. Search pagination counts only the older hits.
+- Memory refs (`mN` / 12-hex) are not filtered by this guard. The no-arg recent list and the no-ref `source:file` aggregate are orientation views and are deliberately not filtered.
+- Detection is fail-open: if the projection is unavailable or malformed, recall behaves exactly as before. A pi API change must not silently disable recall.
+
 ## Scoped search
 
 When `refs` and `query` are combined, refs form the search scope:

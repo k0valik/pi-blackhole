@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runRecall, type RecallSource } from "../core/recall-service.js";
 import { getActiveLineageEntryIds } from "../core/lineage.js";
+import { detectContextWindow } from "../core/context-window.js";
 import { DEFAULT_RECALL_RESPONSE_MAX_CHARS } from "../core/recall-budget.js";
 import type { Entry } from "../om/ledger/types.js";
 
@@ -34,6 +35,7 @@ export function registerRecallTool(
     promptGuidelines: [
       "Use `recall` to reopen history or search within a known ref before asking the user to repeat work.",
       "A `recall` refs+query call returns search hits and a scope header, not entry or memory bodies; call `recall` with refs only to open them.",
+      "Recall omits refs and search hits already in the current context window; search older history instead of duplicating live context.",
     ],
     parameters: Type.Object({
       query: Type.Optional(
@@ -83,6 +85,7 @@ export function registerRecallTool(
       }
       const branchEntries = (ctx.sessionManager.getBranch?.() ?? []) as Entry[];
       const lineageEntryIds = getActiveLineageEntryIds(ctx.sessionManager);
+      const contextWindow = detectContextWindow(ctx.sessionManager);
       const text = await runRecall(
         {
           query: params.query,
@@ -95,6 +98,7 @@ export function registerRecallTool(
           branchEntries,
           lineageEntryIds,
           maxChars: resolveMaxChars(),
+          contextWindow,
         },
       );
       return { content: [{ type: "text" as const, text }], details: undefined };
