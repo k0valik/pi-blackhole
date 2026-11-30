@@ -56,6 +56,11 @@ interface ContentBearingCall {
   edits?: Array<{ oldText?: string; newText?: string }>;
 }
 
+interface PathCall {
+  name: string;
+  path: string;
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────
 
 /**
@@ -87,6 +92,36 @@ function findContentBearingCalls(content: unknown[]): ContentBearingCall[] {
     results.push(entry);
   }
   return results;
+}
+
+/** Any tool call that names a file, including read/grep/bash-style calls. */
+function findPathCalls(content: unknown[]): PathCall[] {
+  if (!Array.isArray(content)) return [];
+  const results: PathCall[] = [];
+  for (const part of content) {
+    if (!part || (part as any).type !== "toolCall") continue;
+    const args = (part as any).arguments ?? {};
+    const path = extractPath(args);
+    if (!path) continue;
+    results.push({ name: (part as any).name ?? "", path });
+  }
+  return results;
+}
+
+/** Name the non-content file operations when a drill-down has no body to show. */
+function missingContentNote(
+  entryIndex: number,
+  pathCalls: PathCall[],
+  contentCalls: ContentBearingCall[],
+): string {
+  if (pathCalls.length === 0) return "";
+  const contentPaths = new Set(contentCalls.map((call) => call.path));
+  const nonContent = pathCalls.filter((call) => !contentPaths.has(call.path));
+  if (nonContent.length === 0) return "";
+  const items = nonContent.map(
+    (call) => `  [#${entryIndex}:${call.path}] ${call.name}(${call.path})`,
+  );
+  return `\n\nEntry #${entryIndex} has no write/edit content; it references:\n${items.join("\n")}\nOnly write/edit tool calls store drillable content; use #${entryIndex}:text for the message body.`;
 }
 
 /** Format content for display with optional offset/limit slicing.
@@ -429,6 +464,7 @@ export function expandEntryFileDetailed(
   const msg = rawMessages[entryIndex];
   const content = msg.content as unknown[];
   const calls = findContentBearingCalls(content);
+  const pathCalls = findPathCalls(content);
   const matched = calls.filter((tc) => tc.path.includes(pathPattern));
 
   // Special case: #42:text — message body text. Mirrors #42:file but renders
@@ -451,11 +487,13 @@ export function expandEntryFileDetailed(
       return rendered;
     }
     if (matched.length === 0) {
-      return formatMessageText(msg as unknown as Record<string, unknown>, entryIndex, {
+      const rendered = formatMessageText(msg as unknown as Record<string, unknown>, entryIndex, {
         full,
         offset,
         limit,
       });
+      const note = missingContentNote(entryIndex, pathCalls, calls);
+      return note ? { ...rendered, text: `${rendered.text}${note}` } : rendered;
     }
     // No message text but files match "text": fall through to file matching.
   }
@@ -463,6 +501,13 @@ export function expandEntryFileDetailed(
   // Special case: #42:file keyword
   if (pathPattern === "file") {
     if (calls.length === 0) {
+      const note = missingContentNote(entryIndex, pathCalls, calls);
+      if (note) return { text: `No file content found in entry #${entryIndex}.${note}` };
+      if ((msg as unknown as Record<string, unknown>).role === "bashExecution") {
+        return {
+          text: `Entry #${entryIndex} is a bash command; use #${entryIndex}:text to read its command and output.`,
+        };
+      }
       return { text: `No file content found in entry #${entryIndex}.` };
     }
     if (calls.length === 1) {
@@ -480,7 +525,8 @@ export function expandEntryFileDetailed(
   }
 
   if (matched.length === 0) {
-    return { text: `No file content found in entry #${entryIndex} for "${pathPattern}".` };
+    const note = missingContentNote(entryIndex, pathCalls, calls);
+    return { text: `No file content found in entry #${entryIndex} for "${pathPattern}".${note}` };
   }
 
   if (matched.length > 1) {

@@ -11,7 +11,7 @@ recall({
   query?: string,                // free-text / regex search
   refs?: string | string[],      // "#134", "#134-147", "#134:text",
                                  // "#134:path:full", "m12", 12-hex
-  source?: "all" | "file",       // default: "all"
+  source?: "all" | "file",       // default: "all"; case-insensitive
   page?: number,                 // 1-based
 })
 ```
@@ -19,10 +19,10 @@ recall({
 Removed: `expand`, `mode`, `scope`, `context`, `touched`. There is no `scope` parameter or token; the active lineage is the only mode and is implicit.
 
 - `query` is search text. It parses only **leading** refs; `github issue #123 resolution` remains a text search.
-- `refs` accepts a single string or an array. A comma-separated string is split into multiple refs.
+- `refs` accepts a single string or an array. A comma-separated string is split into multiple refs, and a JSON-array string produced by a provider is normalized to the same array.
 - `source:"all"` searches transcript text and tool-call arguments.
-- `source:"file"` with no query returns the touched-file aggregate. With a query it searches write/edit content only.
-- `recall()` with no refs and no query returns the most recent 25 active-lineage entries.
+- `source:"file"` with no query returns the touched-file aggregate. With a query it searches write/edit content only. `FILE`, `File`, and `ALL` are accepted.
+- `recall()` with no refs and no query returns the most recent 25 active-lineage entries; `page:N` pages further back. Recall's own tool results and recall-only assistant calls are omitted from this orientation list.
 
 ## Ref grammar
 
@@ -45,6 +45,7 @@ Only consecutive leading refs are split out. Separators are whitespace, commas, 
 | `#123,#456 foo` | Refs `#123`, `#456` + query `foo` |
 | `#123-130,foo` | Range `#123-130` + query `foo` |
 | `#123:text foo` | Drill-down + query `foo` |
+| `#123:text,#456` | Drill-down `#123:text` + ref `#456` (a separator followed by another ref ends the path) |
 | `#123:src/a,b.ts foo` | Drill-down whose path contains a comma + query `foo` |
 | `#123foo` | Plain text search |
 | `github issue #123 resolution` | Plain text search |
@@ -63,11 +64,11 @@ When `refs` and `query` are combined, refs form the search scope:
 
 Search runs over the scoped corpus first. BM25 is computed from those entries, not by filtering global hits.
 
-- If the scope has one or more hits, only scoped hits are returned. A footer says `N matches within refs; drop refs to search globally.`
+- If the scope has one or more hits, only scoped hits are returned. A footer says `N matches within refs; drop refs to search globally.` Search headers name the scanned entry count and the OR terms used.
 - If the scope has zero hits, the tool automatically falls back to a global active-lineage search and says so. Page N of the same call is global fallback page N.
 - Page 1 renders a compact scope header, for example `Scope: #30,#420-458,#531 (44 entries)`. Ref bodies are not expanded by a refs+query call; call with refs only to open them.
 - A page beyond the scoped page count returns a teaching error (`page N exceeds M scoped pages; drop refs to search globally`), not an automatic fallback.
-- A drill-down is an explicit content request, so its body is rendered alongside scoped hits.
+- A drill-down is an explicit content request, so its body is rendered alongside scoped hits. When the same entry is also a search hit, the hit is suppressed and a note says it was shown as a drill-down above, so the body is not duplicated.
 
 ## Refs-only output
 
@@ -119,18 +120,20 @@ Old summaries are immutable and are never rewritten to the alias grammar.
 | Refs-only | 10 items per page |
 | `source:"file"` aggregate | Budget-limited; `page` continues at the first omitted file |
 
+Search is not capped at a fixed hit count: `page` walks the full ranked result set, and the header reports matches, scanned entries, and the OR terms. A hit that matches only some terms carries `(matched/total terms)` on its `#N` line.
+
 Search and refs-only views get the full budget. A refs+query call uses a compact scope header, so search also gets the full budget (the former refs-half-budget rule is gone).
 
 The total-budget assembler drops trailing entries first and keeps the header; the footer names the omitted count and continuation. Drill-down bodies are capped independently, cut only at line boundaries, and name the exact line to resume at. Related observation/reflection bodies are capped (~1200 chars); full content stays reachable through the memory alias or 12-hex id.
 
 ## `source:"file"`
 
-- **No query:** returns all touched files that fit the budget, grouped by path with entry indices, plus `Search again with an additional query term to search write/edit content for these files.` When capped, the footer names the omitted count and the next `page` continues at the first omitted file. With refs present, the compact scope header is rendered and the aggregate remains global.
+- **No query:** returns all touched files that fit the budget, grouped by path with entry indices, plus `Search again with an additional query term to search write/edit content for these files. Only write/edit tool calls are tracked; bash-applied changes are not.` When capped, the footer names the omitted count and the next `page` continues at the first omitted file. With refs present, the aggregate is filtered to files touched by entries in the ref scope and the compact scope header is rendered.
 - **With query:** searches only write/edit file content, scoped to refs when present, with the same automatic global fallback.
 
 ## Free text search (BM25)
 
-BM25-ranked OR search across transcript text and/or file content. Rare terms are weighted higher. Defined in [[src/core/search-entries.ts]].
+BM25-ranked OR search across transcript text and/or file content. Rare terms are weighted higher. Because matching is OR, the response header names the terms and each partial hit shows its coverage (`(1/2 terms)`). Defined in [[src/core/search-entries.ts]].
 
 Constants: `BM25_K = 1.2`, `BM25_B = 0.75`. ~70 English stopwords are filtered from queries.
 
@@ -140,7 +143,7 @@ TF-Norm = (tf * (K + 1)) / (tf + K * (1 - B + B * dl / avgDl))
 Score = sum(IDF * TF-Norm for each term)
 ```
 
-Each term is classified individually: terms with regex operators (`/[|*+?{}()[\]\\^$]/`) stay patterns, while plain terms — including dotted filenames (`observer.ts`) — match literally. Search results are capped at 50, with a relative floor for multi-term queries.
+Each term is classified individually: terms with regex operators (`/[|*+?{}()[\]\\^$]/`) stay patterns, while plain terms — including dotted filenames (`observer.ts`) — match literally. A relative floor trims the low-score tail of multi-term OR results; there is no fixed 50-hit ceiling in the recall surface.
 
 ### File indicators
 
@@ -188,7 +191,7 @@ All session access goes through `loadAllMessages()` in [[src/core/load-messages.
 
 ## Content indexing
 
-Only full-file writes are indexed for text search. Tool-call arguments are capped at 10KB per call.
+Only full-file writes are indexed for text search. Tool-call arguments are capped at 10KB per call in both `source:"all"` and `source:"file"`, so a long write is searchable at the same depth in either mode.
 
 `formatRecallEntry()` in [[src/core/format-recall.ts]] renders entries:
 

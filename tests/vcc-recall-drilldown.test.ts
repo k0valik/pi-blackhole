@@ -156,6 +156,90 @@ describe("expandEntryFile", () => {
     }
   });
 
+  it("names read operations when no write/edit content matches", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const dir = mkdtempSync(join(tmpdir(), "drilldown-read-only-"));
+    const file = join(dir, "session.jsonl");
+    try {
+      const lines = [
+        JSON.stringify({
+          type: "message",
+          id: "m1",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "tc1",
+                name: "read",
+                arguments: { path: "src/auth.ts", offset: 1, limit: 20 },
+              },
+            ],
+          },
+        }),
+      ];
+      writeFileSync(file, lines.join("\n") + "\n", "utf8");
+      const result = expandEntryFile(file, 0, "auth.ts");
+      expect(result).toContain("No file content found");
+      expect(result).toContain("[#0:src/auth.ts] read(src/auth.ts)");
+      expect(result).toContain("Only write/edit tool calls store drillable content");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists read operations for #N:file when no content-bearing calls exist", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const dir = mkdtempSync(join(tmpdir(), "drilldown-file-read-only-"));
+    const file = join(dir, "session.jsonl");
+    try {
+      const lines = [
+        JSON.stringify({
+          type: "message",
+          id: "m1",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "tc1",
+                name: "read",
+                arguments: { path: "src/auth.ts" },
+              },
+            ],
+          },
+        }),
+      ];
+      writeFileSync(file, lines.join("\n") + "\n", "utf8");
+      const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("No file content found");
+      expect(result).toContain("[#0:src/auth.ts] read(src/auth.ts)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points a bash entry at its text drill-down", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const dir = mkdtempSync(join(tmpdir(), "drilldown-bash-"));
+    const file = join(dir, "session.jsonl");
+    try {
+      const lines = [
+        JSON.stringify({
+          type: "message",
+          id: "m1",
+          message: { role: "bashExecution", command: "git status", output: "clean" },
+        }),
+      ];
+      writeFileSync(file, lines.join("\n") + "\n", "utf8");
+      const result = expandEntryFile(file, 0, "file");
+      expect(result).toContain("bash command");
+      expect(result).toContain("#0:text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("handles #42:file keyword with single content-bearing call", async () => {
     const { expandEntryFile } = await import("../src/core/drill-down.js");
     const dir = mkdtempSync(join(tmpdir(), "drilldown-filekw-"));

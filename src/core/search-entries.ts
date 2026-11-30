@@ -54,6 +54,8 @@ export interface SearchHit extends RenderedEntry {
   snippet?: string;
   /** Number of query terms matched (for ranking) */
   matchCount?: number;
+  /** Distinct query terms searched (coverage denominator) */
+  termCount?: number;
   /** Per-file match indicators from content-bearing tool calls */
   fileMatches?: FileMatch[];
 }
@@ -356,17 +358,17 @@ const lineSnippet = (text: string, regex: RegExp, contextLines = 2): string | un
 
 /** Build full searchable text for a message, optionally filtered by mode. */
 const RECALL_TOOL_NAME = "recall";
-const TOOL_ARGS_BUDGET = 2000;
+// Match file-mode toolCallArgsText: clip per call, not across the whole entry.
+const TOOL_ARGS_BUDGET = 10_240;
 
 const searchableToolCallArgs = (content: Message["content"]): string => {
   if (!content || typeof content === "string") return "";
-  const raw = content
+  return content
     .filter((part) => part.type === "toolCall")
     .filter((part) => part.name?.toLowerCase() !== RECALL_TOOL_NAME)
-    .map((part) => extractToolCallArgsText(part.arguments))
+    .map((part) => clip(extractToolCallArgsText(part.arguments), TOOL_ARGS_BUDGET))
     .filter(Boolean)
     .join("\n");
-  return clip(raw, TOOL_ARGS_BUDGET);
 };
 
 const fullText = (msg: Message, source?: RecallSource): string => {
@@ -495,6 +497,10 @@ export interface SearchResult {
   hits: SearchHit[];
   totalBeforeCap: number;
   truncated: boolean;
+  /** Number of entries the query was scored against. */
+  scanned: number;
+  /** Distinct terms searched (empty for an empty query). */
+  terms: string[];
 }
 
 export interface SearchTuning {
@@ -514,13 +520,14 @@ const applyRelativeFloor = (
   return scored.filter(({ score }) => score >= topScore * floor);
 };
 
-const capHits = (hits: SearchHit[], cap: number): SearchResult => {
+const capHits = (hits: SearchHit[], cap: number, scanned: number): Omit<SearchResult, "terms"> => {
   const totalBeforeCap = hits.length;
   const capped = hits.slice(0, cap);
   return {
     hits: capped,
     totalBeforeCap,
     truncated: capped.length < totalBeforeCap,
+    scanned,
   };
 };
 
@@ -531,7 +538,10 @@ export const searchEntriesDetailed = (
   tuning?: SearchTuning,
   source?: RecallSource,
 ): SearchResult => {
-  if (!query?.trim()) return { hits: entries, totalBeforeCap: entries.length, truncated: false };
+  const scanned = entries.length;
+  if (!query?.trim()) {
+    return { hits: entries, totalBeforeCap: entries.length, truncated: false, scanned, terms: [] };
+  }
 
   const relativeFloor = tuning?.relativeFloor ?? BM25_RELATIVE_FLOOR;
   const cap = tuning?.cap ?? SEARCH_RESULT_CAP;
@@ -546,8 +556,10 @@ export const searchEntriesDetailed = (
   // Terms split above; CJK segments are word-segmented (see queryTerms)
   const rawTerms = queryTerms(rawQuery);
   const terms = filterStopwords(rawTerms);
-  const compiled = compileTerms(terms);
-  const snipRe = snippetRegex(terms);
+  // Duplicate terms would inflate matchCount past the coverage denominator.
+  const distinctTerms = [...new Map(terms.map((term) => [term.toLowerCase(), term])).values()];
+  const compiled = compileTerms(distinctTerms);
+  const snipRe = snippetRegex(distinctTerms);
 
   // Build all docs for BM25 context (cache fullText to avoid recomputing)
   const docs: string[] = [];
@@ -562,6 +574,7 @@ export const searchEntriesDetailed = (
   }
 
   const ctx = buildBM25Context(docs, compiled);
+  const effectiveTermCount = new Set(compiled.map((c) => c.term.toLowerCase())).size;
 
   const scored: Array<{ hit: SearchHit; score: number }> = [];
   for (let i = 0; i < entries.length; i++) {
@@ -572,22 +585,25 @@ export const searchEntriesDetailed = (
     const score = bm25Score(hay, compiled, ctx);
     const text = fullTextCache[i];
     const snip = lineSnippet(text, snipRe);
-    const fileMatches = computeFileMatches(messages[i], terms);
+    const fileMatches = computeFileMatches(messages[i], distinctTerms);
     const extra = fileMatches.length > 0 ? { fileMatches } : {};
     scored.push({
-      hit: { ...e, snippet: snip, matchCount: mc, ...extra },
+      hit: { ...e, snippet: snip, matchCount: mc, termCount: effectiveTermCount, ...extra },
       score,
     });
   }
 
   // Sort by BM25 score desc (term coverage flows through matchCount + score)
   scored.sort((a, b) => b.score - a.score);
-  const effectiveTermCount = new Set(compiled.map((c) => c.term.toLowerCase())).size;
   const floored = effectiveTermCount >= 2 ? applyRelativeFloor(scored, relativeFloor) : scored;
-  return capHits(
-    floored.map((s) => s.hit),
-    cap,
-  );
+  return {
+    ...capHits(
+      floored.map((s) => s.hit),
+      cap,
+      scanned,
+    ),
+    terms: distinctTerms,
+  };
 };
 
 export const searchEntries = (

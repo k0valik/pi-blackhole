@@ -13,7 +13,7 @@ import {
   type TouchedFile,
 } from "./search-entries.js";
 import type { RenderedEntry } from "./render-entries.js";
-import { formatRecallEntry, formatTouchedFile } from "./format-recall.js";
+import { formatRecallEntry, formatTouchedFile, plural } from "./format-recall.js";
 import {
   capDrillDownText,
   capRecallBlocks,
@@ -296,11 +296,40 @@ function largeRangeNote(indices: Iterable<number>): string | undefined {
   const run = runIndices(indices).find(([start, end]) => end - start + 1 > LARGE_RUN_THRESHOLD);
   if (!run) return undefined;
   const count = run[1] - run[0] + 1;
-  return `Large source range: ${count} entries; use refs+query to search within it, or page 10 at a time.`;
+  return `Large source range: ${plural(count, "entry", "entries")}; use refs+query to search within it, or page 10 at a time.`;
 }
 
 function scopeHeader(scope: Set<number>): string {
-  return `Scope: ${formatAnchorIndices([...scope]) || "(no visible entries)"} (${scope.size} entries)`;
+  return `Scope: ${formatAnchorIndices([...scope]) || "(no visible entries)"} (${plural(scope.size, "entry", "entries")})`;
+}
+
+const RECALL_TOOL_NAME = "recall";
+
+/** Recall output is derived context, not session history worth re-reading. */
+function isRecallNoise(message: Message | undefined): boolean {
+  if (!message) return false;
+  const role = (message as { role?: unknown }).role;
+  if (role === "toolResult") {
+    const toolName = (message as { toolName?: unknown }).toolName;
+    return typeof toolName === "string" && toolName.toLowerCase() === RECALL_TOOL_NAME;
+  }
+  if (role !== "assistant" || !Array.isArray(message.content)) return false;
+  let hasText = false;
+  let hasRecallCall = false;
+  let hasOtherCall = false;
+  for (const part of message.content) {
+    if (!part || typeof part !== "object") continue;
+    const type = (part as { type?: unknown }).type;
+    if (type === "text") {
+      const text = (part as { text?: unknown }).text;
+      if (typeof text === "string" && text.trim()) hasText = true;
+    } else if (type === "toolCall") {
+      const name = (part as { name?: unknown }).name;
+      if (typeof name === "string" && name.toLowerCase() === RECALL_TOOL_NAME) hasRecallCall = true;
+      else hasOtherCall = true;
+    }
+  }
+  return hasRecallCall && !hasText && !hasOtherCall;
 }
 
 function searchPage(
@@ -309,17 +338,20 @@ function searchPage(
   query: string,
   truncated: boolean,
   totalBeforeCap: number,
+  scanned: number,
+  terms: string[],
   scope?: Set<number>,
   fallback = false,
 ): string {
   const totalPages = Math.ceil(hits.length / SEARCH_PAGE_SIZE);
-  const capNote = truncated
-    ? ` — showing ${hits.length} of ${totalBeforeCap} matches, refine your query for more precise results`
-    : "";
+  const capNote = truncated ? ` — showing ${hits.length} of ${totalBeforeCap} matches` : "";
+  const scannedNote = plural(scanned, "entry", "entries");
+  const termsNote = terms.length > 1 ? `, OR terms: ${terms.join(", ")}` : "";
+  const count = `${plural(hits.length, "match", "matches")}${capNote} in ${scannedNote}${termsNote}`;
   const header =
     totalPages > 1
-      ? `Page ${page}/${totalPages} (${hits.length} matches${capNote}) for "${query}":`
-      : `${hits.length} matches${capNote} for "${query}":`;
+      ? `Page ${page}/${totalPages} (${count}) for "${query}":`
+      : `${count} for "${query}":`;
   const prefix = scope && page === 1 ? `${scopeHeader(scope)}\n\n` : "";
   const fallbackNote =
     fallback && page === 1
@@ -406,16 +438,17 @@ function formatTouchedAggregate(
   page: number,
   budget: number,
   prefix: string,
+  emptyMessage = "No file operations found in session history.",
 ): string {
   if (touched.length === 0) {
-    return `${prefix}No file operations found in session history.`;
+    return `${prefix}${emptyMessage}`;
   }
   const teaching =
-    "Search again with an additional query term to search write/edit content for these files.";
+    "Search again with an additional query term to search write/edit content for these files. Only write/edit tool calls are tracked; bash-applied changes are not.";
   const pageHeader = (current: number): string =>
     current === 1
-      ? `${prefix}${touched.length} files touched:`
-      : `Page ${current} (${touched.length} files touched):`;
+      ? `${prefix}${plural(touched.length, "file", "files")} touched:`
+      : `Page ${current} (${plural(touched.length, "file", "files")} touched):`;
   const layout = touchedPageLayout(touched, budget, teaching, pageHeader);
   const totalPages = Math.max(1, layout.starts.length);
   if (page > totalPages) {
@@ -431,7 +464,7 @@ function formatTouchedAggregate(
   const omitted = Math.max(0, touched.length - start - fitted.kept);
   const footer =
     omitted > 0
-      ? `--- ${omitted} more files omitted; use page:${page + 1} to continue at the first omitted file ---`
+      ? `--- ${plural(omitted, "more file omitted", "more files omitted")}; use page:${page + 1} to continue at the first omitted file ---`
       : "";
   return [fitted.text, footer].filter(Boolean).join("\n\n");
 }
@@ -448,17 +481,18 @@ async function globalSearch(
   scope?: Set<number>,
   fallback = false,
   prefixBlocks: string[] = [],
+  suppressIndices?: Set<number>,
 ): Promise<string> {
   const result = searchEntriesDetailed(
     rendered,
     rawMessages,
     query,
-    undefined,
+    { cap: Number.POSITIVE_INFINITY },
     source === "file" ? "file" : undefined,
   );
   const totalPages = Math.ceil(result.hits.length / SEARCH_PAGE_SIZE);
   if (result.hits.length > 0 && page > totalPages) {
-    return `Page ${page} is outside the available range 1-${totalPages} (${result.hits.length} matches). Use a page between 1 and ${totalPages}.`;
+    return `Page ${page} is outside the available range 1-${totalPages} (${plural(result.hits.length, "match", "matches")}). Use a page between 1 and ${totalPages}.`;
   }
   if (result.hits.length === 0) {
     return scope
@@ -466,24 +500,38 @@ async function globalSearch(
       : `No matches for "${query}" in session history.`;
   }
   const pageHits = result.hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
+  const suppressedHits = suppressIndices
+    ? pageHits.filter((hit) => suppressIndices.has(hit.index))
+    : [];
+  const visibleHits = suppressIndices
+    ? pageHits.filter((hit) => !suppressIndices.has(hit.index))
+    : pageHits;
+  const suppressedNote =
+    suppressedHits.length > 0
+      ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
+      : "";
   const header = searchPage(
     result.hits,
     page,
     query,
     result.truncated,
     result.totalBeforeCap,
+    result.scanned,
+    result.terms,
     scope,
     fallback,
   );
   const footer =
     page < totalPages
-      ? `--- ${result.hits.length} matches${scope ? " globally" : ""}; use page:${page + 1} for more ---`
+      ? `--- ${plural(result.hits.length, "match", "matches")}${scope ? " globally" : ""}; use page:${page + 1} for more ---`
       : "";
-  const related = relatedBlock(branchEntries, pageHits);
+  const related = relatedBlock(branchEntries, visibleHits);
   const capped = capRecallBlocks({
     header,
-    entryBlocks: [...prefixBlocks, ...pageHits.map((hit) => formatRecallEntry(hit, query))],
-    tailBlocks: [footer, related].filter((block): block is string => Boolean(block)),
+    entryBlocks: [...prefixBlocks, ...visibleHits.map((hit) => formatRecallEntry(hit, query))],
+    tailBlocks: [suppressedNote, footer, related].filter((block): block is string =>
+      Boolean(block),
+    ),
     budget: maxChars,
     continuation: page < totalPages ? `Use page:${page + 1} for more results` : "",
   });
@@ -510,7 +558,7 @@ async function scopedSearch(
     scoped.map((at) => at.entry),
     scoped.map((at) => at.message),
     query,
-    undefined,
+    { cap: Number.POSITIVE_INFINITY },
     source === "file" ? "file" : undefined,
   );
   if (scopedResult.hits.length === 0) {
@@ -526,6 +574,7 @@ async function scopedSearch(
       refs.scope,
       true,
       refs.drilldownBlocks,
+      refs.drilldownIndices,
     );
   }
 
@@ -534,22 +583,35 @@ async function scopedSearch(
     return `Page ${page} exceeds ${totalPages} scoped pages; drop refs to search globally.`;
   }
   const pageHits = scopedResult.hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
+  const suppressedHits = pageHits.filter((hit) => refs.drilldownIndices.has(hit.index));
+  const visibleHits = pageHits.filter((hit) => !refs.drilldownIndices.has(hit.index));
+  const suppressedNote =
+    suppressedHits.length > 0
+      ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
+      : "";
   const header = searchPage(
     scopedResult.hits,
     page,
     query,
     scopedResult.truncated,
     scopedResult.totalBeforeCap,
+    scopedResult.scanned,
+    scopedResult.terms,
     refs.scope,
   );
   const footer =
-    `--- ${scopedResult.hits.length} matches within refs; drop refs to search globally.` +
+    `--- ${plural(scopedResult.hits.length, "match", "matches")} within refs; drop refs to search globally.` +
     (page < totalPages ? ` Use page:${page + 1} for more.` : "");
-  const related = relatedBlock(branchEntries, pageHits);
+  const related = relatedBlock(branchEntries, visibleHits);
   const capped = capRecallBlocks({
     header,
-    entryBlocks: [...refs.drilldownBlocks, ...pageHits.map((hit) => formatRecallEntry(hit, query))],
-    tailBlocks: [footer, related].filter((block): block is string => Boolean(block)),
+    entryBlocks: [
+      ...refs.drilldownBlocks,
+      ...visibleHits.map((hit) => formatRecallEntry(hit, query)),
+    ],
+    tailBlocks: [suppressedNote, footer, related].filter((block): block is string =>
+      Boolean(block),
+    ),
     budget: maxChars,
     continuation: page < totalPages ? `Use page:${page + 1} for more scoped results` : "",
   });
@@ -578,7 +640,7 @@ function refsOnly(
     refs.blocks.length === items.length
   ) {
     if (page > 1) {
-      return `Page ${page} is outside the available range 1-1 (${items.length} ref items). Use page 1.`;
+      return `Page ${page} is outside the available range 1-1 (${plural(items.length, "ref item", "ref items")}). Use page 1.`;
     }
     const prefix =
       refs.invalid.length > 0 ? `Invalid refs ignored: ${refs.invalid.join(", ")}\n\n` : "";
@@ -586,7 +648,7 @@ function refsOnly(
   }
   const totalPages = Math.max(1, Math.ceil(items.length / REF_PAGE_SIZE));
   if (page > totalPages) {
-    return `Page ${page} is outside the available range 1-${totalPages} (${items.length} ref items). Use a page between 1 and ${totalPages}.`;
+    return `Page ${page} is outside the available range 1-${totalPages} (${plural(items.length, "ref item", "ref items")}). Use a page between 1 and ${totalPages}.`;
   }
   const pageItems = items.slice((page - 1) * REF_PAGE_SIZE, page * REF_PAGE_SIZE);
   const entryItems = pageItems.filter(
@@ -614,8 +676,8 @@ function refsOnly(
     invalidLine,
     note,
     totalPages > 1
-      ? `Refs (page ${page}/${totalPages}, ${items.length} items):`
-      : `Refs (${items.length} items):`,
+      ? `Refs (page ${page}/${totalPages}, ${plural(items.length, "item", "items")}):`
+      : `Refs (${plural(items.length, "item", "items")}):`,
   ].filter(Boolean);
   const footer = page < totalPages ? `--- Use page:${page + 1} for more refs ---` : "";
   const capped = capRecallBlocks({
@@ -633,7 +695,8 @@ export async function runRecall(
   context: RecallServiceContext,
 ): Promise<string> {
   const maxChars = context.maxChars ?? DEFAULT_RECALL_RESPONSE_MAX_CHARS;
-  const source: RecallSource = request.source === "file" ? "file" : "all";
+  const source: RecallSource =
+    typeof request.source === "string" && request.source.toLowerCase() === "file" ? "file" : "all";
   const page = normalizePage(request.page);
 
   const leading = parseLeadingRefs(request.query?.trim() ?? "");
@@ -680,7 +743,13 @@ export async function runRecall(
   // Refs-only output: memory/drill-down blocks first, then exact entries.
   if (!query) {
     if (source === "file") {
-      const touched = getTouchedFiles(rawMessages, rendered);
+      const allTouched = getTouchedFiles(rawMessages, rendered);
+      const touched =
+        refs.length > 0
+          ? allTouched.filter((file) =>
+              file.entries.some((touch) => resolved.scope.has(touch.index)),
+            )
+          : allTouched;
       const prefixParts = [
         resolved.scope.size > 0 ? scopeHeader(resolved.scope) : "",
         resolved.invalid.length > 0 ? `Invalid refs ignored: ${resolved.invalid.join(", ")}` : "",
@@ -690,17 +759,34 @@ export async function runRecall(
         page,
         maxChars,
         prefixParts.length ? `${prefixParts.join("\n\n")}\n\n` : "",
+        refs.length > 0 ? "No file operations found in the referenced scope." : undefined,
       );
     }
     if (refs.length > 0) {
       return refsOnly(context, page, resolved, byIndex, maxChars);
     }
-    const recent = rendered.slice(-DEFAULT_RECENT).map((entry) => formatRecallEntry(entry));
+    const recentEntries = rendered.filter((_entry, index) => !isRecallNoise(rawMessages[index]));
+    const recentTotalPages = Math.max(1, Math.ceil(recentEntries.length / DEFAULT_RECENT));
+    if (page > recentTotalPages) {
+      return `Page ${page} is outside the available range 1-${recentTotalPages} (${plural(recentEntries.length, "entry", "entries")}). Use a page between 1 and ${recentTotalPages}.`;
+    }
+    const end = recentEntries.length - (page - 1) * DEFAULT_RECENT;
+    const start = Math.max(0, end - DEFAULT_RECENT);
+    const recent = recentEntries.slice(start, end).map((entry) => formatRecallEntry(entry));
+    const header =
+      recentTotalPages > 1
+        ? `Session history (page ${page}/${recentTotalPages}, ${plural(recent.length, "entry", "entries")}):`
+        : `Session history (${plural(recent.length, "entry", "entries")}):`;
+    const footer = page < recentTotalPages ? `--- Use page:${page + 1} for older entries ---` : "";
     const capped = capRecallBlocks({
-      header: `Session history (${recent.length} entries):`,
+      header,
       entryBlocks: recent,
+      tailBlocks: footer ? [footer] : undefined,
       budget: maxChars,
-      continuation: "Refine the query or use refs for specific entries",
+      continuation:
+        page < recentTotalPages
+          ? `Use page:${page + 1} for older entries`
+          : "Refine the query or use refs for specific entries",
     });
     return capped.text;
   }

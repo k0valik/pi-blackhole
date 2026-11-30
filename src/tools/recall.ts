@@ -4,17 +4,12 @@
  * The service owns ref parsing/resolution, scoped search, pagination, and the
  * response budget. This file only declares the public tool surface.
  */
-import { Type, type TUnsafe } from "typebox";
+import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runRecall, type RecallSource } from "../core/recall-service.js";
 import { getActiveLineageEntryIds } from "../core/lineage.js";
 import { DEFAULT_RECALL_RESPONSE_MAX_CHARS } from "../core/recall-budget.js";
 import type { Entry } from "../om/ledger/types.js";
-
-const stringEnumSchema = <T extends readonly string[]>(
-  values: T,
-  options?: { description?: string },
-): TUnsafe<T[number]> => Type.Unsafe<T[number]>({ type: "string", enum: values, ...options });
 
 interface RecallParams {
   query?: string;
@@ -54,9 +49,9 @@ export function registerRecallTool(
         }),
       ),
       source: Type.Optional(
-        stringEnumSchema(["all", "file"] as const, {
+        Type.String({
           description:
-            "all (default) searches transcript text and tool args; file with no query lists the global touched-file aggregate, with a query searches write/edit content scoped to refs.",
+            "all (default) or file (case-insensitive); file with no query lists the touched-file aggregate, with a query searches write/edit content scoped to refs.",
         }),
       ),
       page: Type.Optional(
@@ -67,6 +62,18 @@ export function registerRecallTool(
       ),
     }),
     async execute(_toolCallId, params: RecallParams, _signal, _onUpdate, ctx) {
+      const source = typeof params.source === "string" ? params.source.toLowerCase() : undefined;
+      if (source !== undefined && source !== "all" && source !== "file") {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: 'source accepts only "all" or "file" (case-insensitive).',
+            },
+          ],
+          details: undefined,
+        };
+      }
       const sessionFile = ctx.sessionManager.getSessionFile();
       if (!sessionFile) {
         return {
@@ -80,7 +87,7 @@ export function registerRecallTool(
         {
           query: params.query,
           refs: params.refs,
-          source: params.source,
+          source: source as RecallSource | undefined,
           page: params.page,
         },
         {

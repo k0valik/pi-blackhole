@@ -52,6 +52,27 @@ function readInvalidToken(text: string, start: number): string {
   return text.slice(start, readUntilSeparator(text, start));
 }
 
+/** A token that can begin another ref after a separator inside a drill-down. */
+const REF_START = /^(?:#\d|m[1-9]\d*|[a-f0-9]{12}(?![a-f0-9]))/i;
+
+/**
+ * End of a drill-down token. Paths may contain commas, so the token normally
+ * runs to whitespace; a comma/semicolon followed by another ref token ends it
+ * instead (`#12:text,#34`, `#12:src/a.ts;m7`). A separator followed by
+ * ordinary path text (`#12:src/a,b.ts`) stays inside the path.
+ */
+function drilldownTokenEnd(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && !/\s/.test(text[end]!)) end++;
+  for (let index = start; index < end; index++) {
+    const char = text[index];
+    if (char !== "," && char !== ";") continue;
+    if (!REF_START.test(text.slice(index + 1, end))) continue;
+    if (parseDrillDown(text.slice(start, index))) return index;
+  }
+  return end;
+}
+
 type Token =
   | { kind: "ref"; ref: ParsedRef; end: number }
   | { kind: "invalid"; raw: string; end: number }
@@ -61,10 +82,11 @@ function readToken(text: string, start: number): Token {
   const rest = text.slice(start);
 
   if (rest.startsWith("#")) {
-    // Drill-down paths consume commas and semicolons until whitespace.
-    const drill = parseDrillDown(rest.split(/\s/, 1)[0]!);
+    // Drill-down paths consume commas and semicolons until whitespace, unless
+    // the separator starts another ref token (see drilldownTokenEnd).
+    const end = drilldownTokenEnd(text, start);
+    const drill = parseDrillDown(text.slice(start, end));
     if (drill) {
-      const end = start + rest.split(/\s/, 1)[0]!.length;
       return {
         kind: "ref",
         ref: {
@@ -170,11 +192,28 @@ export function parseLeadingRefs(text: string): LeadingRefs {
   return { refs, query: text.slice(index).trim(), invalid };
 }
 
+function normalizeRefsValues(refs: string | string[]): string[] {
+  if (Array.isArray(refs)) return refs;
+  const trimmed = refs.trim();
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        const values = parsed.filter((value): value is string => typeof value === "string");
+        if (values.length === parsed.length) return values;
+      }
+    } catch {
+      // Not JSON — fall through to the string grammar.
+    }
+  }
+  return [refs];
+}
+
 export function parseRefsInput(refs: string | string[]): {
   refs: ParsedRef[];
   invalid: string[];
 } {
-  const values = typeof refs === "string" ? [refs] : refs;
+  const values = normalizeRefsValues(refs);
   const parsed: ParsedRef[] = [];
   const invalid: string[] = [];
 

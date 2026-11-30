@@ -72,6 +72,73 @@ describe("recall service search", () => {
     }
   });
 
+  it("omits recall tool results and recall-only assistant calls from the recent list", async () => {
+    const branch: Entry[] = [
+      message("m0", "user", "hello"),
+      message("m1", "assistant", [
+        { type: "toolCall", id: "tc1", name: "recall", arguments: { query: "hello" } },
+      ]),
+      {
+        type: "message",
+        id: "m2",
+        message: { role: "toolResult", toolName: "recall", content: "[recall] hello result" },
+      },
+      message("m3", "user", "world"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({}, context(file, branch, ["m0", "m1", "m2", "m3"]));
+      expect(out).toContain("Session history (2 entries)");
+      expect(out).toContain("#0 [user] hello");
+      expect(out).toContain("#3 [user] world");
+      expect(out).not.toContain("[recall]");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pages the recent list and rejects a page past the oldest entry", async () => {
+    const branch = Array.from({ length: 30 }, (_, i) =>
+      message(`m${i}`, "user", `recent item ${i}`),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const ctx = context(
+        file,
+        branch,
+        branch.map((entry) => entry.id),
+      );
+      const page2 = await recall({ page: 2 }, ctx);
+      expect(page2).toContain("#0 [user] recent item 0");
+      expect(page2).toContain("#4 [user] recent item 4");
+      expect(page2).not.toContain("#5 [user] recent item 5");
+      const page3 = await recall({ page: 3 }, ctx);
+      expect(page3).toContain("outside the available range 1-2");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("paginates past the 50-hit search cap", async () => {
+    const branch = Array.from({ length: 60 }, (_, i) =>
+      message(`m${i}`, "user", `needle item ${i}`),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const ctx = context(
+        file,
+        branch,
+        branch.map((entry) => entry.id),
+      );
+      const out = await recall({ query: "needle", page: 11 }, ctx);
+      expect(out).toContain("Page 11/12");
+      expect(out).toContain("#50 [user] needle item 50");
+      expect(out).not.toContain("showing 50 of 60");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("opens refs-only entries sorted ascending and deduped", async () => {
     const branch = [
       message("m0", "user", "zero"),
@@ -106,8 +173,8 @@ describe("recall service search", () => {
         { refs: ["#0"], query: "apple" },
         context(file, branch, ["m0", "m1", "m2"]),
       );
-      expect(out).toContain("Scope: #0 (1 entries)");
-      expect(out).toContain("1 matches within refs");
+      expect(out).toContain("Scope: #0 (1 entry)");
+      expect(out).toContain("1 match within refs");
       expect(out).toContain("#0 [user] apple red");
       expect(out).not.toContain("banana apple");
     } finally {
@@ -127,7 +194,7 @@ describe("recall service search", () => {
         { refs: ["#2"], query: "apple" },
         context(file, branch, ["m0", "m1", "m2"]),
       );
-      expect(out).toContain("Scope: #2 (1 entries)");
+      expect(out).toContain("Scope: #2 (1 entry)");
       expect(out).toContain("No matches within the referenced scope; showing global results.");
       expect(out).toContain("apple red");
     } finally {
@@ -229,9 +296,10 @@ describe("recall service search", () => {
     const { dir, file } = sessionFile(branch);
     try {
       const out = await recall({ source: "file" }, context(file, branch, ["m0", "m1"]));
-      expect(out).toContain("1 files touched");
+      expect(out).toContain("1 file touched");
       expect(out).toContain("src/a.ts");
       expect(out).toContain("Search again with an additional query term");
+      expect(out).toContain("Only write/edit tool calls are tracked");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -255,7 +323,7 @@ describe("recall service search", () => {
         { source: "file", query: "draft-max" },
         context(file, branch, ["m0", "m1"]),
       );
-      expect(out).toContain("1 matches");
+      expect(out).toContain("1 match");
       expect(out).toContain("draft-max implementation");
       expect(out).not.toContain("files touched");
     } finally {
@@ -308,6 +376,30 @@ describe("recall service refs details", () => {
     }
   });
 
+  it("renders a drill-down plus the rest of a comma-separated ref list", async () => {
+    const branch = [message("m0", "user", "plain body"), message("m1", "user", "second entry")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: "#0:text,#1" }, context(file, branch, ["m0", "m1"]));
+      expect(out).toContain("Entry #0 message text");
+      expect(out).toContain("#1 [user] second entry");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a JSON-array string for refs", async () => {
+    const branch = [message("m0", "user", "zero"), message("m1", "user", "one")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: '["#1"]' }, context(file, branch, ["m0", "m1"]));
+      expect(out).toContain("#1 [user] one");
+      expect(out).not.toContain("#0 [user] zero");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("renders a drill-down instead of the plain entry when both are requested", async () => {
     const branch = [message("m0", "user", "plain body")];
     const { dir, file } = sessionFile(branch);
@@ -339,8 +431,8 @@ describe("recall service refs details", () => {
         context(file, branch, ["m0", "m1"]),
       );
       expect(out).toContain("File: src/feature.ts");
-      expect(out).toContain("draft-max marker");
-      expect(out).toContain("1 matches within refs");
+      expect(out.match(/draft-max marker/g)).toHaveLength(1);
+      expect(out).toContain("1 match within refs");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -467,9 +559,57 @@ describe("recall service refs details", () => {
         { refs: ["#0"], source: "file" },
         context(file, branch, ["m0", "m1"]),
       );
-      expect(out).toContain("Scope: #0 (1 entries)");
-      expect(out).toContain("1 files touched");
+      expect(out).toContain("Scope: #0 (1 entry)");
+      expect(out).toContain("1 file touched");
       expect(out).toContain("src/a.ts");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not leak global files into a scoped source:file aggregate", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "src/a.ts", content: "hello" },
+        },
+      ]),
+      message("m1", "user", "ok"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#1"], source: "file" },
+        context(file, branch, ["m0", "m1"]),
+      );
+      expect(out).toContain("Scope: #1 (1 entry)");
+      expect(out).toContain("No file operations found in the referenced scope.");
+      expect(out).not.toContain("src/a.ts");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("marks partial term coverage and reports OR terms in the search header", async () => {
+    const branch = [
+      message("m0", "user", "apple red"),
+      message("m1", "assistant", "banana apple"),
+      message("m2", "user", "cherry"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { query: "apple banana" },
+        context(file, branch, ["m0", "m1", "m2"]),
+      );
+      expect(out).toContain("OR terms: apple, banana");
+      expect(out).toContain("3 entries");
+      expect(out).toContain("#0 [user] (1/2 terms) apple red");
+      expect(out).toContain("#1 [assistant] banana apple");
+      expect(out).not.toContain("#1 [assistant] (2/2 terms)");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

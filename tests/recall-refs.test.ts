@@ -78,6 +78,21 @@ describe("parseLeadingRefs", () => {
     });
   });
 
+  it("stops a drill-down path before a separator that starts another ref", () => {
+    expect(parseLeadingRefs("#123:text,#456")).toMatchObject({
+      refs: [
+        { kind: "drilldown", index: 123, pathPattern: "text" },
+        { kind: "entry", index: 456 },
+      ],
+      query: "",
+    });
+    expect(parseLeadingRefs("#123:src/a.ts;m7").refs.map((ref) => ref.kind)).toEqual([
+      "drilldown",
+      "memory-alias",
+    ]);
+    expect(parseLeadingRefs("#123:src/a,b.ts").refs).toHaveLength(1);
+  });
+
   it("parses aliases and 12-hex memory ids", () => {
     expect(parseLeadingRefs("m12 query").refs[0]).toMatchObject({
       kind: "memory-alias",
@@ -129,6 +144,24 @@ describe("parseRefsInput", () => {
       kind: "drilldown",
       pathPattern: "src/a,b.ts",
     });
+  });
+
+  it("splits a drill-down followed by comma-separated refs", () => {
+    expect(parseRefsInput("#529:text,#202,#528,#531").refs.map((ref) => ref.kind)).toEqual([
+      "drilldown",
+      "entry",
+      "entry",
+      "entry",
+    ]);
+  });
+
+  it("accepts a JSON-array string as refs", () => {
+    expect(parseRefsInput('["#30","#531"]').refs.map((ref) => ref.kind)).toEqual([
+      "entry",
+      "entry",
+    ]);
+    expect(parseRefsInput('["#30"]').refs).toHaveLength(1);
+    expect(parseRefsInput('[ "#30", "#531" ]').invalid).toEqual([]);
   });
 
   it("reports leftover query text in a refs element as invalid", () => {

@@ -61,12 +61,12 @@ describe("recall tool schema", () => {
     ]);
   });
 
-  it("declares source as a provider-safe string enum", () => {
+  it("declares source as a case-insensitive string", () => {
     const tool = register();
-    expect(tool.parameters.properties.source).toMatchObject({
-      type: "string",
-      enum: ["all", "file"],
-    });
+    expect(tool.parameters.properties.source).toMatchObject({ type: "string" });
+    expect(tool.parameters.properties.source.description.toLowerCase()).toContain(
+      "case-insensitive",
+    );
   });
 
   it("declares refs as a string or string array", () => {
@@ -96,7 +96,7 @@ describe("recall scope is implicit lineage", () => {
       expect(opened).toContain("#0 [user] active lineage token");
 
       const scoped = await invoke(tool, file, { refs: "#0", query: "token" });
-      expect(scoped).toContain("Scope: #0 (1 entries)");
+      expect(scoped).toContain("Scope: #0 (1 entry)");
       expect(scoped).toContain("active lineage token");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -118,12 +118,47 @@ describe("recall scope is implicit lineage", () => {
     }
   });
 
+  it("normalizes source casing and rejects unknown values", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-vcc-recall-source-case-"));
+    const file = join(dir, "session.jsonl");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        type: "message",
+        id: "m1",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "tc1",
+              name: "write",
+              arguments: { path: "a.ts", content: "file token" },
+            },
+          ],
+        },
+      }) + "\n",
+      "utf8",
+    );
+    try {
+      const tool = register();
+      const upper = await invoke(tool, file, { query: "file token", source: "FILE" });
+      expect(upper).toContain("file token");
+      const all = await invoke(tool, file, { query: "file token", source: "ALL" });
+      expect(all).toContain("file token");
+      const invalid = await invoke(tool, file, { query: "file token", source: "everything" });
+      expect(invalid).toContain('source accepts only "all" or "file"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses leading refs from query", async () => {
     const { dir, file } = makeSession();
     try {
       const tool = register();
       const out = await invoke(tool, file, { query: "#0 token" });
-      expect(out).toContain("Scope: #0 (1 entries)");
+      expect(out).toContain("Scope: #0 (1 entry)");
       expect(out).toContain("active lineage token");
     } finally {
       rmSync(dir, { recursive: true, force: true });

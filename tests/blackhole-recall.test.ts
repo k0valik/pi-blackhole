@@ -117,7 +117,7 @@ describe("/blackhole-recall command", () => {
     await handlerMap.get("blackhole-recall")!("login", ctx);
 
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].content).toContain("1 matches");
+    expect(sentMessages[0].content).toContain("1 match");
     expect(sentMessages[0].content).toContain("login bug");
   });
 
@@ -239,7 +239,7 @@ describe("/blackhole-recall command", () => {
     expect(sentMessages[0].content).not.toContain("No matches");
   });
 
-  it("names both the visible and real total when the hard cap truncates", async () => {
+  it("paginates past the old 50-hit search cap", async () => {
     const { pi, handlerMap, sentMessages, createSessionFile } = createMockEnvironment();
     registerVccRecallCommand(pi as any);
 
@@ -257,10 +257,37 @@ describe("/blackhole-recall command", () => {
       },
     };
 
-    await handlerMap.get("blackhole-recall")!("needle", ctx);
+    await handlerMap.get("blackhole-recall")!("needle page:11", ctx);
 
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].content).toContain("showing 50 of 60 matches");
-    expect(sentMessages[0].content).not.toContain("capped at");
+    expect(sentMessages[0].content).toContain("Page 11/12");
+    expect(sentMessages[0].content).toContain("#50 [user] needle item 50");
+    expect(sentMessages[0].content).not.toContain("showing 50 of 60 matches");
+  });
+
+  it("paginates the no-query recent list", async () => {
+    const { pi, handlerMap, sentMessages, createSessionFile } = createMockEnvironment();
+    registerVccRecallCommand(pi as any);
+
+    const msgs: Array<{ role: string; content: string }> = [];
+    for (let i = 0; i < 30; i++) {
+      msgs.push({ role: "user", content: `recent item ${i}` });
+    }
+    const sessionFile = createSessionFile(msgs);
+
+    const ctx: any = {
+      sessionManager: {
+        getSessionFile: vi.fn(() => sessionFile),
+        getBranch: vi.fn(() => msgs.map((_, i) => ({ id: `m${i}` }))),
+        getSessionId: vi.fn(() => "test-session"),
+      },
+    };
+
+    await handlerMap.get("blackhole-recall")!("page:2", ctx);
+
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content).toContain("#0 [user] recent item 0");
+    expect(sentMessages[0].content).toContain("#4 [user] recent item 4");
+    expect(sentMessages[0].content).not.toContain("#5 [user] recent item 5");
   });
 });
