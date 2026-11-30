@@ -1,61 +1,138 @@
 # Recall System
 
-The recall system provides searchable session history after compaction. Pi's default compaction discards old messages; blackhole preserves them through a unified `recall` tool and `/blackhole-recall` command.
+The recall system provides searchable session history after compaction. Pi's default compaction discards old messages; blackhole preserves them through the `recall` tool and `/blackhole-recall` command.
 
-## recall tool
+Both surfaces share one implementation, `src/core/recall-service.ts`, one grammar, and one response budget. The command is not a separate search path.
 
-The agent gets a unified `recall` tool registered via [[src/tools/recall.ts]]. It handles five input types:
+## Tool surface
 
-### Entry expansion (#N)
+```typescript
+recall({
+  query?: string,                // free-text / regex search
+  refs?: string | string[],      // "#134", "#134-147", "#134:text",
+                                 // "#134:path:full", "m12", 12-hex
+  source?: "all" | "file",       // default: "all"
+  page?: number,                 // 1-based
+})
+```
 
-Expands a session entry by index to show full content (not truncated). Parsed by `VCC_ENTRY_PATTERN` (`/^#(\d+)$/`).
+Removed: `expand`, `mode`, `scope`, `context`, `touched`. There is no `scope` parameter or token; the active lineage is the only mode and is implicit.
 
-Calls `vccRecall({ query: "", expand: [index] })`, merges expanded entries into results (appends non-overlapping, replaces overlapping). Invalid indices outside available range are reported via `invalidExpandIndices()`.
+- `query` is search text. It parses only **leading** refs; `github issue #123 resolution` remains a text search.
+- `refs` accepts a single string or an array. A comma-separated string is split into multiple refs.
+- `source:"all"` searches transcript text and tool-call arguments.
+- `source:"file"` with no query returns the touched-file aggregate. With a query it searches write/edit content only.
+- `recall()` with no refs and no query returns the most recent 25 active-lineage entries.
 
-### Drill-down (#N:path / #N:text)
+## Ref grammar
 
-Explores file content from a tool call within a specific entry, or a message body. Parsed by [[src/core/drill-down.ts]].
+| Shape | Meaning |
+|-------|---------|
+| `#123` | Open an exact transcript entry |
+| `#123-147` / `#123-#147` | Inclusive entry range |
+| `#123:text` | Message-body drill-down |
+| `#123:text:full` / `#123:text:offset:limit` | Message-body window |
+| `#123:path` / `#123:path:full` / `#123:path:offset:limit` | File-content drill-down |
+| `m12` | Sticky memory alias from a compaction summary |
+| `a1b2c3d4e5f6` | Native 12-hex observation/reflection id |
 
-Pattern: `#(\d+):(.+?)(?::(full|\d+(?::\d+)?))?$`
+Only consecutive leading refs are split out. Separators are whitespace, commas, and semicolons:
 
-| Syntax | Behavior |
-|--------|----------|
-| `#42:auth.ts` | File preview, first 30 lines |
-| `#42:auth.ts:full` | All file content (50KB cap) |
-| `#42:auth.ts:30` | Lines 31-60 (offset 30, default limit 30) |
-| `#42:auth.ts:30:20` | Lines 31-50 (offset 30, limit 20) |
-| `#42:file` | List all files, or auto-select if single |
-| `#42:text` | Message-body preview (first 30 lines) |
-| `#42:text:full` | Full message body (50KB cap) |
-| `#42:text:30` / `#42:text:30:20` | Message-body windows |
+| Input | Interpretation |
+|-------|----------------|
+| `#123 foo` | Ref `#123` + query `foo` |
+| `#123, foo` / `#123,foo` | Ref `#123` + query `foo` |
+| `#123,#456 foo` | Refs `#123`, `#456` + query `foo` |
+| `#123-130,foo` | Range `#123-130` + query `foo` |
+| `#123:text foo` | Drill-down + query `foo` |
+| `#123:src/a,b.ts foo` | Drill-down whose path contains a comma + query `foo` |
+| `#123foo` | Plain text search |
+| `github issue #123 resolution` | Plain text search |
+| `#999` (off-lineage) | Teaching error, not a literal search |
 
-Reads raw session JSONL via `loadAllMessages()`, finds content-bearing tool calls via `isContentBearing()`, matches path via `tc.path.includes(pathPattern)`. Formats edits as `--- edit N ---\noldText\n--- becomes ---\nnewText`. The `#N:text` form covers user/assistant/toolResult text plus bashExecution command+output, so budget-clipped expanded entries can be paged in full.
+Malformed ref-like prefixes (`#-1`, a 13-hex id, `m0`) produce an explicit teaching error. Invalid refs mixed with valid ones are reported while the valid refs are processed. If every ref is invalid, the tool returns an error and does not search.
 
-### Response budget
+## Scoped search
 
-Every recall response is capped at `recallResponseMaxChars` (default 48,000 characters ≈ 12k tokens, `0` = unbounded). Implemented in [[src/core/recall-budget.ts]] and threaded through [[src/tools/recall.ts]]:
+When `refs` and `query` are combined, refs form the search scope:
 
-- **Search snippet lines** are capped (~1000 chars) with the match kept visible, so one huge tool-result line cannot flood a page.
-- **Expanded entries** share the budget (`expandAllocation()`); each carries a continuation marker to `#N:text:full` / `#N:path:full` for the full payload.
-- **Drill-down bodies** (`#N:path`, `#N:text`) are capped to the same total budget by `capDrillDownText()`. The cut only ever lands on a line boundary, and the footer names the first line it did not show (`continue at #42:src/auth.ts:412:30`), so following the hint neither skips nor re-reads content. Degenerate cases say so plainly instead of inventing a resume point: a line too big for the budget is named and paged past (`the line at offset 42 does not fit the budget; continue at ...`), nothing left to page points at a regex query, and a header so large that no line fits asks for a single line.
-- **Related observation/reflection bodies** are capped (~1200 chars); full content stays reachable via the 12-hex memory id.
-- **Total budget** (`capRecallBlocks()`) is enforced entry-aware: trailing entries drop before the header, and a footer names the omitted count and continuation affordance (`page:N` / `expand:[N]` / `#N:text` / `#N:path`).
+- For `m13` or a 12-hex id, the scope is the record's lineage-visible `sourceEntryIds`.
+- For `#123-147`, the scope is every active-lineage entry in that range.
+- For multiple refs, the scope is the union.
+- For a drill-down, the scope is the targeted entry.
 
-The knob is `recallResponseMaxChars` (env `PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHARS`); per-entry and per-line shares are derived from it internally.
+Search runs over the scoped corpus first. BM25 is computed from those entries, not by filtering global hits.
 
-### OM memory ID (12-char hex)
+- If the scope has one or more hits, only scoped hits are returned. A footer says `N matches within refs; drop refs to search globally.`
+- If the scope has zero hits, the tool automatically falls back to a global active-lineage search and says so. Page N of the same call is global fallback page N.
+- Page 1 renders a compact scope header, for example `Scope: #30,#420-458,#531 (44 entries)`. Ref bodies are not expanded by a refs+query call; call with refs only to open them.
+- A page beyond the scoped page count returns a teaching error (`page N exceeds M scoped pages; drop refs to search globally`), not an automatic fallback.
+- A drill-down is an explicit content request, so its body is rendered alongside scoped hits.
 
-Recovers source evidence for a specific observation or reflection from the session ledger. Parsed by `MEMORY_ID_PATTERN` (`/^[a-f0-9]{12}$/`).
+## Refs-only output
 
-Calls `omRecall(id)` → `recallMemorySources()` from [[src/om/ledger/recall.ts]]. Shows observations (with `[dropped]` marker for tombstoned ones), reflections, and source entries. Annotates sources with `#N` indices via `buildIndexMap()` + `formatEntryIndexAnnotation()`.
+Refs-only output renders memory/drill-down blocks first in request order, then entry refs sorted ascending by `#N`:
 
-### Free text search (BM25)
+- Overlapping ranges are deduped.
+- `#N:text` / `#N:path` wins over a plain `#N`; both are not rendered.
+- A memory or drill-down block and each entry count as one item toward the 10-item page.
+- A single coalesced run longer than 100 entries gets a non-capping teaching note: `Large source range: N entries; use refs+query to search within it, or page 10 at a time.`
+- Invalid refs are reported in a short header while valid output still renders.
+- Entry bodies use the response budget and carry a continuation marker to `#N:text:full` / `#N:path:full`.
 
-BM25-ranked OR search across transcript text and/or file content. Rare terms weighted higher. Defined in [[src/core/search-entries.ts]].
+## Memory refs
 
-#### BM25 algorithm
+New compaction summaries render sticky aliases (`m1`, `m2`, ...) instead of 12-hex ids. Aliases are derived from the immutable `om.folded` details of compactions on the active lineage, in render order (reflections, then observations). First assignment wins; aliases are never renumbered or reused.
 
-Constants: `BM25_K = 1.2`, `BM25_B = 0.75`. ~70 English stopwords filtered from queries.
+- Old summaries keep their 12-hex ids; those ids remain resolvable.
+- A record with no alias (legacy compaction without `om.folded`) is reachable only by its native 12-hex id.
+- If a restored record is no longer in the latest summary, it is marked `[not in current summary]`.
+- Dropped records resolve and are marked `[dropped]`; superseded reflections are marked `[retired]`.
+- A record outside the active lineage does not resolve.
+
+Memory output includes the record body and its source entries. Source entries are annotated with their global `#N` indices.
+
+## Summary rendering
+
+New compaction summaries use an ASCII alias grammar:
+
+```
+[m12 @ #134]                 one source entry
+[m12 @ #134-147]             a coalesced run of consecutive entries
+[m12 @ #30,#420-422,#531]    disjoint exact sources
+[m12]                        no lineage-visible source
+```
+
+The `@` list is the exact union of cited, lineage-visible source entries, deduplicated, sorted, and coalesced only where indices are consecutive. It is not a min/max bounding span, and there is no source-run cap. Off-lineage sources and sources without a `#N` (`branch_summary`, `custom_message`) are excluded. `coversUpToId` is never rendered.
+
+A reflection is anchored to its newest supporting observation by the latest visible source `#N` (transcript order, not wall-clock time). The reflection renders that observation's full visible source list. Dropped supporting observations still count; if no support has a visible source, the reflection renders alias-only.
+
+Old summaries are immutable and are never rewritten to the alias grammar.
+
+## Pagination and budget
+
+`recallResponseMaxChars` (default 48,000 characters, `0` = unbounded) applies to the tool and `/blackhole-recall`.
+
+| View | Page size |
+|------|-----------|
+| Search hits | 5 per page |
+| Refs-only | 10 items per page |
+| `source:"file"` aggregate | Budget-limited; `page` continues at the first omitted file |
+
+Search and refs-only views get the full budget. A refs+query call uses a compact scope header, so search also gets the full budget (the former refs-half-budget rule is gone).
+
+The total-budget assembler drops trailing entries first and keeps the header; the footer names the omitted count and continuation. Drill-down bodies are capped independently, cut only at line boundaries, and name the exact line to resume at. Related observation/reflection bodies are capped (~1200 chars); full content stays reachable through the memory alias or 12-hex id.
+
+## `source:"file"`
+
+- **No query:** returns all touched files that fit the budget, grouped by path with entry indices, plus `Search again with an additional query term to search write/edit content for these files.` When capped, the footer names the omitted count and the next `page` continues at the first omitted file. With refs present, the compact scope header is rendered and the aggregate remains global.
+- **With query:** searches only write/edit file content, scoped to refs when present, with the same automatic global fallback.
+
+## Free text search (BM25)
+
+BM25-ranked OR search across transcript text and/or file content. Rare terms are weighted higher. Defined in [[src/core/search-entries.ts]].
+
+Constants: `BM25_K = 1.2`, `BM25_B = 0.75`. ~70 English stopwords are filtered from queries.
 
 ```
 IDF = log((N - df + 0.5) / (df + 0.5) + 1)
@@ -63,77 +140,62 @@ TF-Norm = (tf * (K + 1)) / (tf + K * (1 - B + B * dl / avgDl))
 Score = sum(IDF * TF-Norm for each term)
 ```
 
-Stopwords removed from query terms before scoring. Each term is classified individually: terms with regex operators (`/[|*+?{}()[\]\\^$]/`) stay patterns, plain terms — including dotted filenames (`observer.ts`) — match literally. A natural sentence mentioning a file therefore ranks via BM25 instead of compiling as one never-matching whole-query pattern.
+Each term is classified individually: terms with regex operators (`/[|*+?{}()[\]\\^$]/`) stay patterns, while plain terms — including dotted filenames (`observer.ts`) — match literally. Search results are capped at 50, with a relative floor for multi-term queries.
 
-#### Search modes
+### File indicators
 
-| Mode | Searches |
-|------|----------|
-| `hybrid` (default) | Transcript text + tool call args |
-| `file` | Only tool call args (file content) |
-| `touched` | Aggregate all files written/edited, grouped by path |
-
-#### File indicators
-
-`getFileIndicators()` counts lines per file in content-bearing tool calls. `computeFileMatches()` filters lines matching query regex with snippets (`±2` context lines). `getTouchedFiles()` aggregates entries per path for `mode:touched`.
-
-### Scope
-
-`scope:lineage` (default) searches only the active lineage. `scope:all` searches across all session lineages. Active lineage extracted via [[src/core/lineage.ts]] `getActiveLineageEntryIds()`.
-
-### Pagination
-
-`page:N` (1-based, default 5 results per page). Expand entries merged before pagination for consistent counts. Footer includes scope hint.
+`getFileIndicators()` counts lines per file in content-bearing tool calls. `computeFileMatches()` filters lines matching the query with snippets. `getTouchedFiles()` aggregates entries per path for `source:"file"` without a query.
 
 ## OM coupling
 
-When expanding session entries (`#N`), the tool automatically looks up related observations and reflections from the session ledger. Defined in [[src/om/reverse-recall.ts]].
+Search and refs-only entry output automatically look up related observations and reflections from the session ledger. Defined in [[src/om/reverse-recall.ts]].
 
-- `findObservationsForEntryIds()` — Finds observations whose `sourceEntryIds` intersect with the expanded entries
-- `findReflectionsForEntryIds()` — Finds reflections that support those observations (via `supportingObservationIds`)
-- Results annotated with `#N` indices via `buildIndexMap()` + `formatEntryIndexAnnotation()`
+- `findObservationsForEntryIds()` finds observations whose `sourceEntryIds` intersect the rendered entries.
+- `findReflectionsForEntryIds()` finds reflections that support those observations.
+- Results are wrapped in try/catch; the branch may not be available in all contexts.
+- Dropped observations are included with a `[dropped]` marker.
 
-OM integration is wrapped in try/catch — branch may not be available in all contexts. Dropped observations included with `[dropped]` marker.
+## `/blackhole-recall`
 
-## /blackhole-recall command
-
-User-facing command for interactive session history search. Defined in [[src/commands/vcc-recall.ts]]. Same engine as the `recall` tool.
-
-The command renders to the TUI for the human operator, so it is intentionally not covered by the `recallResponseMaxChars` total budget (per-entry snippet/body clips still apply via the shared modules). Capping user-facing command output is a separate follow-up.
+The command accepts the same leading-ref grammar and modifiers as the tool:
 
 ```
-/blackhole-recall auth token                        # active-lineage search, ranked
-/blackhole-recall auth token page:2                 # paginated (5 results/page)
-/blackhole-recall hook|inject                       # regex
-/blackhole-recall fail.*build scope:all             # regex across all lineages
-/blackhole-recall mode:file                         # search only write/edit file content
-/blackhole-recall mode:touched                      # aggregate view of all files touched
-/blackhole-recall                                   # recent 25 entries
+/blackhole-recall draft-max
+/blackhole-recall #123-147 draft-max
+/blackhole-recall m13 draft-max
+/blackhole-recall #30,#420-458,#531
+/blackhole-recall #30,#420-458,#531 source:file
+/blackhole-recall source:file
+/blackhole-recall #123:text:full
+/blackhole-recall #123:src/a.ts page:2
 ```
 
-Results shown as a collapsible message and auto-fed to the agent as context. Calls `augmentWithObservations()` after rendering to append related OM observations/reflections.
+`source:` and `page:` are extracted anywhere in the argument string. The remaining text is parsed exactly as the tool's `query`/`refs`, and the output is the same 48k-budgeted text the agent would receive. Removed `scope:` and `mode:` tokens are literal search text; there is no command-only grammar or `scope:all` escape hatch.
+
+The command sends the service output as a displayed message with `triggerTurn: true`, so the agent receives the same context.
 
 ## Session file access
 
 All session access goes through `loadAllMessages()` in [[src/core/load-messages.ts]]. LRU cache:
 
-- Max 3 entries
-- 2-second TTL, actively released by an unref'ed timer (also checked on access)
-- Source files above 64 MiB are not cached; recall rescans them on every call
-- Total retained source bytes capped at 128 MiB, evicting the oldest entries first
-  (source bytes approximate weight — decoded objects are several times larger)
-- mtime-based invalidation (detects file changes between cache hits)
-- Cache key includes `allowedEntryIds` set (sorted JSON for collision-free lineage filtering)
-- Parse errors logged via `console.warn()` but don't throw
+- Max 3 entries.
+- 2-second TTL, actively released by an unref'ed timer (also checked on access).
+- Source files above 64 MiB are not cached; recall rescans them on every call.
+- Total retained source bytes capped at 128 MiB, evicting the oldest entries first.
+- mtime-based invalidation.
+- Cache key includes the `allowedEntryIds` set (sorted JSON).
+- Parse errors are logged via `console.warn()` but do not throw.
 
 ## Content indexing
 
-Only full-file writes are indexed for text search. Tool args capped at 10KB per call.
+Only full-file writes are indexed for text search. Tool-call arguments are capped at 10KB per call.
 
-### Content formatting
+`formatRecallEntry()` in [[src/core/format-recall.ts]] renders entries:
 
-`formatRecallOutput()` in [[src/core/format-recall.ts]] formats search results:
+- `shortPath()` shortens paths relative to CWD or shows the last 3 components.
+- `formatFileMatch()` shows tool name, path, line count, and an optional snippet.
+- `formatTouchedFile()` renders one aggregated file line.
 
-- `shortPath()` — Shorten paths relative to CWD or show last 3 components
-- `formatFileMatch()` — Tool name, path, line count, optional snippet
-- `formatTouchedOutput()` — Paginated file-touch list (5 per page)
+## Removed behavior
+
+The old `scope:lineage|all`, `mode:hybrid|file|touched`, and `expand:[N]` surfaces are gone. Off-lineage history is not transcript-visible through recall. The engine, ledger, native 12-hex keys, dedup, tombstones, and stored `om.folded` projection are unchanged.

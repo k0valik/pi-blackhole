@@ -42,6 +42,9 @@ export type CompactionProjectionConfig = {
   observationsPoolMaxTokens: number;
   reflectionsPoolMaxTokens?: number;
   fullFoldAlways?: boolean;
+  /** Budget renderer overrides; final rendering remains the caller's job. */
+  renderObservation?: (observation: Observation) => string;
+  renderReflection?: (reflection: Reflection) => string;
 };
 
 export type CompactionProjection = Projection & {
@@ -380,6 +383,7 @@ export function buildCompactionProjection(
       observations: selectPriorObservations(
         projection.observations,
         config.observationsPoolMaxTokens,
+        config.renderObservation,
       ),
       reflections: projection.reflections,
     };
@@ -395,7 +399,7 @@ export function buildCompactionProjection(
       projection.reflections,
       config.reflectionsPoolMaxTokens,
       supportRelevance,
-      makeReflectionRenderer(renderOptionsFromConfig(config)),
+      config.renderReflection ?? makeReflectionRenderer(renderOptionsFromConfig(config)),
     );
     projection = {
       ...projection,

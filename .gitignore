@@ -23,6 +23,9 @@ tmp/
 # Subagent reports are local-only
 .pi/subagents/
 
+# Local implementation plans (ADR lives in work_docs/)
+.pi/recall-implementation/
+
 # Windows NTFS alternate data stream artifacts
 *:Zone.Identifier
 

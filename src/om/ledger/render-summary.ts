@@ -7,6 +7,24 @@
 import type { Observation, Reflection, Relevance } from "./types.js";
 import { MEMORY_ID_PATTERN } from "./types.js";
 import { estimateStringTokens } from "../tokens.js";
+import {
+  formatAnchorIndices,
+  formatSourceAnchors,
+  visibleSourceIndices,
+  type SourceAnchorContext,
+} from "../../core/source-anchors.js";
+
+/**
+ * Optional render context for alias-based summary output. Without it, the
+ * legacy 12-hex line is preserved for worker prompt paths and old callers.
+ */
+export interface MemoryRenderContext extends SourceAnchorContext {
+  readonly aliasById: ReadonlyMap<string, string>;
+  /** Full ledger, including dropped observations, for reflection anchoring. */
+  readonly observationById: ReadonlyMap<string, Observation>;
+  /** Budget-only alias width; never stored or rendered by the final pass. */
+  readonly aliasPlaceholder?: string;
+}
 
 const OM_INSTRUCTIONS_FULL = `Bracketed ids in reflections and observations connect to their source session entries. These are condensed memories from earlier in this session.
 When entries conflict, the most recent observation reflects the latest known state.
@@ -19,8 +37,33 @@ When entries conflict, the most recent entry reflects the latest known state.`;
 export const OM_FOOTER_FULL = `----\n${OM_INSTRUCTIONS_FULL}\n----`;
 export const OM_FOOTER_BASIC = `----\n${OM_INSTRUCTIONS_BASIC}\n----`;
 
-export function observationToSummaryLine(observation: Observation): string {
-  return `[${observation.id}] ${observation.timestamp} [${observation.relevance}] ${observation.content}`;
+function isMemoryRenderContext(value: unknown): value is MemoryRenderContext {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "aliasById" in value &&
+    "observationById" in value &&
+    "indexByEntryId" in value &&
+    "lineageEntryIds" in value
+  );
+}
+
+function effectiveContext(value: unknown): MemoryRenderContext | undefined {
+  return isMemoryRenderContext(value) ? value : undefined;
+}
+
+export function observationToSummaryLine(
+  observation: Observation,
+  contextValue?: MemoryRenderContext,
+): string {
+  const context = effectiveContext(contextValue);
+  if (!context) {
+    return `[${observation.id}] ${observation.timestamp} [${observation.relevance}] ${observation.content}`;
+  }
+  const alias = context.aliasById.get(observation.id) ?? context.aliasPlaceholder ?? observation.id;
+  const anchors = formatSourceAnchors(observation.sourceEntryIds, context);
+  const head = anchors ? `[${alias} @ ${anchors}]` : `[${alias}]`;
+  return `${head} ${observation.timestamp} [${observation.relevance}] ${observation.content}`;
 }
 
 /** Score an observation for cap/trim selection.
@@ -52,6 +95,7 @@ export function scoreObservation(obs: Observation, index: number, total: number)
 export function selectPriorObservations(
   observations: Observation[],
   maxTokens: number,
+  render: (observation: Observation) => string = observationToSummaryLine,
 ): Observation[] {
   const ranked = observations.map((obs, index) => ({
     obs,
@@ -62,7 +106,7 @@ export function selectPriorObservations(
   const selected: typeof ranked = [];
   let rendered = "";
   for (const item of ranked) {
-    const next = rendered + (selected.length ? "\n" : "") + observationToSummaryLine(item.obs);
+    const next = rendered + (selected.length ? "\n" : "") + render(item.obs);
     if (estimateStringTokens(next) > maxTokens) continue;
     selected.push(item);
     rendered = next;
@@ -95,7 +139,51 @@ export function isReflectionTimestamp(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 16) === isoMinute;
 }
 
-export function makeReflectionRenderer(opts: ReflectionRenderOptions): (r: Reflection) => string {
+function observationOrder(context: MemoryRenderContext, id: string): number {
+  let order = -1;
+  for (const key of context.observationById.keys()) {
+    order++;
+    if (key === id) return order;
+  }
+  return -1;
+}
+
+/**
+ * Anchor a reflection to its newest supporting observation by latest visible
+ * source index. Dropped support still counts; ties go to the later ledger
+ * record. Returns the support's full visible source list.
+ */
+function reflectionAnchorSources(reflection: Reflection, context: MemoryRenderContext): number[] {
+  let best: { max: number; order: number; indices: number[] } | undefined;
+  for (const observationId of reflection.supportingObservationIds) {
+    const observation = context.observationById.get(observationId);
+    if (!observation) continue;
+    const indices = visibleSourceIndices(observation.sourceEntryIds, context);
+    if (indices.length === 0) continue;
+    const max = indices[indices.length - 1]!;
+    const order = observationOrder(context, observationId);
+    if (!best || max > best.max || (max === best.max && order > best.order)) {
+      best = { max, order, indices };
+    }
+  }
+  return best?.indices ?? [];
+}
+
+function aliasFor(context: MemoryRenderContext, id: string): string {
+  return context.aliasById.get(id) ?? context.aliasPlaceholder ?? id;
+}
+
+function reflectionHead(reflection: Reflection, context: MemoryRenderContext): string {
+  const formatted = formatAnchorIndices(reflectionAnchorSources(reflection, context));
+  return formatted
+    ? `[${aliasFor(context, reflection.id)} @ ${formatted}]`
+    : `[${aliasFor(context, reflection.id)}]`;
+}
+
+export function makeReflectionRenderer(
+  opts: ReflectionRenderOptions,
+  context?: MemoryRenderContext,
+): (r: Reflection) => string {
   return (r) => {
     const time = opts.timestamps && isReflectionTimestamp(r.timestamp) ? `${r.timestamp} ` : "";
     const ids =
@@ -104,12 +192,19 @@ export function makeReflectionRenderer(opts: ReflectionRenderOptions): (r: Refle
             (id): id is string => typeof id === "string" && MEMORY_ID_PATTERN.test(id),
           )
         : [];
-    return `[${r.id}] ${time}${r.content}${ids.length ? ` (supersedes ${ids.join(", ")})` : ""}`;
+    const displayIds = context ? ids.map((id) => aliasFor(context, id)) : ids;
+    const head = context ? reflectionHead(r, context) : `[${r.id}]`;
+    return `${head} ${time}${r.content}${displayIds.length ? ` (supersedes ${displayIds.join(", ")})` : ""}`;
   };
 }
 
-export function reflectionToSummaryLine(reflection: Reflection): string {
-  return `[${reflection.id}] ${reflection.content}`;
+export function reflectionToSummaryLine(
+  reflection: Reflection,
+  contextValue?: MemoryRenderContext,
+): string {
+  const context = effectiveContext(contextValue);
+  const head = context ? reflectionHead(reflection, context) : `[${reflection.id}]`;
+  return `${head} ${reflection.content}`;
 }
 
 /** Bound compaction output only; worker reflection prompts stay unchanged. */
@@ -255,15 +350,22 @@ export function renderSummary(
   reflections: Reflection[],
   observations: Observation[],
   opts: ReflectionRenderOptions = { timestamps: false, supersedes: false },
+  context?: MemoryRenderContext,
 ): string {
   const hasContent = reflections.length > 0 || observations.length > 0;
 
   const parts: string[] = [];
   if (reflections.length > 0) {
-    parts.push(`## Reflections\n${reflections.map(makeReflectionRenderer(opts)).join("\n")}`);
+    parts.push(
+      `## Reflections\n${reflections.map(makeReflectionRenderer(opts, context)).join("\n")}`,
+    );
   }
   if (observations.length > 0) {
-    parts.push(`## Observations\n${observations.map(observationToSummaryLine).join("\n")}`);
+    parts.push(
+      `## Observations\n${observations
+        .map((observation) => observationToSummaryLine(observation, context))
+        .join("\n")}`,
+    );
   }
 
   let fullFooter = OM_FOOTER_FULL;

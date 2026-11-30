@@ -51,6 +51,9 @@ src/
     summarize.ts              # compile() entry point — pipeline orchestrator
     format.ts                 # Format SectionData → readable summary
     format-recall.ts          # Recall output formatting
+    source-anchors.ts         # Exact lineage-visible #N source anchors
+    recall-refs.ts            # Leading-ref grammar + command modifiers
+    recall-service.ts         # Shared recall resolver/search/pagination/budget
     brief.ts                  # Compressed transcript builder with token counting
     content.ts                # Text utilities (clip, snippet, path detection)
     drill-down.ts             # #N:path file content extraction
@@ -58,7 +61,6 @@ src/
     render-entries.ts         # Message → RenderedEntry
     sanitize.ts               # ANSI/control char stripping
     lineage.ts                # Active lineage entry ID extraction
-    recall-scope.ts           # scope:lineage|all, mode:hybrid|file|touched parsing
     skill-collapse.ts         # <skill> tag → [skill: X]
     tool-args.ts              # Tool argument extraction
     unified-config.ts         # Unified config loading/merging/migration
@@ -98,14 +100,15 @@ src/
       fold.ts                 # Ledger folding (dedup + tombstones)
       projection.ts           # Projection slicing (visible/full/compaction)
       render-summary.ts       # Format observations/reflections for output
+      aliases.ts              # Sticky mN aliases derived from om.folded
       recall.ts               # Ledger recall/search
       progress.ts             # Token counting / coverage tracking
   commands/
     pi-vcc.ts                 # /blackhole command
     memory.ts                 # /blackhole-memory command
-    vcc-recall.ts             # /blackhole-recall command
+    vcc-recall.ts             # /blackhole-recall command (shared recall service)
   tools/
-    recall.ts                 # Unified recall tool
+    recall.ts                 # Thin recall tool wrapper over recall-service
 ```
 
 ## Data flow

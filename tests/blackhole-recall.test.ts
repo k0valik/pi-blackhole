@@ -164,7 +164,7 @@ describe("/blackhole-recall command", () => {
     expect(notifyCalls[0].level).toBe("error");
   });
 
-  it("scope:all includes off-lineage results", async () => {
+  it("does not include off-lineage results", async () => {
     const { pi, handlerMap, sentMessages, createSessionFile } = createMockEnvironment();
     registerVccRecallCommand(pi as any);
 
@@ -181,11 +181,11 @@ describe("/blackhole-recall command", () => {
       },
     };
 
-    await handlerMap.get("blackhole-recall")!("Secret scope:all", ctx);
+    await handlerMap.get("blackhole-recall")!("Secret", ctx);
 
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].content).toContain("1 matches");
-    expect(sentMessages[0].content).toContain("Secret info");
+    expect(sentMessages[0].content).toContain("No matches");
+    expect(sentMessages[0].content).not.toContain("Secret info");
   });
 
   it("pagination via page:N works", async () => {
@@ -235,9 +235,7 @@ describe("/blackhole-recall command", () => {
 
     expect(sentMessages).toHaveLength(1);
     expect(sentMessages[0].content).toContain("outside the available range 1-2");
-    expect(sentMessages[0].content).toContain(
-      "Use /blackhole-recall needle page:N with N between 1 and 2, or refine your query.",
-    );
+    expect(sentMessages[0].content).toContain("Use a page between 1 and 2.");
     expect(sentMessages[0].content).not.toContain("No matches");
   });
 

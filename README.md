@@ -76,19 +76,19 @@ Blackhole also preserves confirmed answers from several common question-tool res
 
 ## Commands
 
-| Command                     | Description & Options                                                                                                                                                                                                                                           |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/blackhole`                | Manual compact — deterministic structural summary                                                                                                                                                                                                               |
-| `/blackhole settings`       | Open the configuration overlay _(Alias: `/blackhole configure`)_                                                                                                                                                                                                |
-| `/blackhole changelog`      | Open the in-app changelog viewer                                                                                                                                                                                                                                |
-| `/blackhole cleanup`        | Remove orphaned pending files                                                                                                                                                                                                                                   |
-| `/blackhole om-off`         | Disable observational memory                                                                                                                                                                                                                                    |
-| `/blackhole om-on`          | Enable observational memory                                                                                                                                                                                                                                     |
-| `/blackhole-memory`         | Memory pipeline status & token counters _(Same as `/blackhole-memory status`)_                                                                                                                                                                                  |
-| `/blackhole-memory view`    | Show visible observations and reflections (after compaction trimming), copied to clipboard                                                                                                                                                                      |
-| `/blackhole-memory full`    | Show **all** recorded memory (including dropped observations), copied to clipboard                                                                                                                                                                              |
-| `/blackhole-recall <query>` | Search session history. Supports `page:N`, `scope:all`, `mode:file\|touched`, regex _(Also available to the agent as the `recall` tool)_                                                                                                                        |
-| `/blackhole-export`         | Export distilled project memory (observations/reflections across past sessions + pending buffers) to import-ready markdown _(Options: `out:<path>.md` `days:<N>` `mode:distilled\|timeline` — e.g. `days:7 mode:timeline` for the recent chronological stream)_ |
+| Command                          | Description & Options                                                                                                                                                                                                                                           |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/blackhole`                     | Manual compact — deterministic structural summary                                                                                                                                                                                                               |
+| `/blackhole settings`            | Open the configuration overlay _(Alias: `/blackhole configure`)_                                                                                                                                                                                                |
+| `/blackhole changelog`           | Open the in-app changelog viewer                                                                                                                                                                                                                                |
+| `/blackhole cleanup`             | Remove orphaned pending files                                                                                                                                                                                                                                   |
+| `/blackhole om-off`              | Disable observational memory                                                                                                                                                                                                                                    |
+| `/blackhole om-on`               | Enable observational memory                                                                                                                                                                                                                                     |
+| `/blackhole-memory`              | Memory pipeline status & token counters _(Same as `/blackhole-memory status`)_                                                                                                                                                                                  |
+| `/blackhole-memory view`         | Show visible observations and reflections (after compaction trimming), copied to clipboard                                                                                                                                                                      |
+| `/blackhole-memory full`         | Show **all** recorded memory (including dropped observations), copied to clipboard                                                                                                                                                                              |
+| `/blackhole-recall <refs/query>` | Search session history or open refs. Supports `#N`, `#N-M`, `#N:path`/`#N:text`, `mN`, 12-hex, `source:file`, `page:N`, regex _(Same implementation as the agent `recall` tool)_                                                                                |
+| `/blackhole-export`              | Export distilled project memory (observations/reflections across past sessions + pending buffers) to import-ready markdown _(Options: `out:<path>.md` `days:<N>` `mode:distilled\|timeline` — e.g. `days:7 mode:timeline` for the recent chronological stream)_ |
 
 All commands work regardless of `compaction` mode — only _when_ auto-compaction fires changes. See [Compaction modes](#compaction-modes) below.
 
@@ -101,23 +101,25 @@ Headless runs for cron/systemd timers reuse the same argument grammar: `pi --no-
 
 The agent gets one unified `recall` tool that handles every form of historical lookup. Searches read the raw session file directly, bypassing compaction.
 
-| Input           | What it does                                                                                                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `[12-char hex]` | Recover source evidence for a specific observation or reflection ID from the session ledger.                                                                                         |
-| `#N`            | Expand a session entry by index (show full content, bounded by the response budget).                                                                                                 |
-| `#N:path`       | Drill-down into file content from a tool call (e.g. `#42:auth.ts` shows first 30 lines; `#42:auth.ts:30` shows the next 30; `#42:auth.ts:full` shows everything).                    |
-| `#N:text`       | Drill-down into a message body (user/assistant/tool/bash text) with the same paging (`#42:text`, `#42:text:30`, `#42:text:full`) — the continuation path for budget-clipped entries. |
-| Free text       | BM25-ranked search across transcript and/or file content. Rare terms weighted higher.                                                                                                |
-| `mode:file`     | Search only write/edit file content.                                                                                                                                                 |
-| `mode:touched`  | Aggregate all files written/edited across the session, grouped by path.                                                                                                              |
-| Regex           | Pattern search (e.g. `fork.*pi-vcc`, `hook\|inject`).                                                                                                                                |
-| `scope:all`     | Search across all session lineages (default: active lineage only).                                                                                                                   |
+| Input           | What it does                                                                                             |
+| --------------- | -------------------------------------------------------------------------------------------------------- |
+| `#N` / `#N-M`   | Open exact transcript entries by global index, bounded by the response budget.                           |
+| `#N:path`       | Drill into file content from a tool call (e.g. `#42:auth.ts`, `#42:auth.ts:30`, `#42:auth.ts:full`).     |
+| `#N:text`       | Drill into a message body with the same paging (`#42:text`, `#42:text:30`, `#42:text:full`).             |
+| `mN`            | Open a sticky memory alias from the current/previous compaction summaries. Old 12-hex ids still resolve. |
+| `[12-char hex]` | Native observation/reflection key; the tool still accepts it in `refs` and as a bare leading query.      |
+| Free text       | BM25-ranked search across transcript and tool-call content. Rare terms weighted higher.                  |
+| `refs` + query  | Scoped search: refs form the corpus, with automatic global fallback only when the scope has zero hits.   |
+| `source:file`   | Without a query, list touched files; with a query, search only write/edit content.                       |
+| Regex           | Pattern search (e.g. `fork.*pi-vcc`, `hook\|inject`).                                                    |
 
-When the agent expands a session entry (`#N`), related observations and reflections from the session ledger are automatically shown alongside the expanded content — so the agent gets the raw transcript _and_ the durable fact layer in one call.
+Leading refs are parsed from `query`, so `#42 both cloned learned` opens scoped search around `#42` instead of searching the literal string. A ref-like token after the first text token stays query text (`github issue #123 resolution`).
 
-Every recall response is capped at `recallResponseMaxChars` (default 48,000 ≈ 12k tokens). Search snippet lines, expanded entries, drill-down bodies, and related observation bodies are clipped to keep a single huge stored message from flooding the context; a truncation marker names the omitted entries and how to continue (`#N:text` / `#N:path` / `page:N`). A capped drill-down cuts only at line boundaries and names the first line it did not show, so the next `#N:path:offset:limit` call continues there without skipping or repeating lines.
+New compaction summaries render sticky aliases and exact source anchors (`[m12 @ #134-147]`), not bounding spans. When a refs/search result includes transcript entries, related observations and reflections are shown alongside it.
 
-The `/blackhole-recall` command exposes the same engine to the user. Results are shown as a collapsible message and auto-fed to the agent as context.
+Every recall response is capped at `recallResponseMaxChars` (default 48,000 ≈ 12k tokens). Search snippet lines, ref bodies, drill-down bodies, and related observation bodies are clipped to keep a single huge stored message from flooding the context; a truncation marker names the omitted entries and how to continue (`#N:text` / `#N:path` / `page:N`). A capped drill-down cuts only at line boundaries and names the first line it did not show, so the next `#N:path:offset:limit` call continues there without skipping or repeating lines.
+
+Search pages hold 5 hits; refs-only pages hold 10 items. The `/blackhole-recall` command exposes the same service, grammar, and budget to the user. Results are shown as a collapsible message and auto-fed to the agent as context. Removed `scope:`/`mode:` tokens are literal search text.
 
 </details>
 
@@ -275,11 +277,11 @@ Details not captured here — exact code, error messages, file paths — are onl
 Use `recall` to search the session history. Do not redo work already completed.
 
 ## Reflections
-[c3d4e5f6a1b2] User is building Acme Dashboard on Next.js 15 with Supabase auth.
+[m1 @ #12-18] User is building Acme Dashboard on Next.js 15 with Supabase auth.
 
 ## Observations
-[a1b2c3d4e5f6] 2026-05-23 [high] User decided to switch from REST to GraphQL; motivation was reducing over-fetching.
-[b2c3d4e5f6a1] 2026-05-23 [medium] GraphQL migration completed; user confirmed working.
+[m2 @ #30,#420-422,#531] 2026-05-23 [high] User decided to switch from REST to GraphQL; motivation was reducing over-fetching.
+[m3 @ #531] 2026-05-23 [medium] GraphQL migration completed; user confirmed working.
 
 ----
 Bracketed ids in reflections and observations connect to their source session entries.
@@ -289,7 +291,7 @@ Use `recall` with an id to retrieve original context.
 ----
 ```
 
-> **Note:** The OM injection format uses `## Reflections` and `## Observations` Markdown headers followed by a brief footer. Each observation and reflection has a 12-char hex identifier the agent (and you, via `/blackhole-recall`) can use to recover source evidence. When no observations or reflections exist, only the short recall-guidance footer is appended.
+> **Note:** The OM injection format uses `## Reflections` and `## Observations` Markdown headers followed by a brief footer. New summaries identify each record with a sticky `mN` alias and exact source anchors; old summaries keep their 12-char hex ids, and the agent (and you, via `/blackhole-recall`) can still resolve them. When no observations or reflections exist, only the short recall-guidance footer is appended.
 
 </details>
 
@@ -363,7 +365,7 @@ What blackhole adds and reworks on top:
 - **Custom provider bridge** — consolidation agents loaded via jiti can still use provider stream functions registered by other extensions.
 - **Per-cause cooldowns** — transient network/overload failures cool for minutes, quota/config failures for the configured hours, and content refusals skip only the current stage; fallbacks are tried automatically and the 30-second retry gate prevents spam.
 - **Improved observer/reflector/dropper prompts** — each heavily customized with detailed extraction rules, relevance guidance, and error handling.
-- **OM-recall coupling** — when expanding session entries via `recall`, related observations and reflections are automatically shown.
+- **OM-recall coupling** — refs and search results can surface related observations and reflections; sticky `mN` aliases make memory refs stable across compactions.
 - **Thinking level support** — per-model `thinking` field for reasoning effort control, including `max` where supported by the provider.
 
 ## Reflection evidence time

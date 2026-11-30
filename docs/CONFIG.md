@@ -270,14 +270,15 @@ This only changes the retained context sent to the provider. Session JSONL, comp
 
 Set to `0` to disable the budget entirely (opt-out). Default 48000 characters (~12k tokens).
 
-Bounding cap on any single `recall` tool / `/blackhole-recall` response. A huge stored message (long tool-result line, big expanded entry, giant observation body) must never flood the agent's context. Per-entry and per-line allocations are derived internally from this one knob:
+Bounding cap on any single `recall` tool / `/blackhole-recall` response. A huge stored message (long tool-result line, large ref body, giant observation body) must never flood the agent's context. Per-entry and per-line allocations are derived internally from this one knob:
 
 - Search snippet lines capped (~1000 chars) with the match kept visible.
-- Expanded entries share the budget, each with a continuation marker to `#N:text:full` / `#N:path:full`.
-- Related observation/reflection bodies capped (~1200 chars); full content reachable via the 12-hex memory id.
+- Refs-only entry bodies share the budget, each with a continuation marker to `#N:text:full` / `#N:path:full`.
+- Related observation/reflection bodies capped (~1200 chars); full content stays reachable via the sticky `mN` alias or native 12-hex id.
+- Search pages hold 5 hits; refs-only pages hold 10 items. A refs+query call uses a compact scope header, so the search gets the full budget.
 - Total budget enforced entry-aware (trailing entries dropped before the header, footer names the omitted count + continuation).
 
-Session JSONL and the complete stored content are never modified — only what a single recall response renders is bounded, and the full payload stays reachable via paged drill-downs (`#N:text:offset:limit` / `#N:path:offset:limit`).
+Session JSONL and the complete stored content are never modified — only what a single recall response renders is bounded, and the full payload stays reachable via refs-only pages and paged drill-downs (`#N:text:offset:limit` / `#N:path:offset:limit`).
 
 | Type | Default | Range |
 |------|---------|-------|

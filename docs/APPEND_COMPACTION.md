@@ -19,6 +19,8 @@ Each compaction also stores one complete fallback summary. If the prior complete
 
 Observational memory and the shared recall note are not frozen inside every segment. Blackhole adds one current trailing message after the immutable VCC chain.
 
+OM aliases are derived from the `om.folded` details of prior compactions; they are not stored in immutable segments. The latest trailing OM message uses the newest aliases, while older segments and their summaries remain byte-identical. If a compaction is off the active branch, its records get no alias here; they remain reachable by their native 12-hex id.
+
 Environment override:
 
 ```text
@@ -31,6 +33,6 @@ Candidates use identical bounded current memory and kept tail. Rendered chain si
 
 Explicit `/blackhole` forces rebase; `/compact` does not. Overflow recovery and known capacity pressure (`appendTotal > W - reserveTokens`) choose the smaller valid candidate without the ordinary minimum saving. Diagnostics report insufficient recovery when estimated output still exceeds capacity. Estimates do not prove a future request will fit; Pi's overflow retry/error control remains active.
 
-Observation output defaults to 20,000 rendered-line tokens; reflection output (`reflectionsPoolMaxTokens`) defaults to 8,000. Whole records only, including IDs and newline separators. Headings, recall note and footer add separate trailing cost. Compact-all retains eligible bounded memory. Omitted source records remain recallable; worker reflection prompts stay unchanged. Cadence, summary model calls and persistent details schema are unchanged.
+Observation output defaults to 20,000 rendered-line tokens; reflection output (`reflectionsPoolMaxTokens`) defaults to 8,000. Whole records only, including alias, exact source-anchor text and newline separators. Headings, recall note and footer add separate trailing cost. Compact-all retains eligible bounded memory. Omitted source records remain recallable; worker reflection prompts stay unchanged. Cadence, summary model calls and persistent details schema are unchanged.
 
 Reflection timestamps and optional supersede notes live only in the current trailing OM message; immutable VCC segments remain byte-identical. An annotation is stored only on the new reflection and, when `reflectionSupersedes` is on, retires the replaced reflection from the current trailing projection only.

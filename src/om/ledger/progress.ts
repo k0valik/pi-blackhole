@@ -427,5 +427,7 @@ export function buildExistingReflectionsSummary(
   maxTokens: number,
   render = reflectionToSummaryLine,
 ): string {
-  return selectExistingReflections(reflections, maxTokens, render).map(render).join("\n");
+  return selectExistingReflections(reflections, maxTokens, render)
+    .map((reflection) => render(reflection))
+    .join("\n");
 }

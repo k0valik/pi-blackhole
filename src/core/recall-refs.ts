@@ -1,0 +1,222 @@
+/**
+ * Recall reference grammar.
+ *
+ * Only leading refs are split out of a query. Once a non-ref token starts,
+ * the rest is search text. Refs accept entries, ranges, drill-downs, sticky
+ * memory aliases, and native 12-hex memory ids.
+ */
+import { parseDrillDown } from "./drill-down.js";
+
+export type RecallSource = "all" | "file";
+
+export type ParsedRef =
+  | { kind: "entry"; index: number; raw: string }
+  | { kind: "range"; start: number; end: number; raw: string }
+  | {
+      kind: "drilldown";
+      index: number;
+      pathPattern: string;
+      full: boolean;
+      offset?: number;
+      limit?: number;
+      raw: string;
+    }
+  | { kind: "memory-alias"; alias: string; number: number; raw: string }
+  | { kind: "memory-hex"; id: string; raw: string };
+
+export interface LeadingRefs {
+  refs: ParsedRef[];
+  query: string;
+  invalid: string[];
+}
+
+export interface ParsedRecallModifiers {
+  text: string;
+  source: RecallSource;
+  page: number;
+  error?: string;
+}
+
+const isSeparator = (char: string): boolean => char === "," || char === ";" || /\s/.test(char);
+
+const isEndOrSeparator = (text: string, index: number): boolean =>
+  index >= text.length || isSeparator(text[index]!);
+
+function readUntilSeparator(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && !isSeparator(text[end]!)) end++;
+  return end;
+}
+
+function readInvalidToken(text: string, start: number): string {
+  return text.slice(start, readUntilSeparator(text, start));
+}
+
+type Token =
+  | { kind: "ref"; ref: ParsedRef; end: number }
+  | { kind: "invalid"; raw: string; end: number }
+  | { kind: "text" };
+
+function readToken(text: string, start: number): Token {
+  const rest = text.slice(start);
+
+  if (rest.startsWith("#")) {
+    // Drill-down paths consume commas and semicolons until whitespace.
+    const drill = parseDrillDown(rest.split(/\s/, 1)[0]!);
+    if (drill) {
+      const end = start + rest.split(/\s/, 1)[0]!.length;
+      return {
+        kind: "ref",
+        ref: {
+          kind: "drilldown",
+          index: drill.index,
+          pathPattern: drill.pathPattern,
+          full: drill.full,
+          ...(drill.offset !== undefined ? { offset: drill.offset } : {}),
+          ...(drill.limit !== undefined ? { limit: drill.limit } : {}),
+          raw: text.slice(start, end),
+        },
+        end,
+      };
+    }
+
+    const range = rest.match(/^#(\d+)(?:-#?(\d+))?/);
+    if (range) {
+      const end = start + range[0].length;
+      if (!isEndOrSeparator(text, end)) return { kind: "text" };
+      const first = Number.parseInt(range[1]!, 10);
+      const second = range[2] === undefined ? undefined : Number.parseInt(range[2]!, 10);
+      return {
+        kind: "ref",
+        ref:
+          second === undefined
+            ? { kind: "entry", index: first, raw: range[0] }
+            : {
+                kind: "range",
+                start: Math.min(first, second),
+                end: Math.max(first, second),
+                raw: range[0],
+              },
+        end,
+      };
+    }
+
+    const raw = readInvalidToken(text, start);
+    return { kind: "invalid", raw, end: start + raw.length };
+  }
+
+  if (rest.startsWith("m")) {
+    const alias = rest.match(/^m([1-9]\d*)/);
+    if (alias) {
+      const end = start + alias[0].length;
+      if (!isEndOrSeparator(text, end)) return { kind: "text" };
+      return {
+        kind: "ref",
+        ref: {
+          kind: "memory-alias",
+          alias: alias[0],
+          number: Number.parseInt(alias[1]!, 10),
+          raw: alias[0],
+        },
+        end,
+      };
+    }
+    if (/^m\d/.test(rest)) {
+      const raw = readInvalidToken(text, start);
+      return { kind: "invalid", raw, end: start + raw.length };
+    }
+    return { kind: "text" };
+  }
+
+  const hex = rest.match(/^[a-f0-9]{12}/i);
+  if (hex) {
+    const end = start + hex[0].length;
+    if (/[a-f0-9]/i.test(text[end] ?? "")) {
+      const raw = readInvalidToken(text, start);
+      return { kind: "invalid", raw, end: start + raw.length };
+    }
+    if (!isEndOrSeparator(text, end)) return { kind: "text" };
+    return {
+      kind: "ref",
+      ref: { kind: "memory-hex", id: hex[0].toLowerCase(), raw: hex[0] },
+      end,
+    };
+  }
+
+  return { kind: "text" };
+}
+
+function skipSeparators(text: string, start: number): number {
+  let index = start;
+  while (index < text.length && isSeparator(text[index]!)) index++;
+  return index;
+}
+
+export function parseLeadingRefs(text: string): LeadingRefs {
+  const refs: ParsedRef[] = [];
+  const invalid: string[] = [];
+  let index = 0;
+
+  while (index < text.length && /\s/.test(text[index]!)) index++;
+
+  while (index < text.length) {
+    const token = readToken(text, index);
+    if (token.kind === "text") break;
+    if (token.kind === "invalid") invalid.push(token.raw);
+    else refs.push(token.ref);
+    index = skipSeparators(text, token.end);
+  }
+
+  return { refs, query: text.slice(index).trim(), invalid };
+}
+
+export function parseRefsInput(refs: string | string[]): {
+  refs: ParsedRef[];
+  invalid: string[];
+} {
+  const values = typeof refs === "string" ? [refs] : refs;
+  const parsed: ParsedRef[] = [];
+  const invalid: string[] = [];
+
+  for (const value of values) {
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    const leading = parseLeadingRefs(trimmed);
+    if (leading.query) {
+      invalid.push(trimmed);
+      continue;
+    }
+    parsed.push(...leading.refs);
+    invalid.push(...leading.invalid);
+  }
+
+  return { refs: parsed, invalid };
+}
+
+const SOURCE_MODIFIER = /\bsource:(all|file)\b/i;
+const PAGE_MODIFIER = /\bpage:(\d+)\b/i;
+const ANY_SOURCE_MODIFIER = /\bsource:\S+/i;
+
+export function parseRecallModifiers(text: string): ParsedRecallModifiers {
+  const sourceMatch = text.match(SOURCE_MODIFIER);
+  const unknownSource = !sourceMatch && ANY_SOURCE_MODIFIER.test(text);
+  if (unknownSource) {
+    return {
+      text: text.trim(),
+      source: "all",
+      page: 1,
+      error: "source: accepts only all or file",
+    };
+  }
+
+  const pageMatch = text.match(PAGE_MODIFIER);
+  const page = pageMatch ? Math.max(1, Number.parseInt(pageMatch[1]!, 10)) : 1;
+  const source: RecallSource = sourceMatch?.[1]?.toLowerCase() === "file" ? "file" : "all";
+  const stripped = text
+    .replace(SOURCE_MODIFIER, " ")
+    .replace(PAGE_MODIFIER, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return { text: stripped, source, page };
+}

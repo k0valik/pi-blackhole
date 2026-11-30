@@ -17,7 +17,7 @@ import {
   clip,
 } from "./content";
 import { estimateWordCount, hasCJK, isWordSegment, wordSegments } from "./segment.js";
-import type { RecallMode } from "./recall-scope";
+import type { RecallSource } from "./recall-refs.js";
 
 // Mirrors @earendil-works/pi-coding-agent's BashExecutionMessage (not re-exported from index)
 interface LocalBashExec {
@@ -37,7 +37,7 @@ export interface FileMatch {
   snippet?: string;
 }
 
-/** A file touched in one entry — used by mode:touched aggregation. */
+/** A file touched in one entry — used by the touched-file aggregate. */
 export interface FileTouch {
   index: number;
   toolName: string;
@@ -369,13 +369,13 @@ const searchableToolCallArgs = (content: Message["content"]): string => {
   return clip(raw, TOOL_ARGS_BUDGET);
 };
 
-const fullText = (msg: Message, mode?: RecallMode): string => {
+const fullText = (msg: Message, source?: RecallSource): string => {
   if ((msg as any).role === "bashExecution") {
-    if (mode === "file") return ""; // bash is not file content
+    if (source === "file") return ""; // bash is not file content
     const bashMsg = msg as unknown as LocalBashExec;
     return `${bashMsg.command ?? ""} ${bashMsg.output ?? ""}`;
   }
-  if (mode === "file") {
+  if (source === "file") {
     return toolCallArgsText(msg.content);
   }
   if (
@@ -474,7 +474,7 @@ function computeFileMatches(msg: Message | undefined, terms: string[]): FileMatc
   return fileMatches;
 }
 
-/** Aggregate file operations across all entries for mode:touched. */
+/** Aggregate file operations across all entries for the touched-file aggregate. */
 export function getTouchedFiles(messages: Message[], rendered: RenderedEntry[]): TouchedFile[] {
   const map = new Map<string, TouchedFile>();
   for (let i = 0; i < messages.length; i++) {
@@ -529,7 +529,7 @@ export const searchEntriesDetailed = (
   messages: Message[],
   query?: string,
   tuning?: SearchTuning,
-  mode?: RecallMode,
+  source?: RecallSource,
 ): SearchResult => {
   if (!query?.trim()) return { hits: entries, totalBeforeCap: entries.length, truncated: false };
 
@@ -555,7 +555,7 @@ export const searchEntriesDetailed = (
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     const msg = messages[i];
-    const text = msg ? fullText(msg, mode) : e.summary;
+    const text = msg ? fullText(msg, source) : e.summary;
     fullTextCache.push(text);
     const filePart = e.files?.join(" ") ?? "";
     docs.push(`${e.role} ${text} ${filePart}`);
@@ -595,5 +595,5 @@ export const searchEntries = (
   messages: Message[],
   query?: string,
   _page?: number,
-  mode?: RecallMode,
-): SearchHit[] => searchEntriesDetailed(entries, messages, query, undefined, mode).hits;
+  source?: RecallSource,
+): SearchHit[] => searchEntriesDetailed(entries, messages, query, undefined, source).hits;

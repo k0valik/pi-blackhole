@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Changed
+
+- **Recall surface rebuilt around refs and scoped search.** `recall` now takes `query`, `refs`, `source: "all"|"file"`, and `page`; `expand`, `mode`, `scope`, `context`, and `touched` are gone. Refs accept `#N`, `#N-M`, `#N:text`/`#N:path`, sticky `mN` aliases, and native 12-hex ids, and leading refs in a query are parsed so `#195 <terms>` searches within `#195` instead of for the literal string. A refs+query call searches the scoped corpus first and falls back to the active lineage only when the scope has zero hits; search pages hold 5 hits, refs-only pages 10 items, and `source:file` without a query returns a budget-limited touched-file aggregate. `/blackhole-recall` shares the same service, grammar, and 48k budget; old `scope:`/`mode:` tokens are literal search text. New compaction summaries render sticky `mN` aliases with exact coalesced source anchors (`[m12 @ #30,#420-422,#531]`); reflection anchors use the newest supporting observation by latest visible `#N`, dropped support still counts, and old hex summaries remain immutable and resolvable. Alias and anchor text counts against the OM pool budgets.
+
 ---
 
 ## [0.5.20] - 2026-11-29
