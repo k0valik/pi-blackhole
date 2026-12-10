@@ -180,7 +180,13 @@ export type SourceAddressedSerialization = {
 };
 
 function isSourceRenderableEntry(entry: RenderableEntry): boolean {
-  return entry.type === "message" || entry.type === "branch_summary";
+  if (entry.type !== "message" && entry.type !== "branch_summary") return false;
+  // Pi's leading `role:"system"` prompt entry must not reach observer chunks
+  // (#222): the stored message has empty `content` (the prompt lives in
+  // `sections`), so serializeConversation renders it as a garbage tool-result
+  // block. Observer accounting cuts it at the source predicate too
+  // (isSourceEntry in om/ledger/progress.ts).
+  return (entry.message as Message | undefined)?.role !== "system";
 }
 
 function sourceEntryTimestamp(entry: RenderableEntry): string {
