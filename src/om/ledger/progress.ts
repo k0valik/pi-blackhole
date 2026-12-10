@@ -31,6 +31,14 @@ import {
  * chunk selection, coverage validation, gauges) sees it for free and token
  * estimation runs on the already-cut data.
  *
+ * `role: "system"` message entries are excluded on the same principle (#222).
+ * Pi persists the whole rendered system prompt (preamble, tool sections, project
+ * context files, skills) as a leading system-role message entry. It is not
+ * conversation: counting it made `rawTokensSinceObservationCoverage` start at
+ * the system-prompt size, so the observer fired on the first prompt of every
+ * fresh session. Pi's own context math skips system messages the same way
+ * (`estimateProjectedContextTokens`, `getMessagesFromProjectedEntryForCompaction`).
+ *
  * Distinct surfaces that deliberately still include `custom_message`:
  * - recall history rendering (om/ledger/recall.ts SOURCE_TYPES)
  * - the compaction tail anchor in hooks/before-compact.ts (provider-conversation
@@ -39,7 +47,8 @@ import {
 const SOURCE_ENTRY_TYPES = new Set(["message", "branch_summary"]);
 
 export function isSourceEntry(entry: Entry): boolean {
-  return SOURCE_ENTRY_TYPES.has(entry.type);
+  if (!SOURCE_ENTRY_TYPES.has(entry.type)) return false;
+  return (entry.message as { role?: string } | undefined)?.role !== "system";
 }
 
 // Session branches grow by appending at the tip and never rewrite history, so
