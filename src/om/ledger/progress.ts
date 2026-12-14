@@ -31,6 +31,15 @@ import {
  * chunk selection, coverage validation, gauges) sees it for free and token
  * estimation runs on the already-cut data.
  *
+ * `role: "system"` message entries are also excluded (#222). Pi persists the
+ * rendered system prompt as `message` entries (an initial snapshot plus
+ * `sections` patches when tools or prompt options change). They are provider
+ * context, not conversation: counting the leading prompt made the fresh-session
+ * observation gauge start at the system-prompt size, firing the observer on the
+ * first exchange. Pi's own context and compaction math skips system messages
+ * the same way (`estimateProjectedContextTokens`,
+ * `getMessagesFromProjectedEntryForCompaction`).
+ *
  * Distinct surfaces that deliberately still include `custom_message`:
  * - recall history rendering (om/ledger/recall.ts SOURCE_TYPES)
  * - the compaction tail anchor in hooks/before-compact.ts (provider-conversation
@@ -38,8 +47,20 @@ import {
  */
 const SOURCE_ENTRY_TYPES = new Set(["message", "branch_summary"]);
 
+/** Pi stores system prompt snapshots and patches as `message` entries. */
+export function isSystemMessageEntry(entry: { type?: string; message?: unknown }): boolean {
+  if (entry.type !== "message") return false;
+  const message = entry.message;
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "role" in message &&
+    message.role === "system"
+  );
+}
+
 export function isSourceEntry(entry: Entry): boolean {
-  return SOURCE_ENTRY_TYPES.has(entry.type);
+  return SOURCE_ENTRY_TYPES.has(entry.type) && !isSystemMessageEntry(entry);
 }
 
 // Session branches grow by appending at the tip and never rewrite history, so

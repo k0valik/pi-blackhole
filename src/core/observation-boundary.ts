@@ -3,7 +3,7 @@ import {
   isObservationsRecordedEntry,
   type Entry,
 } from "../om/ledger/types.js";
-import { isSourceEntry } from "../om/ledger/progress.js";
+import { isSourceEntry, isSystemMessageEntry } from "../om/ledger/progress.js";
 import { isDeliveredSourceEntry } from "../om/serialize.js";
 
 /** Completed ledger batches only. Never infer observation progress from a cut.
@@ -28,7 +28,14 @@ export function observedPrefixIndex(entries: Entry[]): number {
     if (next === undefined) continue;
     if (data.coversFromId !== undefined) {
       const start = indexes.get(data.coversFromId);
-      if (start !== next || start > end || !isSourceEntry(entries[start])) continue;
+      if (start === undefined) continue;
+      // Pre-upgrade markers could anchor their range at Pi's leading system
+      // prompt entry, which is no longer an observer source (#222). Accept that
+      // legacy start only when it precedes the first delivered source; anchors
+      // may still cite system entries recorded before the exclusion.
+      const legacySystemStart = isSystemMessageEntry(entries[start]) && start < next;
+      if (start !== next && !legacySystemStart) continue;
+      if (start > end || (!isSourceEntry(entries[start]) && !legacySystemStart)) continue;
       if (recorded) {
         const anchors = entry.data.observations.flatMap((observation) =>
           observation.sourceEntryIds.map((id) => indexes.get(id)),
@@ -36,7 +43,10 @@ export function observedPrefixIndex(entries: Entry[]): number {
         if (
           anchors.some(
             (index) =>
-              index === undefined || index < start || index > end || !isSourceEntry(entries[index]),
+              index === undefined ||
+              index < start ||
+              index > end ||
+              (!isSourceEntry(entries[index]) && !isSystemMessageEntry(entries[index])),
           )
         )
           continue;
@@ -49,7 +59,10 @@ export function observedPrefixIndex(entries: Entry[]): number {
       );
       if (
         anchors.some(
-          (index) => index === undefined || index > end || !isSourceEntry(entries[index]),
+          (index) =>
+            index === undefined ||
+            index > end ||
+            (!isSourceEntry(entries[index]) && !isSystemMessageEntry(entries[index])),
         ) ||
         !anchors.includes(next)
       )
