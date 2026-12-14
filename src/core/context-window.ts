@@ -108,18 +108,28 @@ export function contextIndicesFromEntryIds(
 const countLabel = (count: number, singular: string, pluralForm: string): string =>
   `${count} ${count === 1 ? singular : pluralForm}`;
 
+const MAX_LISTED_LIVE_INDICES = 5;
+
+/** Format live indices, capping long lists because those entries are already visible. */
+function formatLiveIndices(indices: Iterable<number>): string {
+  const sorted = [...new Set(indices)].sort((a, b) => a - b);
+  if (sorted.length <= MAX_LISTED_LIVE_INDICES) return formatAnchorIndices(sorted);
+  const shown = formatAnchorIndices(sorted.slice(0, MAX_LISTED_LIVE_INDICES));
+  return `${shown}, … +${sorted.length - MAX_LISTED_LIVE_INDICES} more`;
+}
+
 /** Teaching note for a call whose entire result is already live context. */
 export function contextOnlyMessage(indices: Iterable<number>, kind: "refs" | "matches"): string {
-  const list = formatAnchorIndices([...indices]) || "(unknown)";
+  const list = formatLiveIndices(indices) || "(unknown)";
   if (kind === "matches") {
     return `All matches are already in the current window (${list}); recall would only duplicate them. Refine the query or search older history.`;
   }
   return `This context is already in the current window (${list}); recall would only duplicate it. Open an older entry or search older history.`;
 }
 
-/** Note for a mixed result: these live-context items were omitted. */
+/** Note for a mixed result: live-context items were omitted (already in context). */
 export function contextOmittedNote(indices: Iterable<number>, kind: "refs" | "matches"): string {
-  const list = [...new Set(indices)].sort((a, b) => a - b);
-  if (list.length === 0) return "";
-  return `${countLabel(list.length, kind === "matches" ? "match" : "entry", kind === "matches" ? "matches" : "entries")} already in the current window (omitted): ${formatAnchorIndices(list)}`;
+  const count = new Set(indices).size;
+  if (count === 0) return "";
+  return `${countLabel(count, kind === "matches" ? "match" : "entry", kind === "matches" ? "matches" : "entries")} already in the current window (omitted)`;
 }

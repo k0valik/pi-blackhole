@@ -260,6 +260,33 @@ describe("recall service search", () => {
     }
   });
 
+  it("reports explicitly when the session has no sticky aliases", async () => {
+    const branch = [message("m0", "user", "alpha")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: ["m1"] }, context(file, branch, ["m0"]));
+      expect(out).toContain("No valid references.");
+      expect(out).toContain("m1 (no sticky memory aliases exist in this session)");
+      expect(out).not.toContain("mN");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the missing-alias detail while still opening valid refs", async () => {
+    const branch = [message("m0", "user", "alpha")];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall({ refs: ["#0", "m1"] }, context(file, branch, ["m0"]));
+      expect(out).toContain("#0 [user] alpha");
+      expect(out).toContain(
+        "Invalid refs ignored: m1 (no sticky memory aliases exist in this session)",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("resolves a sticky alias from a compaction and shows source anchors", async () => {
     const compaction: Entry = {
       type: "compaction",
@@ -858,7 +885,8 @@ describe("recall current-context guard", () => {
         liveContext(file, branch, ["m0", "m1"], ["m1"]),
       );
       expect(out).toContain("#0 [user] older content");
-      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).toContain("1 entry already in the current window (omitted)");
+      expect(out).not.toContain("omitted): #1");
       expect(out).not.toContain("#1 [assistant] live content");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -874,7 +902,8 @@ describe("recall current-context guard", () => {
         liveContext(file, branch, ["m0", "m1"], ["m1"]),
       );
       expect(out).toContain("#0 [user] older content");
-      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).toContain("1 entry already in the current window (omitted)");
+      expect(out).not.toContain("omitted): #1");
       expect(out).not.toContain("#1 [assistant] live content");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -907,7 +936,8 @@ describe("recall current-context guard", () => {
         liveContext(file, branch, ["m0", "m1"], ["m1"]),
       );
       expect(out).toContain("#0 [user] needle older");
-      expect(out).toContain("1 match already in the current window (omitted): #1");
+      expect(out).toContain("1 match already in the current window (omitted)");
+      expect(out).not.toContain("omitted): #1");
       expect(out).not.toContain("#1 [assistant] needle live");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -962,7 +992,8 @@ describe("recall current-context guard", () => {
         liveContext(file, branch, ["m0", "m1"], ["m1"]),
       );
       expect(out).toContain("#0 [user] needle older");
-      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).toContain("1 entry already in the current window (omitted)");
+      expect(out).not.toContain("omitted): #1");
       expect(out).not.toContain("#1 [assistant] needle live");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1004,7 +1035,8 @@ describe("recall current-context guard", () => {
         ),
       );
       expect(out).toContain("Page 1/2 (6 matches");
-      expect(out).toContain("1 match already in the current window (omitted): #6");
+      expect(out).toContain("1 match already in the current window (omitted)");
+      expect(out).not.toContain("omitted): #6");
       expect(out).not.toContain("#6 [assistant] needle live");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1054,7 +1086,8 @@ describe("recall current-context guard", () => {
       );
       expect(out).toContain("Entry #0 message text");
       expect(out).toContain("older content");
-      expect(out).toContain("1 entry already in the current window (omitted): #1");
+      expect(out).toContain("1 entry already in the current window (omitted)");
+      expect(out).not.toContain("omitted): #1");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

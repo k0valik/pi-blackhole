@@ -9,13 +9,7 @@
  */
 import type { Message } from "@earendil-works/pi-ai";
 import type { RenderedEntry } from "./render-entries";
-import {
-  textOf,
-  toolCallArgsText,
-  extractToolCallArgsText,
-  isContentBearing,
-  clip,
-} from "./content";
+import { textOf, extractToolCallArgsText, isContentBearing, clip } from "./content";
 import { estimateWordCount, hasCJK, isWordSegment, wordSegments } from "./segment.js";
 import type { RecallSource } from "./recall-refs.js";
 
@@ -356,42 +350,6 @@ const lineSnippet = (text: string, regex: RegExp, contextLines = 2): string | un
   return parts.join("\n");
 };
 
-/** Build full searchable text for a message, optionally filtered by mode. */
-const RECALL_TOOL_NAME = "recall";
-// Match file-mode toolCallArgsText: clip per call, not across the whole entry.
-const TOOL_ARGS_BUDGET = 10_240;
-
-const searchableToolCallArgs = (content: Message["content"]): string => {
-  if (!content || typeof content === "string") return "";
-  return content
-    .filter((part) => part.type === "toolCall")
-    .filter((part) => part.name?.toLowerCase() !== RECALL_TOOL_NAME)
-    .map((part) => clip(extractToolCallArgsText(part.arguments), TOOL_ARGS_BUDGET))
-    .filter(Boolean)
-    .join("\n");
-};
-
-const fullText = (msg: Message, source?: RecallSource): string => {
-  if ((msg as any).role === "bashExecution") {
-    if (source === "file") return ""; // bash is not file content
-    const bashMsg = msg as unknown as LocalBashExec;
-    return `${bashMsg.command ?? ""} ${bashMsg.output ?? ""}`;
-  }
-  if (source === "file") {
-    return toolCallArgsText(msg.content);
-  }
-  if (
-    (msg as any).role === "toolResult" &&
-    (msg as any).toolName?.toLowerCase() === RECALL_TOOL_NAME
-  ) {
-    return "";
-  }
-  // hybrid (default): both transcript text + tool call args
-  const text = textOf(msg.content);
-  const toolArgs = searchableToolCallArgs(msg.content);
-  return toolArgs ? `${text}\n${toolArgs}` : text;
-};
-
 /**
  * Extract searchable text from tool call arguments (content, edits, oldText, newText).
  */
@@ -409,6 +367,91 @@ function extractToolCallText(args: Record<string, unknown>): string {
   if (typeof args.oldText === "string" && !Array.isArray(args.edits)) text += args.oldText + "\n";
   if (typeof args.newText === "string" && !Array.isArray(args.edits)) text += args.newText + "\n";
   return text;
+}
+
+/**
+ * Recallable conversation blocks and their rerank priority. A block is one
+ * independently searchable unit: a user message, an assistant text/tool-call
+ * block, an assistant thinking block, or a tool result/bash output.
+ */
+type RecallBlockKind = "user" | "assistant" | "thinking" | "tool_result";
+
+const BLOCK_PRIORITY: Record<RecallBlockKind, number> = {
+  user: 4,
+  assistant: 3,
+  thinking: 2,
+  tool_result: 1,
+};
+
+interface RecallBlock {
+  kind: RecallBlockKind;
+  text: string;
+}
+
+const RECALL_TOOL_NAME = "recall";
+// Match file-mode toolCallArgsText: clip per call, not across the whole entry.
+const TOOL_ARGS_BUDGET = 10_240;
+
+const fallbackBlockKind = (role: string): RecallBlockKind => {
+  if (role === "user") return "user";
+  if (role === "assistant") return "assistant";
+  return "tool_result";
+};
+
+/** Build independently searchable blocks for a message, optionally file-only. */
+function extractRecallBlocks(msg: Message, source?: RecallSource): RecallBlock[] {
+  if ((msg as any).role === "bashExecution") {
+    if (source === "file") return []; // bash is not file content
+    const bashMsg = msg as unknown as LocalBashExec;
+    const text = [bashMsg.command ?? "", bashMsg.output ?? ""].filter(Boolean).join("\n");
+    return text ? [{ kind: "tool_result", text }] : [];
+  }
+  if (source === "file") {
+    if (typeof msg.content === "string" || !Array.isArray(msg.content)) return [];
+    const blocks: RecallBlock[] = [];
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object" || part.type !== "toolCall") continue;
+      if (typeof part.name === "string" && part.name.toLowerCase() === RECALL_TOOL_NAME) continue;
+      const args = part.arguments as Record<string, unknown>;
+      if (!isContentBearing(args)) continue;
+      const text = clip(extractToolCallArgsText(args), TOOL_ARGS_BUDGET);
+      if (text) blocks.push({ kind: "assistant", text });
+    }
+    return blocks;
+  }
+  if (msg.role === "toolResult") {
+    if (typeof msg.toolName === "string" && msg.toolName.toLowerCase() === RECALL_TOOL_NAME)
+      return [];
+    const text = textOf(msg.content);
+    return text ? [{ kind: "tool_result", text }] : [];
+  }
+  if (msg.role === "user") {
+    const text = textOf(msg.content);
+    return text ? [{ kind: "user", text }] : [];
+  }
+  if (msg.role === "assistant") {
+    if (typeof msg.content === "string") {
+      return msg.content ? [{ kind: "assistant", text: msg.content }] : [];
+    }
+    if (!Array.isArray(msg.content)) return [];
+    const blocks: RecallBlock[] = [];
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object") continue;
+      if (part.type === "text") {
+        if (part.text) blocks.push({ kind: "assistant", text: part.text });
+      } else if (part.type === "thinking") {
+        if (part.redacted === true) continue;
+        if (part.thinking) blocks.push({ kind: "thinking", text: part.thinking });
+      } else if (part.type === "toolCall") {
+        if (typeof part.name === "string" && part.name.toLowerCase() === RECALL_TOOL_NAME) continue;
+        const text = clip(extractToolCallArgsText(part.arguments), TOOL_ARGS_BUDGET);
+        if (text) blocks.push({ kind: "assistant", text });
+      }
+    }
+    return blocks;
+  }
+  // System/other runtime roles are provider state, not conversation.
+  return [];
 }
 
 /**
@@ -511,10 +554,7 @@ export interface SearchTuning {
 const BM25_RELATIVE_FLOOR = 0.2;
 const SEARCH_RESULT_CAP = 50;
 
-const applyRelativeFloor = (
-  scored: Array<{ hit: SearchHit; score: number }>,
-  floor: number,
-): Array<{ hit: SearchHit; score: number }> => {
+const applyRelativeFloor = <T extends { score: number }>(scored: T[], floor: number): T[] => {
   if (scored.length === 0 || scored[0].score <= 0) return scored;
   const topScore = scored[0].score;
   return scored.filter(({ score }) => score >= topScore * floor);
@@ -561,14 +601,16 @@ export const searchEntriesDetailed = (
   const compiled = compileTerms(distinctTerms);
   const snipRe = snippetRegex(distinctTerms);
 
-  // Build all docs for BM25 context (cache fullText to avoid recomputing)
+  // Build all docs for BM25 context, and cache the recallable blocks per entry
+  // so block-level coverage and priority drive the rerank.
   const docs: string[] = [];
-  const fullTextCache: string[] = [];
+  const blocksCache: RecallBlock[][] = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     const msg = messages[i];
-    const text = msg ? fullText(msg, source) : e.summary;
-    fullTextCache.push(text);
+    const blocks = msg ? extractRecallBlocks(msg, source) : [];
+    blocksCache.push(blocks);
+    const text = msg ? blocks.map((block) => block.text).join("\n") : e.summary;
     const filePart = e.files?.join(" ") ?? "";
     docs.push(`${e.role} ${text} ${filePart}`);
   }
@@ -576,26 +618,64 @@ export const searchEntriesDetailed = (
   const ctx = buildBM25Context(docs, compiled);
   const effectiveTermCount = new Set(compiled.map((c) => c.term.toLowerCase())).size;
 
-  const scored: Array<{ hit: SearchHit; score: number }> = [];
+  interface ScoredRecall {
+    hit: SearchHit;
+    score: number;
+    blockCoverage: number;
+    blockPriority: number;
+  }
+
+  const scored: ScoredRecall[] = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     const hay = docs[i];
-    const mc = countMatches(hay, compiled);
-    if (mc === 0) continue;
+    const blocks = blocksCache[i];
+    let bestBlock: RecallBlock | undefined;
+    let bestCoverage = 0;
+    let bestPriority = 0;
+    for (const block of blocks) {
+      const coverage = countMatches(block.text, compiled);
+      if (coverage === 0) continue;
+      const priority = BLOCK_PRIORITY[block.kind];
+      if (coverage > bestCoverage || (coverage === bestCoverage && priority > bestPriority)) {
+        bestBlock = block;
+        bestCoverage = coverage;
+        bestPriority = priority;
+      }
+    }
+    let mc = bestCoverage;
+    let priority = bestPriority;
+    if (mc === 0) {
+      mc = countMatches(hay, compiled);
+      if (mc === 0) continue;
+      const fallbackKind = fallbackBlockKind(e.role);
+      priority = BLOCK_PRIORITY[fallbackKind];
+      const fallbackText = messages[i]
+        ? blocks.map((block) => block.text).join("\n") || e.summary
+        : e.summary;
+      bestBlock = { kind: fallbackKind, text: fallbackText };
+    }
     const score = bm25Score(hay, compiled, ctx);
-    const text = fullTextCache[i];
-    const snip = lineSnippet(text, snipRe);
+    const snippetText = bestBlock?.text ?? e.summary;
+    const snip = lineSnippet(snippetText, snipRe);
     const fileMatches = computeFileMatches(messages[i], distinctTerms);
     const extra = fileMatches.length > 0 ? { fileMatches } : {};
     scored.push({
       hit: { ...e, snippet: snip, matchCount: mc, termCount: effectiveTermCount, ...extra },
       score,
+      blockCoverage: mc,
+      blockPriority: priority,
     });
   }
 
-  // Sort by BM25 score desc (term coverage flows through matchCount + score)
+  // Relative floor stays BM25-based; the final order reranks by coverage in a
+  // single block, then block kind priority, then BM25 score.
   scored.sort((a, b) => b.score - a.score);
   const floored = effectiveTermCount >= 2 ? applyRelativeFloor(scored, relativeFloor) : scored;
+  floored.sort(
+    (a, b) =>
+      b.blockCoverage - a.blockCoverage || b.blockPriority - a.blockPriority || b.score - a.score,
+  );
   return {
     ...capHits(
       floored.map((s) => s.hit),

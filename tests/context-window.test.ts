@@ -114,12 +114,18 @@ describe("context guard notes", () => {
     expect(contextOnlyMessage([1, 2], "matches")).toContain("Refine the query");
   });
 
-  it("names omitted live items and coalesces ranges", () => {
+  it("reports the omitted live item count without listing live indices", () => {
     expect(contextOmittedNote([3, 1, 2], "refs")).toBe(
-      "3 entries already in the current window (omitted): #1-3",
+      "3 entries already in the current window (omitted)",
     );
     expect(contextOmittedNote([2], "matches")).toBe(
-      "1 match already in the current window (omitted): #2",
+      "1 match already in the current window (omitted)",
+    );
+  });
+
+  it("caps the listed indices in an all-live teaching message", () => {
+    expect(contextOnlyMessage([1, 2, 3, 4, 5, 6, 7, 8], "matches")).toBe(
+      "All matches are already in the current window (#1-5, … +3 more); recall would only duplicate them. Refine the query or search older history.",
     );
   });
 

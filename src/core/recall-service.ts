@@ -105,6 +105,8 @@ interface ResolvedRefs {
   rangeNotes: string[];
   /** Entries omitted because they are already live model context. */
   contextOmitted: Set<number>;
+  /** An mN alias was requested while this session has no sticky aliases. */
+  noAliasesReferenced: boolean;
   /** Valid refs that produced output (memory or non-context entries). */
   visibleCount: number;
   validCount: number;
@@ -121,10 +123,17 @@ function pageError(page: unknown): string | undefined {
 const searchTextTeaching =
   'Refs accepts only refs; pass search text in query (e.g. query:"#1 please").';
 
-function invalidAll(invalid: string[], invalidText: string[] = []): string {
+function invalidAll(
+  invalid: string[],
+  invalidText: string[] = [],
+  options: { noAliases?: boolean } = {},
+): string {
   const detail = invalid.length > 0 ? ` Invalid refs: ${invalid.join(", ")}.` : "";
   const teaching = invalidText.length > 0 ? ` ${searchTextTeaching}` : "";
-  return `No valid references.${detail} Use #123, #123-147, #123:text, #123:path, mN, or a 12-hex memory id.${teaching}`;
+  const refForms = options.noAliases
+    ? "#123, #123-147, #123:text, #123:path, or a 12-hex memory id"
+    : "#123, #123-147, #123:text, #123:path, mN, or a 12-hex memory id";
+  return `No valid references.${detail} Use ${refForms}.${teaching}`;
 }
 
 function invalidRefsLine(invalid: string[], invalidText: string[] = []): string {
@@ -237,6 +246,7 @@ async function resolveRefs(
   const rangeNotes: string[] = [];
   const contextOmitted = new Set<number>();
   const invalidRefs = [...invalid];
+  let noAliasesReferenced = false;
   let validCount = 0;
   let visibleCount = 0;
   const dropped = foldLedger(branchEntries).droppedObservationIds;
@@ -334,7 +344,12 @@ async function resolveRefs(
 
     const memoryId = ref.kind === "memory-alias" ? aliasToId.get(ref.alias) : ref.id.toLowerCase();
     if (!memoryId) {
-      invalidRefs.push(`${ref.raw} (unknown alias)`);
+      if (ref.kind === "memory-alias" && aliasToId.size === 0) {
+        noAliasesReferenced = true;
+        invalidRefs.push(`${ref.raw} (no sticky memory aliases exist in this session)`);
+      } else {
+        invalidRefs.push(`${ref.raw} (unknown alias)`);
+      }
       continue;
     }
     const result = recallMemorySources(branchEntries, memoryId);
@@ -365,6 +380,7 @@ async function resolveRefs(
     invalidText,
     rangeNotes,
     contextOmitted,
+    noAliasesReferenced,
     visibleCount,
     validCount,
   };
@@ -917,7 +933,9 @@ export async function runRecall(
   );
 
   if (refs.length > 0 && resolved.validCount === 0) {
-    return invalidAll(resolved.invalid, resolved.invalidText);
+    return invalidAll(resolved.invalid, resolved.invalidText, {
+      noAliases: resolved.noAliasesReferenced,
+    });
   }
   if (refs.length > 0 && resolved.visibleCount === 0 && resolved.contextOmitted.size > 0) {
     const invalid = invalidRefsLine(resolved.invalid, resolved.invalidText);

@@ -76,8 +76,8 @@ Drill-down headers include a size preflight (`N lines, M chars`), so `:full` is 
 Recall is for history the model cannot already see. The tool asks pi for the compaction-aware model projection (`buildSessionProjection()`): the newest compaction summary, the kept tail starting at `firstKeptEntryId`, and everything after it, with `context_edit` replacements applied. A projected entry with a non-empty message body is live. A `context_edit` with `replacement: null` has no body and is not live; a non-null `context_edit` replaces the source body, so the original entry remains recallable.
 
 - A transcript ref (`#N`), range, or drill-down that resolves only to live entries returns `This context is already in the current window (#N); recall would only duplicate it. Open an older entry or search older history.`
-- Mixed refs render the older entries and add `N entries already in the current window (omitted): #...`.
-- A query whose hits are all live returns `All matches are already in the current window...`; mixed queries render only older hits and name the omitted live matches. Search pagination counts only the older hits.
+- Mixed refs render the older entries and add `N entries already in the current window (omitted)` — count only, since those entries are already visible in the model window.
+- A query whose hits are all live returns `All matches are already in the current window...`; mixed queries render only older hits and report the omitted live-match count. Search pagination counts only the older hits. All-live teaching notes list at most five live indices, followed by `… +N more`.
 - Memory refs (`mN` / 12-hex) are not filtered by this guard. The no-arg recent list and the no-ref `source:file` aggregate are orientation views and are deliberately not filtered.
 - Detection is fail-open: if the projection is unavailable or malformed, recall behaves exactly as before. A pi API change must not silently disable recall.
 
@@ -118,6 +118,7 @@ New compaction summaries render sticky aliases (`m1`, `m2`, ...) instead of 12-h
 - If a restored record is no longer in the latest summary, it is marked `[not in current summary]`.
 - Dropped records resolve and are marked `[dropped]`; superseded reflections are marked `[retired]`.
 - A record outside the active lineage does not resolve.
+- If the session has no sticky aliases, an `mN` ref reports that explicitly (`no sticky memory aliases exist in this session`) instead of a generic unknown-alias error.
 
 Memory output includes the record body and its source entries. Source entries are annotated with their global `#N` indices.
 
@@ -161,7 +162,14 @@ The total-budget assembler drops trailing entries first and keeps the header; th
 
 ## Free text search (BM25)
 
-BM25-ranked OR search across transcript text and/or file content. Rare terms are weighted higher. Because matching is OR, the response header names the terms and each partial hit shows its coverage (`(1/2 terms)`). Defined in [[src/core/search-entries.ts]].
+BM25-ranked OR search across transcript text and/or file content. Assistant thinking blocks are indexed in `source:"all"` (and excluded from `source:"file"`), including for snippets. Rare terms are weighted higher. Because matching is OR, the response header names the terms and each partial hit shows its coverage (`(1/2 terms)`). Defined in [[src/core/search-entries.ts]].
+
+Results are reranked after BM25 scoring by two dimensions:
+
+1. **Block coverage** — the most distinct query terms matched inside one independently searchable block of a conversation entry (user message; one assistant text or tool-call block; one assistant thinking block; one tool result/bash output). Terms matched in separate blocks of the same entry do not combine toward coverage.
+2. **Block kind priority** — user message > assistant text/tool-call > assistant thinking > tool result/bash output, so raw tool output loses ties to conversation and reasoning.
+
+BM25 score breaks remaining ties (and the relative-score floor is still applied on BM25 before reranking). File-mode search ranks tool-call content blocks the same way, with BM25 as the tie-breaker.
 
 Constants: `BM25_K = 1.2`, `BM25_B = 0.75`. ~70 English stopwords are filtered from queries.
 
