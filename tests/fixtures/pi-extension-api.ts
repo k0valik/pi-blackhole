@@ -43,6 +43,7 @@ export function createExtensionApiDouble(options: ExtensionApiDoubleOptions = {}
     appendEntry(customType: string, data: unknown) {
       options.appendEntry?.(customType, data);
     },
+    appendUsage: notImplemented("appendUsage"),
     registerTool: notImplemented("registerTool"),
     registerCommand: notImplemented("registerCommand"),
     registerShortcut: notImplemented("registerShortcut"),
