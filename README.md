@@ -46,14 +46,14 @@ Then `/reload` or restart Pi. The config file at `~/.pi/agent/pi-blackhole/pi-bl
 
 ## ✨ What's new
 
-> **Latest release: [0.5.20](CHANGELOG.md#0520---2026-11-29)**
+> **Latest release: [0.6.0](CHANGELOG.md#060---2026-12-15)**
 >
+> - **`recall` is rebuilt around refs and scoped search** — `#N`/`#N-M`, `#N:path`/`#N:text`, sticky `mN` aliases and 12-hex ids share one grammar with refs+scoped search; `source:file` aggregates touched files, search pages hold 5 hits, refs pages 10 items, and `/blackhole-recall` shares the same service and 48k budget. Removed `scope:`/`mode:` tokens are literal search text.
+> - **Recall refuses content already in the current context window** — compaction-aware detection omits live refs and search hits, returns a teaching note when everything is live, and keeps summarized-away or `context_edit`-replaced originals recallable; detection is fail-open.
+> - **Search reranks by per-block term coverage and keeps thinking searchable** — assistant thinking is indexed in `source:"all"`, hits rerank after BM25 by distinct query terms inside one independently searchable block, and raw tool output loses ties to conversation and reasoning.
+> - **Recall refs, drill-downs and budgets stay accurate under pressure** — malformed ref tokens are tolerated and reported, partial ranges show lineage coverage, drill-downs point at real content with paging headers and continuation hints, and paged/ref responses name exact omitted refs instead of skipping content.
+> - **Observer skips Pi's system-prompt entries, and inline compaction survives wrapped `compact()`** — leading `role:"system"` entries no longer trigger observers early, and host discovery accepts delegating `compact()` wrappers without loading a duplicate Pi copy.
 > - **Memory entries now record the worker model and usage behind them** — observations and reflections carry optional `model`, `thinking` and `usage` metadata (including batched and fallback runs) without ever leaking into folded worker prompts; `debugLog` adds per-stage `worker.usage` summaries even for empty or failed runs.
-> - **Memory workers now reuse provider prompt caches** — stage-scoped `om:<stage>:<sessionId>` keys let pi-ai send OpenAI `prompt_cache_key` and Anthropic/OpenRouter session-affinity hints, hashed past OpenAI's 64-character limit, while provider attribution keeps using the raw session id.
-> - **Unobserved compaction no longer doubles summaries or dead-ends on overflow** — repeated empty compactions are a fixed point, and an overflow cut that selects nothing now retries in-house with the minimal tail before yielding to Pi's summarizer.
-> - **Session Goals keep up with pivots, and headerless summaries stop losing context** — the goal cap is now 10 with a clipped first-prompt anchor, and summaries without a VCC header carry their transcript through merges instead of dropping it.
-> - **Active user restrictions survive a full reflection pool** — reflections can carry a `relevance` marker, priority records claim up to half the bounded pool before ordinary recency fill, and anything still left out surfaces as a one-line notice pointing at its recall ids — default-on, no new config key.
-> - **Compaction yields now say which model will summarize** — every hand-off to Pi's summarizer traces the reason and session-model identity, and blackhole warns once per cooldown window when that model is inside one of its own persisted windows.
 >
 > See [`CHANGELOG.md`](CHANGELOG.md) for detailed fixes and contribution history.
 

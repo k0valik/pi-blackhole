@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+---
+
+## [0.6.0] - 2026-12-15
+
 ### Changed
 
 - **Recall search reranks by per-block term coverage and conversation kind.** Assistant thinking blocks are now indexed in `source:"all"` (and omitted from `source:"file"`), and search hits rerank after BM25 by the most distinct query terms matched inside one independently searchable block — user message, assistant text/tool-call block, assistant thinking block, or tool result/bash output — so terms spread across separate blocks no longer stack and raw tool output loses ties to conversation and reasoning. The old `expand`, `mode`, `scope`, and `touched` surfaces stay removed. Context-guard omitted notes now report only the count of live entries already in the window instead of listing their indices, and all-live teaching notes cap index lists at five (`… +N more`). Sessions with no sticky memory aliases now say so explicitly when an `mN` ref is requested instead of suggesting aliases that do not exist.
