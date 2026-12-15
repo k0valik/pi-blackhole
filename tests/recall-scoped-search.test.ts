@@ -1160,3 +1160,390 @@ describe("recall current-context guard", () => {
     }
   });
 });
+
+describe("recall service review fixes", () => {
+  it("runs a scoped query instead of returning a live note when all refs are live", async () => {
+    const branch = [
+      message("m0", "user", "needle older"),
+      message("m1", "assistant", "live content"),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#1"], query: "needle" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("No matches within the referenced scope; showing global results.");
+      expect(out).toContain("#0 [user] needle older");
+      expect(out).toContain("1 entry already in the current window (omitted)");
+      expect(out).not.toContain("This context is already in the current window (#1)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("filters each touched file's entries to the referenced scope", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "src/a.ts", content: "first" },
+        },
+      ]),
+      message("m1", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc2",
+          name: "write",
+          arguments: { path: "src/a.ts", content: "second" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0"], source: "file" },
+        context(file, branch, ["m0", "m1"]),
+      );
+      expect(out).toContain("#0 (write)");
+      expect(out).not.toContain("#1 (write)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not advertise a file page that cannot fit", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "src/a.ts", content: "hello" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { source: "file" },
+        { ...context(file, branch, ["m0"]), maxChars: 25 },
+      );
+      expect(out).not.toContain("page:2");
+      expect(out).toContain("recallResponseMaxChars");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an oversized next file row instead of advertising its page", async () => {
+    const branch: Entry[] = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "small",
+          name: "write",
+          arguments: { path: "small.ts", content: "x" },
+        },
+      ]),
+      ...Array.from({ length: 30 }, (_, i) =>
+        message(`m${i + 1}`, "assistant", [
+          {
+            type: "toolCall",
+            id: `huge${i}`,
+            name: "write",
+            arguments: { path: "huge.ts", content: `content ${i}` },
+          },
+        ]),
+      ),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { source: "file" },
+        {
+          ...context(
+            file,
+            branch,
+            branch.map((entry) => entry.id),
+          ),
+          maxChars: 300,
+        },
+      );
+      expect(out).not.toContain("page:2");
+      expect(out).toContain("recallResponseMaxChars");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves exact omitted refs in the refs-only continuation", async () => {
+    const branch = Array.from({ length: 9 }, (_, i) =>
+      message(`m${i}`, "user", `entry-${i} ` + "x".repeat(300)),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0", "#2", "#8"] },
+        {
+          ...context(
+            file,
+            branch,
+            branch.map((entry) => entry.id),
+          ),
+          maxChars: 400,
+        },
+      );
+      expect(out).toContain('Use refs:"#2,#8" to open the omitted entries');
+      expect(out).not.toContain("#2-#8");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("continues global search from the omitted hits on the page", async () => {
+    const branch = Array.from({ length: 6 }, (_, i) =>
+      message(`m${i}`, "user", `needle-${i} ` + "x".repeat(200)),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { query: "needle" },
+        {
+          ...context(
+            file,
+            branch,
+            branch.map((entry) => entry.id),
+          ),
+          maxChars: 600,
+        },
+      );
+      expect(out).toContain('Use refs:"#2-4" to open the omitted hits');
+      expect(out).not.toContain("Use page:2 for more results");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("continues scoped search from the omitted hits on the page", async () => {
+    const branch = Array.from({ length: 6 }, (_, i) =>
+      message(`m${i}`, "user", `needle-${i} ` + "x".repeat(200)),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0-#5"], query: "needle" },
+        {
+          ...context(
+            file,
+            branch,
+            branch.map((entry) => entry.id),
+          ),
+          maxChars: 600,
+        },
+      );
+      expect(out).toContain('Use refs:"#2-4" to open the omitted hits');
+      expect(out).not.toContain("Use page:2 for more scoped results");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names omitted recent entries instead of skipping them with page:2", async () => {
+    const branch = Array.from({ length: 30 }, (_, i) =>
+      message(`m${i}`, "user", `entry-${i} ` + "x".repeat(50)),
+    );
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        {},
+        {
+          ...context(
+            file,
+            branch,
+            branch.map((entry) => entry.id),
+          ),
+          maxChars: 400,
+        },
+      );
+      expect(out).toContain('Use refs:"#10-29" to open the omitted entries');
+      expect(out).not.toContain("Use page:2 for older entries");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps memory text when its source evidence exceeds the response budget", async () => {
+    const memory = { ...observation, content: "short memory body", sourceEntryIds: ["m0"] };
+    const branch = [
+      message("m0", "user", "source evidence " + "s".repeat(5000)),
+      {
+        id: "om",
+        type: "custom",
+        customType: "om.observations.recorded",
+        data: { observations: [memory], coversUpToId: "m0" },
+      } as Entry,
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: [memory.id] },
+        { ...context(file, branch, ["m0"]), maxChars: 500 },
+      );
+      expect(out).toContain("short memory body");
+      expect(out).not.toContain("source evidence");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies the relative score floor only to recallable search hits", async () => {
+    const branch = [
+      message("m0", "user", "alpha " + "filler ".repeat(400)),
+      message("m1", "assistant", "alpha " + "beta ".repeat(20)),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { query: "alpha beta" },
+        liveContext(file, branch, ["m0", "m1"], ["m1"]),
+      );
+      expect(out).toContain("#0 [user]");
+      expect(out).toContain("1 match already in the current window (omitted)");
+      expect(out).not.toContain("All matches are already in the current window");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a hit when the drill-down renders a different file from the same entry", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "a.ts", content: "ordinary body\n" },
+        },
+        {
+          type: "toolCall",
+          id: "tc2",
+          name: "write",
+          arguments: { path: "b.ts", content: "needle content\n" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:a.ts"], query: "needle" },
+        context(file, branch, ["m0"]),
+      );
+      expect(out).toContain("File: a.ts");
+      expect(out).toContain("needle content");
+      expect(out).not.toContain("shown as drill-down above");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses a hit when the complete matching drill-down is shown", async () => {
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "a.ts", content: "needle content\n" },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:a.ts"], query: "needle" },
+        context(file, branch, ["m0"]),
+      );
+      expect(out).toContain("File: a.ts");
+      expect(out).toContain("1 hit shown as drill-down above: #0");
+      expect(out.match(/needle content/g)).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("budgets the search header and drill-down together and keeps a clipped hit", async () => {
+    const body = Array.from({ length: 500 }, (_, i) =>
+      i === 499 ? "needle" : `padding line ${i} ` + "x".repeat(20),
+    ).join("\n");
+    const branch = [message("m0", "user", body)];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:text:full"], query: "needle" },
+        { ...context(file, branch, ["m0"]), maxChars: 2000 },
+      );
+      expect(out).toContain("Entry #0 message text");
+      expect(out).toContain("recall response capped at");
+      expect(out).toContain("#0:text:");
+      expect(out).not.toContain("shown as drill-down above");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pages multiple drill-down-only refs through the shared ref pager", async () => {
+    const branch = Array.from({ length: 11 }, (_, i) => message(`m${i}`, "user", `body ${i}`));
+    const { dir, file } = sessionFile(branch);
+    try {
+      const refs = branch.map((_, i) => `#${i}:text`);
+      const ctx = context(
+        file,
+        branch,
+        branch.map((entry) => entry.id),
+      );
+      const page1 = await recall({ refs }, ctx);
+      expect(page1).toContain("Refs (page 1/2, 11 items):");
+      expect(page1).not.toContain("Entry #10 message text");
+      const page2 = await recall({ refs, page: 2 }, ctx);
+      expect(page2).toContain("Entry #10 message text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies one shared budget across multiple drill-down-only refs", async () => {
+    const huge = Array.from({ length: 500 }, (_, i) => `line ${i} ` + "y".repeat(40)).join("\n");
+    const branch = [
+      message("m0", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc1",
+          name: "write",
+          arguments: { path: "big.ts", content: huge },
+        },
+      ]),
+      message("m1", "assistant", [
+        {
+          type: "toolCall",
+          id: "tc2",
+          name: "write",
+          arguments: { path: "big.ts", content: huge },
+        },
+      ]),
+    ];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const out = await recall(
+        { refs: ["#0:big.ts", "#1:big.ts"] },
+        { ...context(file, branch, ["m0", "m1"]), maxChars: 500 },
+      );
+      expect(out).toContain("recall response capped at");
+      expect(out.length).toBeLessThanOrEqual(700);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

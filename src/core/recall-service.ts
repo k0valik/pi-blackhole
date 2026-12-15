@@ -21,7 +21,11 @@ import {
   DEFAULT_RECALL_RESPONSE_MAX_CHARS,
 } from "./recall-budget.js";
 import { clip } from "./content.js";
-import { expandEntryFileDetailed } from "./drill-down.js";
+import {
+  expandEntryFileDetailed,
+  type DrillDownCoverage,
+  type DrillDownResult,
+} from "./drill-down.js";
 import {
   parseLeadingRefs,
   parseRefsInput,
@@ -90,14 +94,28 @@ interface EntryAt {
   message: Message;
 }
 
+interface ResolvedMemoryBlock {
+  kind: "memory";
+  body: string;
+  evidence?: string;
+}
+
+interface ResolvedDrilldownBlock {
+  kind: "drilldown";
+  index: number;
+  pathPattern: string;
+  expanded: DrillDownResult;
+}
+
+type ResolvedOutputBlock = ResolvedMemoryBlock | ResolvedDrilldownBlock;
+
 interface ResolvedRefs {
   scope: Set<number>;
-  blocks: string[];
-  drilldownBlocks: string[];
+  /** Valid referenced entries searched by refs+query, including live-context refs. */
+  searchScope: Set<number>;
+  blocks: ResolvedOutputBlock[];
   entryIndices: Set<number>;
   drilldownIndices: Set<number>;
-  /** Drill-downs that rendered the whole entry (or whole file) body. */
-  suppressIndices: Set<number>;
   invalid: string[];
   /** Invalid tokens that are ordinary text, not malformed refs. */
   invalidText: string[];
@@ -184,7 +202,7 @@ function formatMemoryBlock(
   dropped: Set<string>,
   retired: Set<string>,
   latest: MemoryDetails | undefined,
-): string | undefined {
+): ResolvedMemoryBlock | undefined {
   const result = recallMemorySources(branchEntries, memoryId);
   if (result.status === "not_found") return undefined;
   const alias = aliasMap.get(memoryId) ?? memoryId;
@@ -196,9 +214,9 @@ function formatMemoryBlock(
   if (retired.has(memoryId)) marks.push("[retired]");
   if (latest && !inLatest) marks.push("[not in current summary]");
 
-  const blocks: string[] = [];
+  const bodyBlocks: string[] = [];
   for (const reflection of result.reflections) {
-    blocks.push(
+    bodyBlocks.push(
       `[${alias}]${marks.length ? ` ${marks.join(" ")}` : ""} ${clipBody(reflection.reflection.content, reflection.reflection.id)}`,
     );
   }
@@ -214,15 +232,20 @@ function formatMemoryBlock(
     ) {
       observationMarks.push("[not in current summary]");
     }
-    blocks.push(
+    bodyBlocks.push(
       `[${observationAlias}]${observationMarks.length ? ` ${observationMarks.join(" ")}` : ""} ${observation.observation.timestamp} [${observation.observation.relevance}] ${clipBody(observation.observation.content, observation.observation.id)}`,
     );
   }
 
-  if (result.sourceEntries.length > 0) {
-    blocks.push(`Sources:\n\n${renderRecallSourceEntries(result.sourceEntries)}`);
-  }
-  return blocks.join("\n\n");
+  const evidence =
+    result.sourceEntries.length > 0
+      ? `Sources:\n\n${renderRecallSourceEntries(result.sourceEntries)}`
+      : undefined;
+  return {
+    kind: "memory",
+    body: bodyBlocks.join("\n\n"),
+    ...(evidence ? { evidence } : {}),
+  };
 }
 
 async function resolveRefs(
@@ -235,14 +258,12 @@ async function resolveRefs(
   aliasById: Map<string, string>,
   branchEntries: Entry[],
   indexByEntryId: Map<string, number>,
-  maxChars: number,
 ): Promise<ResolvedRefs> {
   const scope = new Set<number>();
-  const blocks: string[] = [];
-  const drilldownBlocks: string[] = [];
+  const searchScope = new Set<number>();
+  const blocks: ResolvedOutputBlock[] = [];
   const entryIndices = new Set<number>();
   const drilldownIndices = new Set<number>();
-  const suppressIndices = new Set<number>();
   const rangeNotes: string[] = [];
   const contextOmitted = new Set<number>();
   const invalidRefs = [...invalid];
@@ -264,6 +285,7 @@ async function resolveRefs(
         continue;
       }
       validCount++;
+      searchScope.add(ref.index);
       if (contextIndices?.has(ref.index)) {
         contextOmitted.add(ref.index);
         continue;
@@ -284,6 +306,7 @@ async function resolveRefs(
         ? found.filter((index) => !contextIndices.has(index))
         : found;
       for (const index of found) {
+        searchScope.add(index);
         if (contextIndices?.has(index)) contextOmitted.add(index);
       }
       for (const index of visibleFound) {
@@ -306,6 +329,7 @@ async function resolveRefs(
         continue;
       }
       validCount++;
+      searchScope.add(ref.index);
       if (contextIndices?.has(ref.index)) {
         contextOmitted.add(ref.index);
         continue;
@@ -319,26 +343,13 @@ async function resolveRefs(
         ref.limit,
         activeIndices,
       );
-      const block = capDrillDownText({
-        text: expanded.text,
-        paging: expanded.paging,
+      blocks.push({
+        kind: "drilldown",
         index: ref.index,
         pathPattern: ref.pathPattern,
-        maxChars,
+        expanded,
       });
-      blocks.push(block);
-      drilldownBlocks.push(block);
       drilldownIndices.add(ref.index);
-      // Suppress a matching search hit only when the drill-down actually
-      // rendered the whole entry/file. A failed drill-down, a file list, or
-      // an offset/limit window does not cover the hit, so it must stay visible.
-      if (
-        expanded.paging &&
-        expanded.paging.startLine === 0 &&
-        expanded.paging.shownLines >= expanded.paging.totalLines
-      ) {
-        suppressIndices.add(ref.index);
-      }
       scope.add(ref.index);
       visibleCount++;
       continue;
@@ -366,18 +377,20 @@ async function resolveRefs(
       indexByEntryId,
       lineageEntryIds: context.lineageEntryIds,
     });
-    for (const index of sourceIndices) scope.add(index);
+    for (const index of sourceIndices) {
+      scope.add(index);
+      searchScope.add(index);
+    }
     validCount++;
     visibleCount++;
   }
 
   return {
     scope,
+    searchScope,
     blocks,
-    drilldownBlocks,
     entryIndices,
     drilldownIndices,
-    suppressIndices,
     invalid: invalidRefs,
     invalidText,
     rangeNotes,
@@ -386,6 +399,157 @@ async function resolveRefs(
     visibleCount,
     validCount,
   };
+}
+
+function isDrilldownComplete(expanded: DrillDownResult): boolean {
+  const paging = expanded.paging;
+  return !!paging && paging.startLine === 0 && paging.shownLines >= paging.totalLines;
+}
+
+interface CappedDrilldown {
+  index: number;
+  block: string;
+  complete: boolean;
+  coverage?: DrillDownCoverage;
+}
+
+function capDrilldown(drilldown: ResolvedDrilldownBlock, maxChars: number): CappedDrilldown {
+  if (maxChars <= 0) {
+    const complete = isDrilldownComplete(drilldown.expanded);
+    return {
+      index: drilldown.index,
+      block: drilldown.expanded.text,
+      complete,
+      ...(complete && drilldown.expanded.coverage ? { coverage: drilldown.expanded.coverage } : {}),
+    };
+  }
+  const block = capDrillDownText({
+    text: drilldown.expanded.text,
+    paging: drilldown.expanded.paging,
+    index: drilldown.index,
+    pathPattern: drilldown.pathPattern,
+    maxChars,
+  });
+  const complete = isDrilldownComplete(drilldown.expanded) && block === drilldown.expanded.text;
+  return {
+    index: drilldown.index,
+    block,
+    complete,
+    ...(complete && drilldown.expanded.coverage ? { coverage: drilldown.expanded.coverage } : {}),
+  };
+}
+
+/** Cap prefix drill-downs so they survive capRecallBlocks alongside the header. */
+function capDrilldownsForHeader(
+  drilldowns: ResolvedDrilldownBlock[],
+  headerLength: number,
+  budget: number,
+): CappedDrilldown[] {
+  if (budget <= 0) return drilldowns.map((drilldown) => capDrilldown(drilldown, 0));
+  const capped: CappedDrilldown[] = [];
+  let used = headerLength;
+  for (const drilldown of drilldowns) {
+    const joinCost = capped.length > 0 ? 2 : 0;
+    const remaining = budget - used - joinCost;
+    if (remaining <= 0) break;
+    const rendered = capDrilldown(drilldown, remaining);
+    if (!rendered.block) break;
+    capped.push(rendered);
+    used += joinCost + rendered.block.length;
+  }
+  return capped;
+}
+
+function coverageByEntry(capped: CappedDrilldown[]): Map<number, DrillDownCoverage[]> {
+  const map = new Map<number, DrillDownCoverage[]>();
+  for (const drilldown of capped) {
+    if (!drilldown.complete || !drilldown.coverage) continue;
+    const list = map.get(drilldown.index) ?? [];
+    list.push(drilldown.coverage);
+    map.set(drilldown.index, list);
+  }
+  return map;
+}
+
+function hitCoveredByDrilldowns(
+  hit: SearchHit,
+  coverage: DrillDownCoverage[] | undefined,
+): boolean {
+  const matched = hit.matchedBlocks;
+  if (!matched || matched.length === 0 || !coverage || coverage.length === 0) return false;
+  return matched.every((block) => {
+    if (block.toolCall) {
+      if (!block.path) return false;
+      return coverage.some((entry) => entry.kind === "file" && entry.path === block.path);
+    }
+    return coverage.some((entry) => entry.kind === "text");
+  });
+}
+
+function drilldownsFromBlocks(refs: ResolvedRefs): ResolvedDrilldownBlock[] {
+  return refs.blocks.filter((block): block is ResolvedDrilldownBlock => block.kind === "drilldown");
+}
+
+function renderSearchPage(options: {
+  header: string;
+  query: string;
+  page: number;
+  totalPages: number;
+  drilldowns: ResolvedDrilldownBlock[];
+  pageHits: SearchHit[];
+  branchEntries: Entry[];
+  baseFooter: string;
+  fullFooter: string;
+  nextPageContinuation: string;
+  maxChars: number;
+}): string {
+  const cappedDrilldowns = capDrilldownsForHeader(
+    options.drilldowns,
+    options.header.length,
+    options.maxChars,
+  );
+  const coverage = coverageByEntry(cappedDrilldowns);
+  const suppressedHits: SearchHit[] = [];
+  const visibleHits: SearchHit[] = [];
+  for (const hit of options.pageHits) {
+    if (hitCoveredByDrilldowns(hit, coverage.get(hit.index))) suppressedHits.push(hit);
+    else visibleHits.push(hit);
+  }
+  const suppressedNote =
+    suppressedHits.length > 0
+      ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
+      : "";
+  const prefixBlocks = cappedDrilldowns.map((drilldown) => drilldown.block);
+  const entryBlocks = [
+    ...prefixBlocks,
+    ...visibleHits.map((hit) => formatRecallEntry(hit, options.query)),
+  ];
+  const probe = capRecallBlocks({
+    header: options.header,
+    entryBlocks,
+    budget: options.maxChars,
+  });
+  const keptEntries = entryBlocks.length - probe.omittedEntries;
+  const keptHits = Math.max(0, keptEntries - prefixBlocks.length);
+  const omittedHits = probe.omittedEntries > 0 ? visibleHits.slice(keptHits) : [];
+  const omittedContinuation =
+    omittedHits.length > 0
+      ? `Use refs:"${formatAnchorIndices(omittedHits.map((hit) => hit.index))}" to open the omitted hits${options.page < options.totalPages ? ` (page:${options.page + 1} would skip them)` : ""}.`
+      : "";
+  const continuation =
+    omittedContinuation || (options.page < options.totalPages ? options.nextPageContinuation : "");
+  const footer = omittedHits.length > 0 ? options.baseFooter : options.fullFooter;
+  const related = relatedBlock(options.branchEntries, visibleHits);
+  const tailBlocks = [suppressedNote, footer, related].filter((block): block is string =>
+    Boolean(block),
+  );
+  return capRecallBlocks({
+    header: options.header,
+    entryBlocks,
+    tailBlocks,
+    budget: options.maxChars,
+    continuation,
+  }).text;
 }
 
 function runIndices(indices: Iterable<number>): Array<[number, number]> {
@@ -559,7 +723,7 @@ function formatTouchedAggregate(
       ? `${prefix}${plural(touched.length, "file", "files")} touched:`
       : `Page ${current} (${plural(touched.length, "file", "files")} touched):`;
   const layout = touchedPageLayout(touched, budget, teaching, pageHeader);
-  const totalPages = Math.max(1, layout.starts.length);
+  const totalPages = Math.max(1, layout.kept.filter((count) => count > 0).length);
   if (page > totalPages) {
     return `Page ${page} is outside the available range 1-${totalPages} (${plural(touched.length, "file", "files")} touched). Use a page between 1 and ${totalPages}.`;
   }
@@ -570,10 +734,18 @@ function formatTouchedAggregate(
     [teaching],
     budget,
   );
+  const recovery = "Increase recallResponseMaxChars or narrow the scope with refs.";
+  if (fitted.kept === 0) {
+    const note = `--- No file row fits within the ${budget}-character recall budget. ${recovery} ---`;
+    return [fitted.text, note].filter(Boolean).join("\n\n");
+  }
   const omitted = Math.max(0, touched.length - start - fitted.kept);
+  const nextCanFit = (layout.kept[page] ?? 0) > 0;
   const footer =
     omitted > 0
-      ? `--- ${plural(omitted, "more file omitted", "more files omitted")}; use page:${page + 1} to continue at the first omitted file ---`
+      ? nextCanFit
+        ? `--- ${plural(omitted, "more file omitted", "more files omitted")}; use page:${page + 1} to continue at the first omitted file ---`
+        : `--- ${plural(omitted, "more file omitted", "more files omitted")}; the next file does not fit the response budget — ${recovery} ---`
       : "";
   return [fitted.text, footer].filter(Boolean).join("\n\n");
 }
@@ -590,15 +762,18 @@ async function globalSearch(
   contextIndices?: Set<number>,
   scope?: Set<number>,
   fallback = false,
-  prefixBlocks: string[] = [],
-  suppressIndices?: Set<number>,
+  drilldowns: ResolvedDrilldownBlock[] = [],
   scopeNotes: string[] = [],
 ): Promise<string> {
+  void byIndex;
   const result = searchEntriesDetailed(
     rendered,
     rawMessages,
     query,
-    { cap: Number.POSITIVE_INFINITY },
+    {
+      cap: Number.POSITIVE_INFINITY,
+      ...(contextIndices ? { floorExcludeIndices: contextIndices } : {}),
+    },
     source === "file" ? "file" : undefined,
   );
   const contextHits = contextIndices
@@ -628,16 +803,6 @@ async function globalSearch(
       : `No matches for "${query}" in session history.`;
   }
   const pageHits = hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
-  const suppressedHits = suppressIndices
-    ? pageHits.filter((hit) => suppressIndices.has(hit.index))
-    : [];
-  const visibleHits = suppressIndices
-    ? pageHits.filter((hit) => !suppressIndices.has(hit.index))
-    : pageHits;
-  const suppressedNote =
-    suppressedHits.length > 0
-      ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
-      : "";
   const header = [
     searchPage(
       hits,
@@ -658,21 +823,22 @@ async function globalSearch(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const footer =
-    page < totalPages
-      ? `--- ${plural(hits.length, "match", "matches")}${scope ? " globally" : ""}; use page:${page + 1} for more ---`
-      : "";
-  const related = relatedBlock(branchEntries, visibleHits);
-  const capped = capRecallBlocks({
+  return renderSearchPage({
     header,
-    entryBlocks: [...prefixBlocks, ...visibleHits.map((hit) => formatRecallEntry(hit, query))],
-    tailBlocks: [suppressedNote, footer, related].filter((block): block is string =>
-      Boolean(block),
-    ),
-    budget: maxChars,
-    continuation: page < totalPages ? `Use page:${page + 1} for more results` : "",
+    query,
+    page,
+    totalPages,
+    drilldowns,
+    pageHits,
+    branchEntries,
+    baseFooter: "",
+    fullFooter:
+      page < totalPages
+        ? `--- ${plural(hits.length, "match", "matches")}${scope ? " globally" : ""}; use page:${page + 1} for more ---`
+        : "",
+    nextPageContinuation: `Use page:${page + 1} for more results`,
+    maxChars,
   });
-  return capped.text;
 }
 
 async function scopedSearch(
@@ -690,15 +856,19 @@ async function scopedSearch(
   const scoped: EntryAt[] = [];
   for (const entry of rendered) {
     const at = byIndex.get(entry.index);
-    if (at && refs.scope.has(entry.index)) scoped.push(at);
+    if (at && refs.searchScope.has(entry.index)) scoped.push(at);
   }
   const scopedResult = searchEntriesDetailed(
     scoped.map((at) => at.entry),
     scoped.map((at) => at.message),
     query,
-    { cap: Number.POSITIVE_INFINITY },
+    {
+      cap: Number.POSITIVE_INFINITY,
+      ...(contextIndices ? { floorExcludeIndices: contextIndices } : {}),
+    },
     source === "file" ? "file" : undefined,
   );
+  const drilldowns = drilldownsFromBlocks(refs);
   if (scopedResult.hits.length === 0) {
     return globalSearch(
       query,
@@ -710,10 +880,9 @@ async function scopedSearch(
       branchEntries,
       maxChars,
       contextIndices,
-      refs.scope,
+      refs.scope.size > 0 ? refs.scope : refs.searchScope,
       true,
-      refs.drilldownBlocks,
-      refs.suppressIndices,
+      drilldowns,
       [...refs.rangeNotes, contextOmittedNote(refs.contextOmitted, "refs")].filter(Boolean),
     );
   }
@@ -725,6 +894,12 @@ async function scopedSearch(
     ? scopedResult.hits.filter((hit) => !contextIndices.has(hit.index))
     : scopedResult.hits;
   if (scopedHits.length === 0 && contextHits.length > 0) {
+    if (refs.scope.size === 0) {
+      return contextOnlyMessage(
+        refs.contextOmitted.size > 0 ? refs.contextOmitted : contextHits.map((hit) => hit.index),
+        "refs",
+      );
+    }
     return contextOnlyMessage(
       contextHits.map((hit) => hit.index),
       "matches",
@@ -736,15 +911,12 @@ async function scopedSearch(
     return `Page ${page} exceeds ${totalPages} scoped pages; drop refs to search globally.`;
   }
   const pageHits = scopedHits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
-  const suppressedHits = pageHits.filter((hit) => refs.suppressIndices.has(hit.index));
-  const visibleHits = pageHits.filter((hit) => !refs.suppressIndices.has(hit.index));
-  const suppressedNote =
-    suppressedHits.length > 0
-      ? `--- ${plural(suppressedHits.length, "hit", "hits")} shown as drill-down above: ${suppressedHits.map((hit) => `#${hit.index}`).join(", ")} ---`
-      : "";
   const scopeNotes = [...refs.rangeNotes, contextOmittedNote(refs.contextOmitted, "refs")].filter(
     Boolean,
   );
+  const matchContextOmitted = contextHits
+    .map((hit) => hit.index)
+    .filter((index) => !refs.contextOmitted.has(index));
   const header = [
     searchPage(
       scopedHits,
@@ -758,31 +930,31 @@ async function scopedSearch(
       false,
       scopeNotes,
     ),
-    contextOmittedNote(
-      contextHits.map((hit) => hit.index),
-      "matches",
-    ),
+    contextOmittedNote(matchContextOmitted, "matches"),
   ]
     .filter(Boolean)
     .join("\n\n");
-  const footer =
-    `--- ${plural(scopedHits.length, "match", "matches")} within refs; drop refs to search globally.` +
-    (page < totalPages ? ` Use page:${page + 1} for more.` : "");
-  const related = relatedBlock(branchEntries, visibleHits);
-  const capped = capRecallBlocks({
+  const baseFooter = `--- ${plural(scopedHits.length, "match", "matches")} within refs; drop refs to search globally.`;
+  const fullFooter = baseFooter + (page < totalPages ? ` Use page:${page + 1} for more.` : "");
+  return renderSearchPage({
     header,
-    entryBlocks: [
-      ...refs.drilldownBlocks,
-      ...visibleHits.map((hit) => formatRecallEntry(hit, query)),
-    ],
-    tailBlocks: [suppressedNote, footer, related].filter((block): block is string =>
-      Boolean(block),
-    ),
-    budget: maxChars,
-    continuation: page < totalPages ? `Use page:${page + 1} for more scoped results` : "",
+    query,
+    page,
+    totalPages,
+    drilldowns,
+    pageHits,
+    branchEntries,
+    baseFooter,
+    fullFooter,
+    nextPageContinuation: `Use page:${page + 1} for more scoped results`,
+    maxChars,
   });
-  return capped.text;
 }
+
+type RefsPageItem =
+  | { kind: "memory"; body: string; evidence?: string }
+  | { kind: "drilldown"; drilldown: ResolvedDrilldownBlock }
+  | { kind: "entry"; index: number };
 
 function refsOnly(
   context: RecallServiceContext,
@@ -795,16 +967,21 @@ function refsOnly(
   const entries = [...refs.entryIndices]
     .filter((index) => !refs.drilldownIndices.has(index))
     .sort((a, b) => a - b);
-  const items: Array<{ kind: "block"; text: string } | { kind: "entry"; index: number }> = [
-    ...refs.blocks.map((text) => ({ kind: "block" as const, text })),
+  const items: RefsPageItem[] = [
+    ...refs.blocks.map((block): RefsPageItem =>
+      block.kind === "memory"
+        ? {
+            kind: "memory",
+            body: block.body,
+            ...(block.evidence ? { evidence: block.evidence } : {}),
+          }
+        : { kind: "drilldown", drilldown: block },
+    ),
     ...entries.map((index) => ({ kind: "entry" as const, index })),
   ];
-  if (
-    refs.entryIndices.size === 0 &&
-    refs.drilldownIndices.size > 0 &&
-    refs.blocks.length === refs.drilldownBlocks.length &&
-    refs.blocks.length === items.length
-  ) {
+  const singleDrilldown =
+    items.length === 1 && items[0]?.kind === "drilldown" ? items[0].drilldown : undefined;
+  if (singleDrilldown) {
     if (page > 1) {
       return `Page ${page} is outside the available range 1-1 (${plural(items.length, "ref item", "ref items")}). Use page 1.`;
     }
@@ -814,7 +991,15 @@ function refsOnly(
     ]
       .filter(Boolean)
       .join("\n\n");
-    return prefix ? `${prefix}\n\n${refs.blocks.join("\n\n")}` : refs.blocks.join("\n\n");
+    if (maxChars <= 0) {
+      const block = capDrilldown(singleDrilldown, 0).block;
+      return prefix ? `${prefix}\n\n${block}` : block;
+    }
+    const remaining = maxChars - (prefix ? prefix.length + 2 : 0);
+    if (remaining <= 0) return clip(prefix || "Recall response budget too small.", maxChars);
+    const block = capDrilldown(singleDrilldown, remaining).block;
+    const text = prefix ? `${prefix}\n\n${block}` : block;
+    return text.length <= maxChars ? text : clip(text, maxChars);
   }
   const totalPages = Math.max(1, Math.ceil(items.length / REF_PAGE_SIZE));
   if (page > totalPages) {
@@ -836,8 +1021,9 @@ function refsOnly(
     entryItems.length > 1 ? REF_MULTI_ENTRY_BUDGET : REF_SINGLE_ENTRY_BUDGET,
   );
   const alloc = entryItems.length > 0 ? expandAllocation(entryItems.length, inlineBudget) : 0;
-  const blocks = pageItems.map((item) => {
-    if (item.kind === "block") return item.text;
+  const preparedBlocks = pageItems.map((item): string | undefined => {
+    if (item.kind === "memory") return item.body;
+    if (item.kind === "drilldown") return undefined;
     const entry = fullByIndex?.get(item.index) ?? byIndex.get(item.index)?.entry;
     return entry
       ? formatRecallEntry(clipFullEntry(entry, alloc))
@@ -858,23 +1044,79 @@ function refsOnly(
     .filter(Boolean)
     .join("\n\n");
 
-  // Budget the page without the footer first. If entries were dropped, a
-  // numeric page footer would advance past them; point at the first omitted
-  // ref instead so a range walk cannot lose a slice.
-  const capped = capRecallBlocks({ header, entryBlocks: blocks, budget: maxChars });
+  const blocks: string[] = [];
+  const keptItems: RefsPageItem[] = [];
+  let used = header.length;
+  let breakIndex = pageItems.length;
+  let breakBlock = " ";
+  for (let index = 0; index < pageItems.length; index++) {
+    const item = pageItems[index]!;
+    const joinCost = blocks.length > 0 ? 2 : 0;
+    const remaining = maxChars > 0 ? maxChars - used - joinCost : Number.POSITIVE_INFINITY;
+    if (maxChars > 0 && remaining <= 0) {
+      breakIndex = index;
+      breakBlock =
+        item.kind === "drilldown" ? item.drilldown.expanded.text : (preparedBlocks[index] ?? " ");
+      break;
+    }
+    if (item.kind === "drilldown") {
+      if (maxChars > 0 && remaining <= 0) {
+        breakIndex = index;
+        breakBlock = item.drilldown.expanded.text;
+        break;
+      }
+      const rendered = capDrilldown(item.drilldown, maxChars > 0 ? remaining : 0);
+      if (!rendered.block) {
+        breakIndex = index;
+        breakBlock = item.drilldown.expanded.text;
+        break;
+      }
+      blocks.push(rendered.block);
+      keptItems.push(item);
+      used += joinCost + rendered.block.length;
+      continue;
+    }
+    const block = preparedBlocks[index] ?? "";
+    if (maxChars > 0 && (remaining <= 0 || block.length > remaining)) {
+      breakIndex = index;
+      breakBlock = block || " ";
+      break;
+    }
+    blocks.push(block);
+    keptItems.push(item);
+    used += joinCost + block.length;
+  }
+  const allBlocks = [...blocks];
+  if (breakIndex < pageItems.length) {
+    allBlocks.push(breakBlock || " ");
+    for (let index = breakIndex + 1; index < pageItems.length; index++) allBlocks.push(" ");
+  }
+  const evidenceBlocks = keptItems.flatMap((item) =>
+    item.kind === "memory" && item.evidence ? [item.evidence] : [],
+  );
+  const capped = capRecallBlocks({
+    header,
+    entryBlocks: allBlocks,
+    tailBlocks: evidenceBlocks,
+    budget: maxChars,
+  });
   if (capped.omittedEntries > 0) {
-    const kept = blocks.length - capped.omittedEntries;
-    const firstOmittedItem = pageItems[kept];
-    const omittedEntries = pageItems
-      .slice(kept)
-      .filter((item): item is { kind: "entry"; index: number } => item.kind === "entry");
-    const firstOmitted = omittedEntries[0];
-    const lastOmitted = omittedEntries[omittedEntries.length - 1];
+    const omittedItems = pageItems.slice(keptItems.length);
+    const omittedEntryIndices = omittedItems
+      .filter((item): item is { kind: "entry"; index: number } => item.kind === "entry")
+      .map((item) => item.index);
+    const firstOmittedItem = omittedItems[0];
     const continuation =
-      firstOmittedItem?.kind === "entry" && firstOmitted
-        ? `Use refs:"${firstOmitted.index === lastOmitted?.index ? `#${firstOmitted.index}` : `#${firstOmitted.index}-#${lastOmitted?.index}`}" to open the omitted entries${page < totalPages ? ` (page:${page + 1} would skip them)` : ""}.`
+      firstOmittedItem?.kind === "entry" && omittedEntryIndices.length > 0
+        ? `Use refs:"${formatAnchorIndices(omittedEntryIndices)}" to open the omitted entries${page < totalPages ? ` (page:${page + 1} would skip them)` : ""}.`
         : "Use a narrower refs request; the next page would skip the omitted blocks.";
-    return capRecallBlocks({ header, entryBlocks: blocks, budget: maxChars, continuation }).text;
+    return capRecallBlocks({
+      header,
+      entryBlocks: allBlocks,
+      tailBlocks: evidenceBlocks,
+      budget: maxChars,
+      continuation,
+    }).text;
   }
   const footer = page < totalPages ? `--- Use page:${page + 1} for more refs ---` : "";
   return [capped.text, footer].filter(Boolean).join("\n\n");
@@ -931,7 +1173,6 @@ export async function runRecall(
     new Map(aliasMap.byId),
     branchEntries,
     indexByEntryId,
-    maxChars,
   );
 
   if (refs.length > 0 && resolved.validCount === 0) {
@@ -939,7 +1180,12 @@ export async function runRecall(
       noAliases: resolved.noAliasesReferenced,
     });
   }
-  if (refs.length > 0 && resolved.visibleCount === 0 && resolved.contextOmitted.size > 0) {
+  if (
+    !query &&
+    refs.length > 0 &&
+    resolved.visibleCount === 0 &&
+    resolved.contextOmitted.size > 0
+  ) {
     const invalid = invalidRefsLine(resolved.invalid, resolved.invalidText);
     const teaching = contextOnlyMessage(resolved.contextOmitted, "refs");
     return invalid ? `${invalid}\n\n${teaching}` : teaching;
@@ -951,9 +1197,12 @@ export async function runRecall(
       const allTouched = getTouchedFiles(rawMessages, rendered);
       const touched =
         refs.length > 0
-          ? allTouched.filter((file) =>
-              file.entries.some((touch) => resolved.scope.has(touch.index)),
-            )
+          ? allTouched
+              .map((file) => ({
+                ...file,
+                entries: file.entries.filter((touch) => resolved.scope.has(touch.index)),
+              }))
+              .filter((file) => file.entries.length > 0)
           : allTouched;
       const prefixParts = [
         resolved.scope.size > 0 ? scopeHeader(resolved.scope, resolved.rangeNotes) : "",
@@ -978,12 +1227,25 @@ export async function runRecall(
     }
     const end = recentEntries.length - (page - 1) * DEFAULT_RECENT;
     const start = Math.max(0, end - DEFAULT_RECENT);
-    const recent = recentEntries.slice(start, end).map((entry) => formatRecallEntry(entry));
+    const recentWindow = recentEntries.slice(start, end);
+    const recent = recentWindow.map((entry) => formatRecallEntry(entry));
     const header =
       recentTotalPages > 1
         ? `Session history (page ${page}/${recentTotalPages}, ${plural(recent.length, "entry", "entries")}):`
         : `Session history (${plural(recent.length, "entry", "entries")}):`;
     const footer = page < recentTotalPages ? `--- Use page:${page + 1} for older entries ---` : "";
+    const probe = capRecallBlocks({ header, entryBlocks: recent, budget: maxChars });
+    if (probe.omittedEntries > 0) {
+      const kept = recent.length - probe.omittedEntries;
+      const omittedIndices = recentWindow.slice(kept).map((entry) => entry.index);
+      const continuation = `Use refs:"${formatAnchorIndices(omittedIndices)}" to open the omitted entries${page < recentTotalPages ? ` (page:${page + 1} would skip them)` : ""}.`;
+      return capRecallBlocks({
+        header,
+        entryBlocks: recent,
+        budget: maxChars,
+        continuation,
+      }).text;
+    }
     const capped = capRecallBlocks({
       header,
       entryBlocks: recent,

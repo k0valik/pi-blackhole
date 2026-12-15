@@ -53,7 +53,7 @@ Only consecutive leading refs are split out. Separators are whitespace, commas, 
 
 Malformed ref-like prefixes (`#-1`, a 13-hex id, `m0`) produce an explicit teaching error. Invalid refs mixed with valid ones are reported while the valid refs are processed, in both the string and array forms. If every ref is invalid, the tool returns an error and does not search. Trailing text such as `refs:"#1 please"` opens #1 and teaches that `please` belongs in `query`; a range copied from an old summary reports its coverage, e.g. `#850-#856: 4 of 7 entries on the active lineage; 3 entries skipped (off-lineage)`.
 
-A refs-only page caps each entry body inline (about 10k chars for a single entry, about 25k shared across a multi-entry page) so a 10-item page cannot be truncated mid-page by the host display limit. The truncation marker points at `#N:text:full` / `#N:path:full`. If the response budget still drops entries, the continuation names the first omitted ref instead of advancing `page`, which would skip it.
+A refs-only page caps each entry body inline (about 10k chars for a single entry, about 25k shared across a multi-entry page) so a 10-item page cannot be truncated mid-page by the host display limit. The truncation marker points at `#N:text:full` / `#N:path:full`. If the response budget still drops entries, the continuation names the exact omitted refs instead of advancing `page`, which would skip them.
 
 ## Drill-downs
 
@@ -69,8 +69,7 @@ Read and bash entries point at the entry that actually has the content:
 - A bash result's `#N:text` shows the command and output.
 - A user/tool-result entry with text points at `#N:text`; an empty entry says `Entry #N is empty; nothing to drill`.
 
-Drill-down headers include a size preflight (`N lines, M chars`), so `:full` is not an unknown-size request.
-
+Drill-down headers include a size preflight (`N lines, M chars`), so `:full` is not an unknown-size request. `#N` and `#N:text` include non-redacted assistant thinking blocks; redacted thinking stays excluded.
 ## Current-context guard
 
 Recall is for history the model cannot already see. The tool asks pi for the compaction-aware model projection (`buildSessionProjection()`): the newest compaction summary, the kept tail starting at `firstKeptEntryId`, and everything after it, with `context_edit` replacements applied. A projected entry with a non-empty message body is live. A `context_edit` with `replacement: null` has no body and is not live; a non-null `context_edit` replaces the source body, so the original entry remains recallable.
@@ -79,6 +78,7 @@ Recall is for history the model cannot already see. The tool asks pi for the com
 - Mixed refs render the older entries and add `N entries already in the current window (omitted)` — count only, since those entries are already visible in the model window.
 - A query whose hits are all live returns `All matches are already in the current window...`; mixed queries render only older hits and report the omitted live-match count. Search pagination counts only the older hits. All-live teaching notes list at most five live indices, followed by `… +N more`.
 - Memory refs (`mN` / 12-hex) are not filtered by this guard. The no-arg recent list and the no-ref `source:file` aggregate are orientation views and are deliberately not filtered.
+- A tool result whose body was replaced by Blackhole's retained-tool-output omission marker is not live: the marker tells the model to call `recall #N`, so recall opens the stored body. Only omissions actually applied by replay count; an ambiguous persisted omission that replay skipped stays live.
 - Detection is fail-open: if the projection is unavailable or malformed, recall behaves exactly as before. A pi API change must not silently disable recall.
 
 ## Scoped search
@@ -96,7 +96,7 @@ Search runs over the scoped corpus first. BM25 is computed from those entries, n
 - If the scope has zero hits, the tool automatically falls back to a global active-lineage search and says so. Page N of the same call is global fallback page N.
 - Page 1 renders a compact scope header, for example `Scope: #30,#420-458,#531 (44 entries)`. Ref bodies are not expanded by a refs+query call; call with refs only to open them.
 - A page beyond the scoped page count returns a teaching error (`page N exceeds M scoped pages; drop refs to search globally`), not an automatic fallback.
-- A drill-down is an explicit content request, so its body is rendered alongside scoped hits. When the same entry is also a search hit, the hit is suppressed only when the drill-down fully rendered the entry or file; a failed drill-down, a multi-file list, or an `offset:limit` window keeps the hit visible and does not claim it was shown above.
+- A drill-down is an explicit content request, so its body is rendered alongside scoped hits. A search hit is suppressed only when its complete drill-down survives the response budget and renders all matching content (the same file or the message body); a failed, clipped, or omitted drill-down, a multi-file list, an `offset:limit` window, or a hit that also matches another file/block keeps the hit visible and does not claim it was shown above.
 
 ## Refs-only output
 
@@ -108,7 +108,8 @@ Refs-only output renders memory/drill-down blocks first in request order, then e
 - A single coalesced run longer than 100 entries gets a non-capping teaching note: `Large source range: N entries; use refs+query to search within it, or page 10 at a time.`
 - Invalid refs are reported in a short header while valid output still renders; ordinary text in `refs` also gets a "pass search text in query" hint.
 - Entry bodies are capped inline and carry a continuation marker to `#N:text:full` / `#N:path:full`.
-
+- A single drill-down-only ref returns its direct capped body; multiple drill-down refs use the 10-item ref pager and one shared response budget.
+- When the response budget drops entries, the continuation names the exact omitted refs (coalesced only when consecutive), not a range that includes unrequested refs.
 ## Memory refs
 
 New compaction summaries render sticky aliases (`m1`, `m2`, ...) instead of 12-hex ids. Aliases are derived from the immutable `om.folded` details of compactions on the active lineage, in render order (reflections, then observations). First assignment wins; aliases are never renumbered or reused.
@@ -120,7 +121,7 @@ New compaction summaries render sticky aliases (`m1`, `m2`, ...) instead of 12-h
 - A record outside the active lineage does not resolve.
 - If the session has no sticky aliases, an `mN` ref reports that explicitly (`no sticky memory aliases exist in this session`) instead of a generic unknown-alias error.
 
-Memory output includes the record body and its source entries. Source entries are annotated with their global `#N` indices.
+Memory output includes the record body and its source entries; source entries are annotated with their global `#N` indices. The memory body is budgeted first, while its `Sources` evidence is a separate tail block included only when the remaining budget allows, so oversized evidence cannot evict the record itself.
 
 ## Summary rendering
 
@@ -147,17 +148,17 @@ Old summaries are immutable and are never rewritten to the alias grammar.
 |------|-----------|
 | Search hits | 5 per page |
 | Refs-only | 10 items per page |
-| `source:"file"` aggregate | Budget-limited; `page` continues at the first omitted file |
+| `source:"file"` aggregate | Budget-limited; `page` continues at the first omitted file, or reports when the next row cannot fit |
 
 Search is not capped at a fixed hit count: `page` walks the full ranked result set, and the header reports matches, scanned entries, and the OR terms. A hit that matches only some terms carries `(matched/total terms)` on its `#N` line.
 
 Search and refs-only views get the full response budget. Refs-only pages additionally cap each inline body (10k for one entry, 25k shared for multiple) so a 10-item page stays below the host display cap. A refs+query call uses a compact scope header, so search also gets the full budget (the former refs-half-budget rule is gone).
 
-The total-budget assembler drops trailing entries first and keeps the header; the footer names the omitted count and continuation. For refs-only pages the continuation names the first omitted ref, not `page:N+1`. Drill-down bodies are capped independently, cut only at line boundaries, and name the exact line to resume at. Related observation/reflection bodies are capped (~1200 chars); full content stays reachable through the memory alias or 12-hex id.
+The total-budget assembler drops trailing entries first and keeps the header; the footer names the omitted count and continuation. For search pages, recent history, and refs-only pages, a budget-capped response names the exact omitted refs/hits/entries instead of advancing `page` and skipping them; consecutive ranges coalesce (`#2-4`), disjoint refs stay separate (`#2,#8`). Drill-down bodies are capped together with the response header and page budget (never dropped merely because the header used part of the budget), cut only at line boundaries, and name the exact line to resume at. Related observation/reflection bodies are capped (~1200 chars); full content stays reachable through the memory alias or 12-hex id.
 
 ## `source:"file"`
 
-- **No query:** returns all touched files that fit the budget, grouped by path with entry indices, plus `Search again with an additional query term to search write/edit content for these files. Only write/edit tool calls are tracked; bash-applied changes are not.` When capped, the footer names the omitted count and the next `page` continues at the first omitted file. A page beyond the aggregate names the file count, e.g. `Page 2 is outside the available range 1-1 (1 file touched).` With refs present, the aggregate is filtered to files touched by entries in the ref scope and the compact scope header is rendered.
+- **No query:** returns all touched files that fit the budget, grouped by path with entry indices, plus `Search again with an additional query term to search write/edit content for these files. Only write/edit tool calls are tracked; bash-applied changes are not.` When capped, the footer names the omitted count and the next `page` continues at the first omitted file; if no row fits or the next file row is larger than the budget, the response reports that and advises increasing `recallResponseMaxChars` or narrowing refs instead of advertising an unreachable page. A page beyond the aggregate names the file count, e.g. `Page 2 is outside the available range 1-1 (1 file touched).` With refs present, each file's entries are filtered to the ref scope and empty files are dropped; the compact scope header is rendered.
 - **With query:** searches only write/edit file content, scoped to refs when present, with the same automatic global fallback. A zero-match response says `in write/edit content`, not `in session history`.
 
 ## Free text search (BM25)
@@ -169,7 +170,7 @@ Results are reranked after BM25 scoring by two dimensions:
 1. **Block coverage** — the most distinct query terms matched inside one independently searchable block of a conversation entry (user message; one assistant text or tool-call block; one assistant thinking block; one tool result/bash output). Terms matched in separate blocks of the same entry do not combine toward coverage.
 2. **Block kind priority** — user message > assistant text/tool-call > assistant thinking > tool result/bash output, so raw tool output loses ties to conversation and reasoning.
 
-BM25 score breaks remaining ties (and the relative-score floor is still applied on BM25 before reranking). File-mode search ranks tool-call content blocks the same way, with BM25 as the tie-breaker.
+BM25 score breaks remaining ties (and the relative-score floor is applied on BM25 before reranking, computed only over recallable non-live hits; live-context hits are tracked separately and cannot raise the floor that drops older matches). File-mode search ranks tool-call content blocks the same way, with BM25 as the tie-breaker.
 
 Constants: `BM25_K = 1.2`, `BM25_B = 0.75`. ~70 English stopwords are filtered from queries.
 

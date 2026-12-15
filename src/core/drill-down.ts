@@ -42,10 +42,14 @@ export interface DrillDownPaging {
   headerNewlines: number;
 }
 
+export type DrillDownCoverage = { kind: "file"; path: string } | { kind: "text" };
+
 export interface DrillDownResult {
   text: string;
   /** Absent when `text` is not a body rendering (lists, "not found" notices). */
   paging?: DrillDownPaging;
+  /** Which content body was rendered, when `text` is an actual body. */
+  coverage?: DrillDownCoverage;
 }
 
 interface ContentBearingCall {
@@ -336,6 +340,7 @@ ${truncated}
           totalLines,
           headerNewlines: 3,
         },
+        coverage: { kind: "file", path: tc.path },
       };
     }
     return {
@@ -344,6 +349,7 @@ Tool: ${tc.name} (${bodySize})
 
 ${body}`,
       paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 3 },
+      coverage: { kind: "file", path: tc.path },
     };
   }
 
@@ -382,6 +388,7 @@ Lines ${displayStart}-${endLine} (of ${totalLines}):
         totalLines,
         headerNewlines: 4,
       },
+      coverage: { kind: "file", path: tc.path },
     };
   }
 
@@ -396,6 +403,7 @@ ${preview}
 
 ...(${totalLines - previewLimit} more lines — use #${entryIndex}:${tc.path}:full for complete content, or #${entryIndex}:${tc.path}:${previewLimit} for next ${previewLimit} lines)`,
       paging: { startLine: 0, shownLines: previewLimit, totalLines, headerNewlines: 3 },
+      coverage: { kind: "file", path: tc.path },
     };
   }
 
@@ -405,6 +413,7 @@ Tool: ${tc.name} (${bodySize})
 
 ${body}`,
     paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 3 },
+    coverage: { kind: "file", path: tc.path },
   };
 }
 
@@ -466,11 +475,13 @@ function formatMessageText(
           totalLines,
           headerNewlines: 2,
         },
+        coverage: { kind: "text" },
       };
     }
     return {
       text: `Entry #${entryIndex} message text (${bodySize}):\n\n${body}`,
       paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 2 },
+      coverage: { kind: "text" },
     };
   }
 
@@ -498,6 +509,7 @@ function formatMessageText(
     return {
       text: result,
       paging: { startLine, shownLines: visible.length, totalLines, headerNewlines: 2 },
+      coverage: { kind: "text" },
     };
   }
 
@@ -506,12 +518,14 @@ function formatMessageText(
     return {
       text: `Entry #${entryIndex} message text (${bodySize}):\n\n${preview}\n\n...(${totalLines - previewLimit} more lines — use #${entryIndex}:text:full for complete content, or #${entryIndex}:text:${previewLimit} for next ${previewLimit} lines)`,
       paging: { startLine: 0, shownLines: previewLimit, totalLines, headerNewlines: 2 },
+      coverage: { kind: "text" },
     };
   }
 
   return {
     text: `Entry #${entryIndex} message text (${bodySize}):\n\n${body}`,
     paging: { startLine: 0, shownLines: totalLines, totalLines, headerNewlines: 2 },
+    coverage: { kind: "text" },
   };
 }
 

@@ -43,6 +43,15 @@ export interface TouchedFile {
   entries: FileTouch[];
 }
 
+export type RecallBlockKind = "user" | "assistant" | "thinking" | "tool_result";
+
+/** Metadata for one directly matched recall block, used to avoid duplicate drill-downs. */
+export interface RecallBlockMatch {
+  kind: RecallBlockKind;
+  toolCall: boolean;
+  path?: string;
+}
+
 export interface SearchHit extends RenderedEntry {
   /** Context snippet around the first matched term (only when query provided) */
   snippet?: string;
@@ -52,6 +61,8 @@ export interface SearchHit extends RenderedEntry {
   termCount?: number;
   /** Per-file match indicators from content-bearing tool calls */
   fileMatches?: FileMatch[];
+  /** Blocks that directly matched query terms; absent for document-only matches. */
+  matchedBlocks?: RecallBlockMatch[];
 }
 
 const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -378,8 +389,6 @@ function extractToolCallText(args: Record<string, unknown>): string {
  * independently searchable unit: a user message, an assistant text/tool-call
  * block, an assistant thinking block, or a tool result/bash output.
  */
-type RecallBlockKind = "user" | "assistant" | "thinking" | "tool_result";
-
 const BLOCK_PRIORITY: Record<RecallBlockKind, number> = {
   user: 4,
   assistant: 3,
@@ -390,9 +399,16 @@ const BLOCK_PRIORITY: Record<RecallBlockKind, number> = {
 interface RecallBlock {
   kind: RecallBlockKind;
   text: string;
+  /** Assistant tool-call arguments are not part of the #N:text message body. */
+  toolCall?: boolean;
+  path?: string;
 }
 
 const RECALL_TOOL_NAME = "recall";
+const pathFromToolArgs = (args: Record<string, unknown>): string | undefined =>
+  ["path", "filePath", "file_path", "file"]
+    .map((key) => args[key])
+    .find((value): value is string => typeof value === "string");
 // Match file-mode toolCallArgsText: clip per call, not across the whole entry.
 const TOOL_ARGS_BUDGET = 10_240;
 
@@ -419,7 +435,8 @@ function extractRecallBlocks(msg: Message, source?: RecallSource): RecallBlock[]
       const args = part.arguments as Record<string, unknown>;
       if (!isContentBearing(args)) continue;
       const text = clip(extractToolCallArgsText(args), TOOL_ARGS_BUDGET);
-      if (text) blocks.push({ kind: "assistant", text });
+      const path = pathFromToolArgs(args);
+      if (text) blocks.push({ kind: "assistant", text, toolCall: true, ...(path ? { path } : {}) });
     }
     return blocks;
   }
@@ -448,8 +465,12 @@ function extractRecallBlocks(msg: Message, source?: RecallSource): RecallBlock[]
         if (part.thinking) blocks.push({ kind: "thinking", text: part.thinking });
       } else if (part.type === "toolCall") {
         if (typeof part.name === "string" && part.name.toLowerCase() === RECALL_TOOL_NAME) continue;
-        const text = clip(extractToolCallArgsText(part.arguments), TOOL_ARGS_BUDGET);
-        if (text) blocks.push({ kind: "assistant", text });
+        const args = part.arguments as Record<string, unknown>;
+        const text = clip(extractToolCallArgsText(args), TOOL_ARGS_BUDGET);
+        if (text) {
+          const path = isContentBearing(args) ? pathFromToolArgs(args) : undefined;
+          blocks.push({ kind: "assistant", text, toolCall: true, ...(path ? { path } : {}) });
+        }
       }
     }
     return blocks;
@@ -553,6 +574,8 @@ export interface SearchResult {
 export interface SearchTuning {
   relativeFloor?: number;
   cap?: number;
+  /** Hits at these indices are returned but excluded from the relative-score floor. */
+  floorExcludeIndices?: ReadonlySet<number>;
 }
 
 const BM25_RELATIVE_FLOOR = 0.2;
@@ -637,9 +660,15 @@ export const searchEntriesDetailed = (
     let bestBlock: RecallBlock | undefined;
     let bestCoverage = 0;
     let bestPriority = 0;
+    const matchedBlocks: RecallBlockMatch[] = [];
     for (const block of blocks) {
       const coverage = countMatches(block.text, compiled);
       if (coverage === 0) continue;
+      matchedBlocks.push({
+        kind: block.kind,
+        toolCall: block.toolCall === true,
+        ...(block.path ? { path: block.path } : {}),
+      });
       const priority = BLOCK_PRIORITY[block.kind];
       if (coverage > bestCoverage || (coverage === bestCoverage && priority > bestPriority)) {
         bestBlock = block;
@@ -669,6 +698,7 @@ export const searchEntriesDetailed = (
         snippet: snip,
         matchCount: blockCoverage,
         termCount: effectiveTermCount,
+        ...(matchedBlocks.length > 0 ? { matchedBlocks } : {}),
         ...extra,
       },
       score,
@@ -678,9 +708,21 @@ export const searchEntriesDetailed = (
   }
 
   // Relative floor stays BM25-based; the final order reranks by coverage in a
-  // single block, then block kind priority, then BM25 score.
+  // single block, then block kind priority, then BM25 score. Live-context hits
+  // are tracked separately so they cannot raise the floor for recallable hits.
   scored.sort((a, b) => b.score - a.score);
-  const floored = effectiveTermCount >= 2 ? applyRelativeFloor(scored, relativeFloor) : scored;
+  let floored = scored;
+  if (effectiveTermCount >= 2) {
+    const excluded = tuning?.floorExcludeIndices;
+    if (excluded && excluded.size > 0) {
+      const eligible = scored.filter((item) => !excluded.has(item.hit.index));
+      const kept = applyRelativeFloor(eligible, relativeFloor);
+      const keptSet = new Set(kept);
+      floored = scored.filter((item) => excluded.has(item.hit.index) || keptSet.has(item));
+    } else {
+      floored = applyRelativeFloor(scored, relativeFloor);
+    }
+  }
   floored.sort(
     (a, b) =>
       b.blockCoverage - a.blockCoverage || b.blockPriority - a.blockPriority || b.score - a.score,

@@ -206,7 +206,7 @@ Removed: `expand`, `mode`, `scope`, `context`, `touched`.
 - Refs + query: 5 search hits/page. The compact scope header appears only on page 1; later pages say the scope was shown on page 1.
 - Scoped pagination stays inside the scoped hit set. A page beyond the scoped page count returns a teaching error (“page N exceeds M scoped pages; drop refs to search globally”), not an automatic global fallback.
 - When total scoped hits are zero, the global fallback is paginated as a normal global search; page N of the same call is global fallback page N.
-- `source: "file"` with no query: the touched aggregate is budget-limited rather than fixed-page; if capped, the footer names the omitted count and the next `page` continues at the first omitted file.
+- `source: "file"` with no query: the touched aggregate is budget-limited rather than fixed-page; if capped, the footer names the omitted count and the next `page` continues at the first omitted file, or reports the row cannot fit instead of advertising an unreachable page.
 
 ### 4.5 Response budget
 
@@ -217,7 +217,7 @@ Removed: `expand`, `mode`, `scope`, `context`, `touched`.
 - No coupling to Pi's read-tool 50KB/2000-line limit, and no additional line cap.
 - Refs + query: the compact scope header is cheap; search gets the full response budget. The former refs-half-budget rule is superseded.
 - Refs-only: refs use the full budget; pagination (10 items/page) is the primary navigation mechanism for long ranges.
-- `source: "file"` with no query: the touched aggregate uses the full budget; when capped, the footer names the omitted count and `page` continues at the first omitted file.
+- `source: "file"` with no query: the touched aggregate uses the full budget; when capped, the footer names the omitted count and `page` continues at the first omitted file, or reports the next row cannot fit under the budget.
 - Alias + source-anchor text counts against the OM pool budgets (`observationsPoolMaxTokens`, `reflectionsPoolMaxTokens`), not against `recallResponseMaxChars`. See §7.
 
 ### 4.6 Empty call
