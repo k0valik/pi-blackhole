@@ -29,7 +29,7 @@ export const EXPAND_FLOOR_CHARS = 2_000;
 export const EXPAND_ENTRY_OVERHEAD = 200;
 
 /**
- * Per-entry character allocation when rendering `count` expanded entries
+ * Per-entry character allocation when rendering `count` ref entry bodies
  * within a `budget`-character response.
  *
  * - count = 1 → the whole budget (still bounded — never verbatim unbounded).

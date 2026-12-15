@@ -1,5 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
-import { clip, textOf } from "./content";
+import { clip, recallTextOf, textOf } from "./content";
 import { summarizeToolArgs } from "./tool-args";
 import { extractPath } from "./tool-args";
 
@@ -66,7 +66,7 @@ export const renderMessage = (
     const text = full ? `$ ${cmd}\n${out}` : clip(`$ ${cmd}\n${out}`, 300);
     return { index, id, role: "bash", summary: text };
   }
-  const text = full ? textOf(msg.content) : clip(textOf(msg.content), 300);
+  const text = full ? recallTextOf(msg.content) : clip(recallTextOf(msg.content), 300);
   const tools = toolCalls(msg.content);
   const files = extractFilesFromContent(msg.content);
   const summary = tools ? `${tools}\n${text}` : text;

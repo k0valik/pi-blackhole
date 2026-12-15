@@ -25,11 +25,19 @@ import {
 import { getModelProvider, matchesSkippedProvider } from "../core/provider-skip.js";
 import type { PiVccCompactionDetails } from "../details";
 import {
+  assignAliasesForSelection,
+  buildAliasMap,
   buildCompactionProjection,
+  foldLedger,
+  makeReflectionRenderer,
+  observationToSummaryLine,
   priorityOverflowNote,
   renderSummary,
   renderOptionsFromConfig,
+  type AliasMap,
+  type MemoryRenderContext,
 } from "../om/ledger/index.js";
+import type { Entry, Observation } from "../om/ledger/types.js";
 import type { Runtime } from "../om/runtime.js";
 import { debugLog } from "../om/debug-log.js";
 import { getCooldownEntry } from "../om/cooldown.js";
@@ -65,6 +73,43 @@ const summaryContextTokens = (summary: string): number =>
     (sum, message) => sum + estimateTokens(message),
     0,
   );
+
+/** Conservative width for an alias that has not been assigned yet. */
+const ALIAS_PLACEHOLDER = "m00000";
+
+interface MemoryRenderEnvironment {
+  aliasMap: AliasMap;
+  observationById: ReadonlyMap<string, Observation>;
+  indexByEntryId: ReadonlyMap<string, number>;
+  lineageEntryIds: ReadonlySet<string>;
+}
+
+function buildMemoryRenderEnvironment(
+  branchEntries: readonly Entry[],
+  globalIndexById: ReadonlyMap<string, number> | undefined,
+): MemoryRenderEnvironment {
+  const folded = foldLedger(branchEntries as Entry[]);
+  return {
+    aliasMap: buildAliasMap(branchEntries),
+    observationById: folded.observationsById,
+    indexByEntryId: globalIndexById ?? new Map(),
+    lineageEntryIds: new Set(branchEntries.map((entry) => entry.id)),
+  };
+}
+
+function renderContextFor(
+  environment: MemoryRenderEnvironment,
+  aliasById: ReadonlyMap<string, string>,
+  aliasPlaceholder?: string,
+): MemoryRenderContext {
+  return {
+    aliasById,
+    observationById: environment.observationById,
+    indexByEntryId: environment.indexByEntryId,
+    lineageEntryIds: environment.lineageEntryIds,
+    ...(aliasPlaceholder ? { aliasPlaceholder } : {}),
+  };
+}
 
 export const PI_VCC_COMPACT_INSTRUCTION = "__pi_vcc__";
 
@@ -661,6 +706,44 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       }
     }
 
+    let allEntries: any[] = [];
+    try {
+      const entries = ctx.sessionManager?.getEntries?.();
+      if (Array.isArray(entries)) allEntries = entries;
+    } catch {
+      // Omitted outputs remain generically recallable when an index is unproven.
+    }
+    let globalIndexById: Map<string, number> | undefined;
+    try {
+      if (allEntries.length > 0) globalIndexById = buildGlobalIndexById(allEntries);
+    } catch {
+      globalIndexById = undefined;
+    }
+    if (!globalIndexById) {
+      try {
+        const sf = (ctx as any)?.sessionManager?.getSessionFile?.();
+        if (typeof sf === "string" && sf) globalIndexById = loadGlobalIndexById(sf);
+      } catch {
+        globalIndexById = undefined;
+      }
+    }
+
+    const memoryRenderEnvironment = buildMemoryRenderEnvironment(
+      branchEntries as Entry[],
+      globalIndexById,
+    );
+    const budgetRenderContext = renderContextFor(
+      memoryRenderEnvironment,
+      memoryRenderEnvironment.aliasMap.byId,
+      ALIAS_PLACEHOLDER,
+    );
+    const renderBudgetObservation = (observation: Observation): string =>
+      observationToSummaryLine(observation, budgetRenderContext);
+    const renderBudgetReflection = makeReflectionRenderer(
+      renderOptionsFromConfig(omRuntime.config),
+      budgetRenderContext,
+    );
+
     const pressureEnabled = omRuntime.config.contextPressureFallback === "vcc";
     let pressureBridged = false;
     if (pressureEnabled) {
@@ -715,6 +798,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             fullFoldAlways: omRuntime.config.fullFoldAlways,
             reflectionTimestamps: omRuntime.config.reflectionTimestamps,
             reflectionSupersedes: omRuntime.config.reflectionSupersedes,
+            renderObservation: renderBudgetObservation,
+            renderReflection: renderBudgetReflection,
           });
           return summaryContextTokens(
             summary +
@@ -723,6 +808,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
                 omRuntime.isMemoryEnabled(ctx) ? projection.reflections : [],
                 omRuntime.isMemoryEnabled(ctx) ? projection.observations : [],
                 renderOptionsFromConfig(omRuntime.config),
+                budgetRenderContext,
               ),
           );
         },
@@ -806,25 +892,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     // Recall numbers messages across the whole session file (all windows,
     // all branches); the selected window is zero-based. Map each selected
     // entry id to its global index so emitted (#N) refs resolve via recall.
-    // Primary source is the in-memory tree (file order, synchronously
-    // persisted); the session file is the fallback. convertToLlm is
-    // elementwise (drops/replaces per message, order preserved), so align by
-    // converting singletons — never by position.
-    let globalIndexById: Map<string, number> | undefined;
-    try {
-      const all = (ctx as any)?.sessionManager?.getEntries?.();
-      if (Array.isArray(all)) globalIndexById = buildGlobalIndexById(all);
-    } catch {
-      globalIndexById = undefined;
-    }
-    if (!globalIndexById) {
-      try {
-        const sf = (ctx as any)?.sessionManager?.getSessionFile?.();
-        if (typeof sf === "string" && sf) globalIndexById = loadGlobalIndexById(sf);
-      } catch {
-        globalIndexById = undefined;
-      }
-    }
+    // convertToLlm is elementwise (drops/replaces per message, order
+    // preserved), so align by converting singletons — never by position.
     const convertedWithIndices: Array<{ message: any; sourceIndex: number | undefined }> = [];
     for (let i = 0; i < agentMessages.length; i++) {
       let converted: any[];
@@ -990,13 +1059,6 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           })(),
     });
 
-    let allEntries: any[] = [];
-    try {
-      const entries = ctx.sessionManager?.getEntries?.();
-      if (Array.isArray(entries)) allEntries = entries;
-    } catch {
-      // Omitted outputs remain generically recallable when an index is unproven.
-    }
     const retainedToolOutputProjection =
       effectiveTailBehavior === "unobserved" || pressureBridged
         ? undefined
@@ -1043,11 +1105,20 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         fullFoldAlways: omRuntime.config.fullFoldAlways,
         reflectionTimestamps: omRuntime.config.reflectionTimestamps,
         reflectionSupersedes: omRuntime.config.reflectionSupersedes,
+        renderObservation: renderBudgetObservation,
+        renderReflection: renderBudgetReflection,
       });
+      const finalAliases = assignAliasesForSelection(
+        memoryRenderEnvironment.aliasMap,
+        projection.reflections,
+        projection.observations,
+      );
+      const finalRenderContext = renderContextFor(memoryRenderEnvironment, finalAliases.byId);
       omContent = renderSummary(
         projection.reflections,
         projection.observations,
         renderOptionsFromConfig(omRuntime.config),
+        finalRenderContext,
       );
       omDetails = projection.details;
       omHasContent = projection.reflections.length > 0 || projection.observations.length > 0;
