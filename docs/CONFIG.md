@@ -221,9 +221,9 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 | `"pause"` | Use Pi's native interrupting `ctx.compact()` at the threshold, then stop. The user continues manually. |
 | `"off"` | No mid-run evaluation; only check the threshold when the agent finishes a run (default). Non-persisted sessions (see below) always use the inline path instead. |
 
-`"resume"` reuses Pi's native summary, `session_before_compact`, session-entry, and context-rebuild pipeline. Blackhole's runtime adapter suppresses only the compaction method's initial internal quiesce (`abort`, plus disconnect on older Pi), then refreshes the low-level loop from the compacted `agent.state.messages` before another provider request. Completed tools stay paired, the active run signal is not aborted, background agents do not receive a false interrupt, and nested runners keep awaiting their original prompt promise.
+`"resume"` reuses Pi's native summary, `session_before_compact`, session-entry, and context-rebuild pipeline. Blackhole's runtime adapter suppresses only the compaction method's initial internal `abort()`, then refreshes the low-level loop from the compacted `agent.state.messages` before another provider request. Completed tools stay paired, the active run signal is not aborted, background agents do not receive a false interrupt, and nested runners keep awaiting their original prompt promise.
 
-**Compatibility is fail-closed.** The adapter recognizes the known Pi 0.81 legacy and Pi 0.84 connected-listener compact shapes. If Pi internals drift, `"resume"` refuses the mid-run attempt, leaves the current run alive, reports the incompatibility, and suspends retries at that pressure level. It never falls back to the old abort + `blackhole-resume` path.
+**Compatibility is fail-closed.** The adapter recognizes the current Pi compact contract, including a thin `compact()` wrapper installed by another extension (such as pi-subagents) as long as it delegates to the captured method. If Pi internals drift, `"resume"` refuses the mid-run attempt, leaves the current run alive, reports the incompatibility, and suspends retries at that pressure level. It never falls back to the old abort + `blackhole-resume` path.
 
 `"pause"` is intentionally different: it calls public `ctx.compact()`, which aborts the active run by design. That abort may propagate to extensions which treat the run signal as user cancellation, so use `"resume"` for transparent/subagent workflows.
 
@@ -270,14 +270,15 @@ This only changes the retained context sent to the provider. Session JSONL, comp
 
 Set to `0` to disable the budget entirely (opt-out). Default 48000 characters (~12k tokens).
 
-Bounding cap on any single `recall` tool / `/blackhole-recall` response. A huge stored message (long tool-result line, big expanded entry, giant observation body) must never flood the agent's context. Per-entry and per-line allocations are derived internally from this one knob:
+Bounding cap on any single `recall` tool / `/blackhole-recall` response. A huge stored message (long tool-result line, large ref body, giant observation body) must never flood the agent's context. Per-entry and per-line allocations are derived internally from this one knob:
 
 - Search snippet lines capped (~1000 chars) with the match kept visible.
-- Expanded entries share the budget, each with a continuation marker to `#N:text:full` / `#N:path:full`.
-- Related observation/reflection bodies capped (~1200 chars); full content reachable via the 12-hex memory id.
-- Total budget enforced entry-aware (trailing entries dropped before the header, footer names the omitted count + continuation).
+- Refs-only entry bodies are capped inline (10k for one entry, 25k shared across a multi-entry page); a truncated body carries a continuation marker to `#N:text:full` / `#N:path:full`. Multiple drill-down refs share the page's total budget; memory text is budgeted before its separate source-evidence block.
+- Related observation/reflection bodies capped (~1200 chars); full content stays reachable via the sticky `mN` alias or native 12-hex id.
+- Search pages hold 5 hits; refs-only pages hold 10 items. `page` must be a positive integer; non-positive or fractional values are rejected. A refs+query call uses a compact scope header, so the search gets the full budget. Drill-down bodies are capped after reserving the search header/page budget.
+- Total budget enforced entry-aware (trailing entries dropped before the header, footer names the omitted count + continuation; search/recent/ref continuation names the exact omitted refs instead of advancing `page`).
 
-Session JSONL and the complete stored content are never modified — only what a single recall response renders is bounded, and the full payload stays reachable via paged drill-downs (`#N:text:offset:limit` / `#N:path:offset:limit`).
+Session JSONL and the complete stored content are never modified — only what a single recall response renders is bounded. Multi-line payloads stay reachable via `#N:text:full` / `#N:path:full` or paged drill-downs (`#N:text:offset:limit` / `#N:path:offset:limit`). Because clipping is line-based, a single line longer than the effective response budget cannot be recovered in full by any view while the cap is below that line length; raise `recallResponseMaxChars` above the line length (or set it to `0`) and retry.
 
 | Type | Default | Range |
 |------|---------|-------|

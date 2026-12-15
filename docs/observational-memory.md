@@ -52,7 +52,7 @@ Compresses a chunk of recent conversation into timestamped, rated observations. 
 
 **Injected inputs** (assembled into the user message): current reflections, current observations formatted `[id] date [relevance] content`, the new conversation chunk with `[Source entry id: <id>]` labels and inline message timestamps, and a current local-time fallback.
 
-**Conversation chunk scope**: the chunk contains only `message` and `branch_summary` entries. `custom_message` entries — extension injections aimed at the main session model (recalled memories, rosters, reminders, one-shot results) — are excluded from observer chunks, from coverage, and from all trigger token accounting (the trigger measures the already-cut data, so thresholds track what the observer is actually sent). This keeps memory extensions that inject recall output as custom messages from feeding their own stored content back into new observations. Recall history search still surfaces raw custom messages, and the compaction tail anchor keeps them in the live window.
+**Conversation chunk scope**: the chunk contains only `message` and `branch_summary` entries, excluding `role: "system"` message entries. `custom_message` entries — extension injections aimed at the main session model (recalled memories, rosters, reminders, one-shot results) — are excluded from observer chunks, from coverage, and from all trigger token accounting (the trigger measures the already-cut data, so thresholds track what the observer is actually sent). This keeps memory extensions that inject recall output as custom messages from feeding their own stored content back into new observations. Recall history search still surfaces raw custom messages, and the compaction tail anchor keeps them in the live window. Pi's persisted `role: "system"` snapshots and `sections` patches are provider context rather than conversation; they are excluded from observer chunks, coverage, gauges and trigger accounting as well (so a large system prompt cannot fire the observer on the first exchange), while provider-capacity estimation still prices their sections. Legacy ranged coverage markers anchored at a leading system entry remain valid.
 
 **Validation**: `normalizeSourceEntryIds` *filters* unknown ids rather than rejecting the whole batch (one hallucinated id must not discard valid observations — the same pattern as the dropper). Content is truncated by `truncateRecordContent`. Each observation with no surviving valid `sourceEntryIds` is rejected individually. Duplicates are skipped by content hash.
 
@@ -103,7 +103,7 @@ The session ledger stores observations and reflections as custom entries appende
 | `om.observations.dropped` | `OM_OBSERVATIONS_DROPPED` | `observationIds[]` + `coversUpToId` (tombstones) |
 | `om.observations.unanchored` | `OM_OBSERVATIONS_UNANCHORED` | `Observation[]` (coverage-inert) |
 
-Types defined in [[src/om/ledger/types.ts]]. Each observation and reflection has a 12-char hex identifier. Type guards (`isObservation`, `isReflection`, etc.) validate data shape.
+Types defined in [[src/om/ledger/types.ts]]. Each observation and reflection has a native 12-char hex identifier. Compaction summaries render a sticky `mN` alias instead; the hex key remains the ledger key and stays resolvable through recall. Type guards (`isObservation`, `isReflection`, etc.) validate data shape.
 
 ### Worker diagnostics on entries
 
@@ -409,17 +409,35 @@ Formats observations and reflections for compaction output. Defined in [[src/om/
 
 ```
 ## Reflections
-[hexid] Reflection content...
+[m1 @ #134-147] Reflection content...
 
 ## Observations
-[hexid] 2026-05-23 [high] Observation content...
+[m2 @ #30,#420-422,#531] 2026-05-23 [high] Observation content...
 
 ----
 Bracketed ids connect to source session entries...
 ----
 ```
 
-When no observations or reflections exist, only a short recall-guidance footer is appended. The footer instructs the agent on how to use `recall` with IDs and `#N:path` drill-down.
+Without a render context (worker prompts, legacy callers), the same functions keep the 12-hex line. New compaction summaries use aliases and exact source anchors.
+
+### Sticky aliases
+
+Aliases are one namespace for observations and reflections (`m1`, `m2`, ...). They are derived deterministically from the immutable `om.folded` details of compaction entries on the active lineage: scan in root-to-tip order, render reflections first and observations second, and keep the first assignment. Aliases are never stored on ledger records, renumbered, or reused. A record omitted from the current summary keeps its earlier alias; a record that was never rendered has no alias and is reachable by its native 12-hex id.
+
+### Exact source anchors
+
+`@ #...` is the exact union of cited, lineage-visible source entries. Indices are deduplicated, sorted, and coalesced only where consecutive (`#420-422`). It is not a min/max bounding span. Off-lineage sources and sources without a global `#N` (`branch_summary`, `custom_message`) are excluded; `coversUpToId` is never rendered. When no visible source remains, the record renders alias-only.
+
+### Reflection anchoring
+
+A reflection is anchored to its newest supporting observation by the latest lineage-visible source `#N` (transcript order, not wall-clock timestamp). The reflection renders that observation's full visible source list. Dropped supporting observations still count as candidates; if no support has a visible source, the reflection renders alias-only.
+
+### Pool budgets
+
+Alias and source-anchor text counts against `observationsPoolMaxTokens` and `reflectionsPoolMaxTokens`. Selection uses the full rendered line, including the placeholder alias width for records that have not been assigned one yet. There is no alias-only fallback for an oversized source list: normal pool selection decides whether the record fits. Real aliases are assigned only to records that survive selection and are stored in `om.folded`.
+
+When no observations or reflections exist, only a short recall-guidance footer is appended. The footer instructs the agent on how to use `recall` with an alias or native hex id and `#N:path` drill-down.
 
 ## Graceful degradation
 

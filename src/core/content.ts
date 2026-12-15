@@ -71,6 +71,25 @@ export const textParts = (content: Message["content"]): string[] => {
 
 export const textOf = (content: Message["content"]): string => textParts(content).join("\n");
 
+/** Non-redacted assistant thinking text, in block order. */
+export const thinkingOf = (content: Message["content"]): string => {
+  if (!content || typeof content === "string") return "";
+  const parts: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type !== "thinking" || part.redacted === true) continue;
+    if (typeof part.thinking === "string" && part.thinking.length > 0) parts.push(part.thinking);
+  }
+  return parts.join("\n");
+};
+
+/** Recall message body: text blocks plus non-redacted thinking blocks. */
+export const recallTextOf = (content: Message["content"]): string => {
+  const text = textOf(content);
+  const thinking = thinkingOf(content);
+  return [text, thinking].filter((part) => part.length > 0).join("\n");
+};
+
 /**
  * Check if tool call arguments contain content-bearing data.
  *

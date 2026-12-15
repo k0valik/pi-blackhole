@@ -154,7 +154,7 @@ export interface UnifiedConfig {
   retainedToolOutputMaxTokens: number;
 
   /** Maximum characters of a single recall tool response.
-   *  Bounds search pages, expanded entries, and related observations so a huge
+   *  Bounds search pages, ref entry bodies, and related observations so a huge
    *  stored message cannot flood the context. Per-entry and per-line share a
    *  derived slice of this budget; 0 = unbounded (opt-out). */
   recallResponseMaxChars: number;
@@ -589,14 +589,12 @@ export function normalizeThresholdKnobs(rec: Record<string, unknown>): void {
     delete rec.providerIdleTimeoutMs;
   }
   const workerAttempt = rec.workerAttemptTimeoutMs;
-  if (
-    !(
-      typeof workerAttempt === "number" &&
-      Number.isInteger(workerAttempt) &&
-      workerAttempt >= 0 &&
-      workerAttempt <= MAX_TIMER_DELAY_MS
-    )
-  ) {
+  if (!(
+    typeof workerAttempt === "number" &&
+    Number.isInteger(workerAttempt) &&
+    workerAttempt >= 0 &&
+    workerAttempt <= MAX_TIMER_DELAY_MS
+  )) {
     delete rec.workerAttemptTimeoutMs;
   }
 }

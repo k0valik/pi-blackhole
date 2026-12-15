@@ -57,11 +57,12 @@ function createDeferred() {
   };
 }
 
-function createSessionClass(options: {
-  legacyDisconnect?: boolean;
-  activeMessages?: unknown[];
-  summaryGate?: Promise<void>;
-}) {
+function createSessionClass(
+  options: {
+    activeMessages?: unknown[];
+    summaryGate?: Promise<void>;
+  } = {},
+) {
   const activeMessages = options.activeMessages ?? [
     { role: "user", content: "before" },
     { role: "assistant", content: "done", stopReason: "stop" },
@@ -69,8 +70,6 @@ function createSessionClass(options: {
 
   class FakeSessionBase {
     originalAbortCalls = 0;
-    disconnectCalls = 0;
-    reconnectCalls = 0;
     bindCalls = 0;
     compactCalls = 0;
     customInstructions: string | undefined;
@@ -98,49 +97,10 @@ function createSessionClass(options: {
       this._compactionAbortController?.abort();
     }
 
-    _disconnectFromAgent(): void {
-      this.disconnectCalls += 1;
-    }
-
-    _reconnectToAgent(): void {
-      this.reconnectCalls += 1;
-    }
-
     _bindExtensionCore(runner: unknown): void {
       void runner;
       this.bindCalls += 1;
     }
-  }
-
-  if (options.legacyDisconnect) {
-    return class LegacySession extends FakeSessionBase {
-      async compact(customInstructions?: string) {
-        this._disconnectFromAgent();
-        await this.abort();
-        this._compactionAbortController = new AbortController();
-        try {
-          await options.summaryGate;
-          if (this._compactionAbortController.signal.aborted) {
-            throw new Error("Compaction cancelled");
-          }
-          this.compactCalls += 1;
-          this.customInstructions = customInstructions;
-          this.sessionManager.appendCompaction();
-          this.agent.state.messages = [
-            { role: "user", content: "summary" },
-            { role: "assistant", content: "kept-tail" },
-          ];
-          return {
-            summary: "summary",
-            firstKeptEntryId: "kept-1",
-            tokensBefore: 42,
-          };
-        } finally {
-          this._compactionAbortController = undefined;
-          this._reconnectToAgent();
-        }
-      }
-    };
   }
 
   return class ModernSession extends FakeSessionBase {
@@ -268,6 +228,23 @@ const HOST_MANIFEST = JSON.stringify({
   type: "module",
 });
 
+function readAdapterRegistryProbe(): {
+  hostCandidateCount: number | undefined;
+  installs: WeakMap<object, unknown> | undefined;
+} {
+  const host = globalThis as typeof globalThis & { [key: symbol]: unknown };
+  const value = host[Symbol.for("pi-blackhole:inline-compaction-adapter:v1")];
+  if (!value || typeof value !== "object") {
+    return { hostCandidateCount: undefined, installs: undefined };
+  }
+  const record = value as { hostCandidateCount?: unknown; installs?: unknown };
+  return {
+    hostCandidateCount:
+      typeof record.hostCandidateCount === "number" ? record.hostCandidateCount : undefined,
+    installs: record.installs instanceof WeakMap ? record.installs : undefined,
+  };
+}
+
 /** Minimal loadable AgentSession that satisfies Blackhole's compact shape guard. */
 function hostSessionSource(summary: string): string {
   return `export class AgentSession {
@@ -378,11 +355,8 @@ function createSharedManagerSessionClass() {
 }
 
 describe("Blackhole inline compaction adapter", () => {
-  it.each([
-    ["Pi 0.81 legacy disconnect shape", true],
-    ["Pi 0.84 connected-listener shape", false],
-  ])("compacts without aborting the active run on %s", async (_label, legacyDisconnect) => {
-    const SessionClass = createSessionClass({ legacyDisconnect });
+  it("compacts without aborting the active run", async () => {
+    const SessionClass = createSessionClass();
     const status = installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
     });
@@ -399,13 +373,11 @@ describe("Blackhole inline compaction adapter", () => {
     expect(session.customInstructions).toBe("preserve active work");
     expect(session.compactCalls).toBe(1);
     expect(session.originalAbortCalls).toBe(0);
-    expect(session.disconnectCalls).toBe(0);
-    expect(session.reconnectCalls).toBe(legacyDisconnect ? 1 : 0);
     expect(session.bindCalls).toBe(1);
   });
 
   it("replaces the low-level loop snapshot with compacted agent messages on the next turn", async () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({ sessionClass: SessionClass as never });
     const session = new SessionClass();
     session._bindExtensionCore({});
@@ -421,7 +393,6 @@ describe("Blackhole inline compaction adapter", () => {
 
   it("rejects before mutation when the active branch has an unpaired tool call", async () => {
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       activeMessages: [
         {
           role: "assistant",
@@ -442,7 +413,6 @@ describe("Blackhole inline compaction adapter", () => {
 
   it("ignores an unpaired tool call from a superseded assistant turn", async () => {
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       activeMessages: [
         {
           role: "assistant",
@@ -481,7 +451,6 @@ describe("Blackhole inline compaction adapter", () => {
 
   it("rejects when any call in the latest parallel tool batch is unpaired", async () => {
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       activeMessages: [
         {
           role: "assistant",
@@ -505,7 +474,6 @@ describe("Blackhole inline compaction adapter", () => {
 
   it("allows inline compaction when the latest assistant turn was aborted", async () => {
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       activeMessages: [
         fauxAssistantMessage(fauxToolCall("read", {}, { id: "stale-read" }), {
           stopReason: "aborted",
@@ -534,7 +502,6 @@ describe("Blackhole inline compaction adapter", () => {
 
   it("allows inline compaction when the latest assistant turn errored", async () => {
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       activeMessages: [
         fauxAssistantMessage(fauxToolCall("write", {}, { id: "stale-write" }), {
           stopReason: "error",
@@ -564,7 +531,6 @@ describe("Blackhole inline compaction adapter", () => {
 
   it("still rejects when the latest non-aborted assistant turn is unpaired", async () => {
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       activeMessages: [
         fauxAssistantMessage(fauxToolCall("read", {}, { id: "read-1" }), {
           stopReason: "aborted",
@@ -591,7 +557,6 @@ describe("Blackhole inline compaction adapter", () => {
       releaseSummary = resolve;
     });
     const SessionClass = createSessionClass({
-      legacyDisconnect: false,
       summaryGate,
     });
     installInlineCompactionAdapter({ sessionClass: SessionClass as never });
@@ -608,7 +573,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("keeps captured sessions independent for nested-agent concurrency", async () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({ sessionClass: SessionClass as never });
     const parent = new SessionClass();
     const child = new SessionClass();
@@ -627,7 +592,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("refreshes mutated state even when a post-compaction invariant fails", async () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     class PostMutationDriftSession extends SessionClass {
       invokeExpectedAbort = false;
 
@@ -660,10 +625,10 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("ignores method-like text in literals when detecting compact shape", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     class TextBearingSession extends SessionClass {
       override async compact(customInstructions?: string) {
-        const diagnostic = "this.abort() this._disconnectFromAgent() this._reconnectToAgent()";
+        const diagnostic = "this.abort() this.abort() this.abort()";
         void diagnostic;
         const nestedDiagnostic = `outer ${`this.abort()`} tail`;
         void nestedDiagnostic;
@@ -688,10 +653,9 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("attempts every shadow restoration when one cleanup step fails", async () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: true });
+    const SessionClass = createSessionClass();
     class CleanupFailureSession extends SessionClass {
       override async compact() {
-        this._disconnectFromAgent();
         await this.abort();
         this._compactionAbortController = new AbortController();
         try {
@@ -709,9 +673,10 @@ describe("Blackhole inline compaction adapter", () => {
           };
         } finally {
           this._compactionAbortController = undefined;
-          this._reconnectToAgent();
         }
       }
+
+      _emit(): void {}
     }
 
     expect(
@@ -723,7 +688,7 @@ describe("Blackhole inline compaction adapter", () => {
     session._bindExtensionCore({});
 
     await expect(compactInlineAtTurnBoundary(session.sessionManager)).rejects.toThrow("restore");
-    expect(Object.hasOwn(session, "_disconnectFromAgent")).toBe(false);
+    expect(Object.hasOwn(session, "_emit")).toBe(false);
   });
 
   it("fails closed when Pi compact internals do not match a supported shape", async () => {
@@ -747,6 +712,85 @@ describe("Blackhole inline compaction adapter", () => {
     await expect(compactInlineAtTurnBoundary(session.sessionManager)).rejects.toBeInstanceOf(
       InlineCompactionUnavailableError,
     );
+  });
+
+  it.each(["apply", "call"] as const)(
+    "accepts a compact() wrapped by another extension via %s",
+    async (delegation) => {
+      const SessionClass = createSessionClass();
+      const originalCompact = SessionClass.prototype.compact;
+      let wrapperCalls = 0;
+      const wrapped = async function (
+        this: InstanceType<typeof SessionClass>,
+        ...args: [customInstructions?: string]
+      ) {
+        wrapperCalls += 1;
+        return delegation === "apply"
+          ? await originalCompact.apply(this, args)
+          : await originalCompact.call(this, ...args);
+      };
+      Object.assign(wrapped, {
+        [Symbol.for("pi-subagents.compaction-interruption.v1.wrapped")]: true,
+      });
+      SessionClass.prototype.compact = wrapped;
+
+      expect(installInlineCompactionAdapter({ sessionClass: SessionClass as never })).toEqual({
+        supported: true,
+      });
+      const session = new SessionClass();
+      session._bindExtensionCore({});
+      await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+        summary: "summary",
+      });
+      expect(wrapperCalls).toBe(1);
+      expect(session.originalAbortCalls).toBe(0);
+    },
+  );
+
+  it("runs a compact() wrapper installed after the adapter", async () => {
+    const SessionClass = createSessionClass();
+    expect(installInlineCompactionAdapter({ sessionClass: SessionClass as never })).toEqual({
+      supported: true,
+    });
+    const originalCompact = SessionClass.prototype.compact;
+    let wrapperCalls = 0;
+    const wrapped = async function (
+      this: InstanceType<typeof SessionClass>,
+      ...args: [customInstructions?: string]
+    ) {
+      wrapperCalls += 1;
+      return await originalCompact.apply(this, args);
+    };
+    SessionClass.prototype.compact = wrapped;
+    // A reload must keep using the live prototype method, not a stale saved one.
+    expect(installInlineCompactionAdapter({ sessionClass: SessionClass as never })).toEqual({
+      supported: true,
+    });
+
+    const session = new SessionClass();
+    session._bindExtensionCore({});
+    await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+      summary: "summary",
+    });
+    expect(wrapperCalls).toBe(1);
+    expect(session.originalAbortCalls).toBe(0);
+  });
+
+  it("rejects a compact() wrapper that calls abort itself", () => {
+    const SessionClass = createSessionClass();
+    const originalCompact = SessionClass.prototype.compact;
+    class AbortingWrapperSession extends SessionClass {
+      override async compact(customInstructions?: string) {
+        await this.abort();
+        return await originalCompact.call(this, customInstructions);
+      }
+    }
+
+    const status = installInlineCompactionAdapter({
+      sessionClass: AbortingWrapperSession as never,
+    });
+    expect(status.supported).toBe(false);
+    expect(status.reason).toContain("unsupported AgentSession.compact() shape");
   });
 
   it("accepts a compact() that repoints agent.state.messages through a helper", () => {
@@ -954,18 +998,24 @@ describe("Blackhole inline compaction adapter", () => {
   );
 
   it.each(["missing", "outside package"])(
-    "falls back to the root barrel when a createRequire bootstrap is %s",
+    "does not fall back to the root barrel when a bundled createRequire bootstrap is %s",
     async (kind) => {
-      const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-bootstrap-fallback-"));
+      const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-bootstrap-no-fallback-"));
       const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
       const dist = join(packageRoot, "dist");
       const chunks = join(dist, "bundle", "chunks");
       const runtimeChunk = join(chunks, "runtime.js");
       const cli = join(dist, "bundle", "cli.js");
+      const barrelMarker = join(fixtureRoot, "barrel-imported.marker");
       try {
         await mkdir(chunks, { recursive: true });
         await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
-        await writeFile(join(dist, "index.js"), hostSessionSource("bootstrap-fallback"));
+        await writeFile(
+          join(dist, "index.js"),
+          `import { writeFileSync } from "node:fs";\n` +
+            `writeFileSync(${JSON.stringify(barrelMarker)}, "imported");\n` +
+            'throw new Error("dist barrel must not be imported");\n',
+        );
         await writeFile(
           runtimeChunk,
           `${hostSessionSource("wrong-host")}\nexport function main() {}\n`,
@@ -985,23 +1035,271 @@ describe("Blackhole inline compaction adapter", () => {
           AgentSession: FixtureSessionClass;
         };
         const originalBind = bundled.AgentSession.prototype._bindExtensionCore;
-        await expect(
-          installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" }),
-        ).resolves.toEqual({ supported: true });
+        const status = await installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" });
+
+        expect(status.supported).toBe(false);
+        expect(status.reason).toContain("host AgentSession module");
         expect(bundled.AgentSession.prototype._bindExtensionCore).toBe(originalBind);
-        const barrel = (await import(pathToFileURL(join(dist, "index.js")).href)) as {
-          AgentSession: FixtureSessionClass;
-        };
-        const session = new barrel.AgentSession();
-        session._bindExtensionCore({});
-        await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
-          summary: "bootstrap-fallback",
-        });
+        expect(existsSync(barrelMarker)).toBe(false);
       } finally {
         await rm(fixtureRoot, { recursive: true, force: true });
       }
     },
   );
+
+  it("patches a wrapped live bundled class without importing the dist barrel", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-bundled-wrapped-"));
+    const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+    const dist = join(packageRoot, "dist");
+    const chunks = join(dist, "bundle", "chunks");
+    const cli = join(dist, "bundle", "cli.js");
+    const runtimeChunk = join(chunks, "runtime.js");
+    const barrelMarker = join(fixtureRoot, "barrel-imported.marker");
+    const sessionSource = `${hostSessionSource("wrapped-summary")}
+const originalCompact = AgentSession.prototype.compact;
+const wrappedCompact = async function (...args) {
+  return await originalCompact.apply(this, args);
+};
+wrappedCompact[Symbol.for("pi-subagents.compaction-interruption.v1.wrapped")] = true;
+AgentSession.prototype.compact = wrappedCompact;
+export function main() {}
+`;
+    try {
+      await mkdir(chunks, { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
+      await writeFile(
+        join(dist, "index.js"),
+        `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(barrelMarker)}, "imported");\n` +
+          'throw new Error("dist barrel must not be imported");\n',
+      );
+      await writeFile(runtimeChunk, sessionSource);
+      await writeFile(
+        cli,
+        '#!/usr/bin/env node\nimport { main } from "./chunks/runtime.js";\nvoid main();\n',
+      );
+      const bundled = (await import(pathToFileURL(runtimeChunk).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const originalBind = bundled.AgentSession.prototype._bindExtensionCore;
+
+      await expect(
+        installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" }),
+      ).resolves.toEqual({ supported: true });
+      expect(bundled.AgentSession.prototype._bindExtensionCore).not.toBe(originalBind);
+      expect(existsSync(barrelMarker)).toBe(false);
+      const registry = readAdapterRegistryProbe();
+      expect(registry.hostCandidateCount).toBe(1);
+      expect(registry.installs?.get(bundled.AgentSession.prototype)).toMatchObject({
+        status: { supported: true },
+      });
+
+      const session = new bundled.AgentSession();
+      session._bindExtensionCore({});
+      await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+        summary: "wrapped-summary",
+      });
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves an unbundled host by following imports instead of loading the barrel", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-unbundled-follow-"));
+    const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+    const dist = join(packageRoot, "dist");
+    const core = join(dist, "core");
+    const cli = join(dist, "cli.js");
+    const main = join(dist, "main.js");
+    const sdk = join(core, "sdk.js");
+    const sessionModulePath = join(core, "agent-session.js");
+    const barrelMarker = join(fixtureRoot, "barrel-imported.marker");
+    try {
+      await mkdir(core, { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
+      await writeFile(
+        join(dist, "index.js"),
+        `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(barrelMarker)}, "imported");\n` +
+          'throw new Error("dist barrel must not be imported");\n',
+      );
+      await writeFile(sessionModulePath, hostSessionSource("static-follow"));
+      await writeFile(
+        sdk,
+        'import { AgentSession } from "./agent-session.js";\n' +
+          "export function createSessionClass() { return AgentSession; }\n",
+      );
+      await writeFile(
+        main,
+        'import { createSessionClass } from "./core/sdk.js";\n' +
+          "export function main() { return createSessionClass; }\n",
+      );
+      await writeFile(
+        cli,
+        '#!/usr/bin/env node\nimport { main } from "./main.js";\nvoid main();\n',
+      );
+      const sessionModule = (await import(pathToFileURL(sessionModulePath).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const originalBind = sessionModule.AgentSession.prototype._bindExtensionCore;
+
+      await expect(
+        installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" }),
+      ).resolves.toEqual({ supported: true });
+      expect(sessionModule.AgentSession.prototype._bindExtensionCore).not.toBe(originalBind);
+      expect(existsSync(barrelMarker)).toBe(false);
+      expect(readAdapterRegistryProbe().hostCandidateCount).toBe(1);
+
+      const session = new sessionModule.AgentSession();
+      session._bindExtensionCore({});
+      await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+        summary: "static-follow",
+      });
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an unsupported unbundled session module without loading the barrel", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-unbundled-unsupported-"));
+    const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+    const dist = join(packageRoot, "dist");
+    const core = join(dist, "core");
+    const cli = join(dist, "cli.js");
+    const main = join(dist, "main.js");
+    const sdk = join(core, "sdk.js");
+    const sessionModulePath = join(core, "agent-session.js");
+    const barrelMarker = join(fixtureRoot, "barrel-imported.marker");
+    const sessionSource = `export class AgentSession {\n  sessionManager = {};\n  async abort() {}\n  _bindExtensionCore() {}\n  async compact() {}\n}\n`;
+    try {
+      await mkdir(core, { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
+      await writeFile(
+        join(dist, "index.js"),
+        `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(barrelMarker)}, "imported");\n` +
+          'throw new Error("dist barrel must not be imported");\n',
+      );
+      await writeFile(sessionModulePath, sessionSource);
+      await writeFile(
+        sdk,
+        'import { AgentSession } from "./agent-session.js";\n' +
+          "export function createSessionClass() { return AgentSession; }\n",
+      );
+      await writeFile(
+        main,
+        'import { createSessionClass } from "./core/sdk.js";\n' +
+          "export function main() { return createSessionClass; }\n",
+      );
+      await writeFile(
+        cli,
+        '#!/usr/bin/env node\nimport { main } from "./main.js";\nvoid main();\n',
+      );
+      const sessionModule = (await import(pathToFileURL(sessionModulePath).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const originalBind = sessionModule.AgentSession.prototype._bindExtensionCore;
+
+      const status = await installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" });
+
+      expect(status.supported).toBe(false);
+      expect(status.reason).toContain(
+        `${sessionModulePath}: unsupported AgentSession.compact() shape`,
+      );
+      expect(sessionModule.AgentSession.prototype._bindExtensionCore).toBe(originalBind);
+      expect(existsSync(barrelMarker)).toBe(false);
+      expect(readAdapterRegistryProbe().hostCandidateCount).toBe(1);
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("treats a resolved bundled candidate as authoritative outside dist/bundle", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-bundled-candidate-"));
+    const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+    const dist = join(packageRoot, "dist");
+    const chunks = join(dist, "bundle", "chunks");
+    const cli = join(dist, "cli.js");
+    const runtimeChunk = join(chunks, "runtime.js");
+    const barrelMarker = join(fixtureRoot, "barrel-imported.marker");
+    const sessionSource = `export class AgentSession {\n  sessionManager = {};\n  async abort() {}\n  _bindExtensionCore() {}\n  async compact() {}\n}\nexport function main() {}\n`;
+    try {
+      await mkdir(chunks, { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
+      await writeFile(
+        join(dist, "index.js"),
+        `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(barrelMarker)}, "imported");\n` +
+          'throw new Error("dist barrel must not be imported");\n',
+      );
+      await writeFile(runtimeChunk, sessionSource);
+      await writeFile(
+        cli,
+        '#!/usr/bin/env node\nimport { main } from "./bundle/chunks/runtime.js";\nvoid main();\n',
+      );
+      const bundled = (await import(pathToFileURL(runtimeChunk).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const originalBind = bundled.AgentSession.prototype._bindExtensionCore;
+
+      const status = await installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" });
+
+      expect(status.supported).toBe(false);
+      expect(status.reason).toContain(`${runtimeChunk}: unsupported AgentSession.compact() shape`);
+      expect(bundled.AgentSession.prototype._bindExtensionCore).toBe(originalBind);
+      expect(existsSync(barrelMarker)).toBe(false);
+      expect(readAdapterRegistryProbe().hostCandidateCount).toBe(1);
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("reports an unsupported bundled live class without importing the dist barrel", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-bundled-unsupported-"));
+    const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+    const dist = join(packageRoot, "dist");
+    const chunks = join(dist, "bundle", "chunks");
+    const cli = join(dist, "bundle", "cli.js");
+    const runtimeChunk = join(chunks, "runtime.js");
+    const barrelMarker = join(fixtureRoot, "barrel-imported.marker");
+    const sessionSource = `export class AgentSession {
+  sessionManager = {};
+  async abort() {}
+  _bindExtensionCore() {}
+  async compact() {}
+}
+export function main() {}
+`;
+    try {
+      await mkdir(chunks, { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
+      await writeFile(
+        join(dist, "index.js"),
+        `import { writeFileSync } from "node:fs";\n` +
+          `writeFileSync(${JSON.stringify(barrelMarker)}, "imported");\n` +
+          'throw new Error("dist barrel must not be imported");\n',
+      );
+      await writeFile(runtimeChunk, sessionSource);
+      await writeFile(
+        cli,
+        '#!/usr/bin/env node\nimport { main } from "./chunks/runtime.js";\nvoid main();\n',
+      );
+      const bundled = (await import(pathToFileURL(runtimeChunk).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const originalBind = bundled.AgentSession.prototype._bindExtensionCore;
+
+      const status = await installHostInlineCompactionAdapter({ entrypoint: cli, stack: "" });
+
+      expect(status.supported).toBe(false);
+      expect(status.reason).toContain(`${runtimeChunk}: unsupported AgentSession.compact() shape`);
+      expect(bundled.AgentSession.prototype._bindExtensionCore).toBe(originalBind);
+      expect(existsSync(barrelMarker)).toBe(false);
+      expect(readAdapterRegistryProbe().hostCandidateCount).toBe(1);
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
 
   it.each(["missing", "outside package"])(
     "still scans direct imports when the createRequire bootstrap target is %s",
@@ -1137,18 +1435,17 @@ describe("Blackhole inline compaction adapter", () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-fast-rejected-"));
     const packageRoot = join(fixtureRoot, "node_modules", "@earendil-works", "pi-coding-agent");
     const dist = join(packageRoot, "dist");
-    const chunks = join(dist, "bundle", "chunks");
     try {
-      await mkdir(chunks, { recursive: true });
+      await mkdir(dist, { recursive: true });
       await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
       // The fast candidate resolves but is rejected, so the root's modular
       // barrel must still be tried and must be the one that patches the session
       // used for compaction.
-      await writeFile(join(chunks, "runtime.js"), fastSource);
+      await writeFile(join(dist, "runtime.js"), fastSource);
       await writeFile(join(dist, "index.js"), `${hostSessionSource("barrel-after-rejection")}\n`);
       await writeFile(
         join(dist, "cli.js"),
-        '#!/usr/bin/env node\nimport { main } from "./bundle/chunks/runtime.js";\nvoid main();\n',
+        '#!/usr/bin/env node\nimport { main } from "./runtime.js";\nvoid main();\n',
       );
 
       const barrel = (await import(pathToFileURL(join(dist, "index.js")).href)) as {
@@ -1594,7 +1891,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("installs idempotently across extension reloads", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     const originalBind = SessionClass.prototype._bindExtensionCore;
 
     expect(installInlineCompactionAdapter({ sessionClass: SessionClass as never })).toEqual({
@@ -1610,7 +1907,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("captures compaction settings from the session settingsManager", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({ sessionClass: SessionClass as never });
     const session = new SessionClass();
     (session as any).settingsManager = {
@@ -1631,7 +1928,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("returns false from isCompactionEligible when prepareCompaction yields undefined (ineligible)", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
       prepareCompaction: () => undefined,
@@ -1650,7 +1947,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("returns true from isCompactionEligible when prepareCompaction returns a preparation (eligible)", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
       prepareCompaction: () => ({ firstKeptEntryId: "entry-1" }),
@@ -1669,7 +1966,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("fails open (returns true) from isCompactionEligible when prepareCompaction throws", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
       prepareCompaction: () => {
@@ -1690,7 +1987,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("fails open (returns true) from isCompactionEligible when prepareCompaction is unavailable", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
       prepareCompaction: undefined,
@@ -1717,7 +2014,7 @@ describe("Blackhole inline compaction adapter", () => {
   });
 
   it("fails open (returns true) from isCompactionEligible when settingsManager getter throws", () => {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
       prepareCompaction: () => undefined,
@@ -1747,7 +2044,7 @@ describe("Blackhole inline compaction adapter", () => {
       keepRecentTokens: 20_000,
     }),
   ) {
-    const SessionClass = createSessionClass({ legacyDisconnect: false });
+    const SessionClass = createSessionClass();
     installInlineCompactionAdapter({
       sessionClass: SessionClass as never,
       prepareCompaction: prepare as never,

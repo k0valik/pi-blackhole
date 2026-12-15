@@ -97,7 +97,7 @@ describe("recall-search-robust", () => {
     });
   });
 
-  describe("mode-based filtering (file vs hybrid vs touched)", () => {
+  describe("source-based filtering (all vs file)", () => {
     const e = [rendered(0, "assistant", "writing file")];
     const m = [
       msg("assistant", [
@@ -110,22 +110,22 @@ describe("recall-search-robust", () => {
       ]),
     ];
 
-    it("hybrid mode matches both transcript and file content", () => {
+    it("default source matches both transcript and file content", () => {
       expect(searchEntries(e, m, "write")).toHaveLength(1);
       expect(searchEntries(e, m, "data")).toHaveLength(1);
     });
 
-    it("file mode matches only tool call arguments", () => {
+    it("file source matches only tool call arguments", () => {
       expect(searchEntries(e, m, "write", undefined, "file")).toHaveLength(0);
       expect(searchEntries(e, m, "data", undefined, "file")).toHaveLength(1);
     });
 
-    it("defaults to hybrid for invalid modes", () => {
+    it("defaults to all for an invalid source", () => {
       expect(searchEntries(e, m, "write", undefined, "invalid" as any)).toHaveLength(1);
     });
   });
 
-  describe("mode:touched file aggregation", () => {
+  describe("touched file aggregation", () => {
     it("aggregates files across entries", () => {
       const m = [
         msg("assistant", [

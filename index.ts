@@ -96,10 +96,10 @@ export default async (pi: ExtensionAPI) => {
   // Commands
   registerPiVccCommand(pi, omRuntime); // /pi-vcc (needs runtime for noAutoCompact flush)
   registerMemoryCommand(pi, omRuntime); // /blackhole-memory [status|view|full]
-  registerVccRecallCommand(pi); // /blackhole-recall <query>
+  registerVccRecallCommand(pi, omRuntime); // /blackhole-recall <refs/query>
   registerBlackholeExportCommand(pi); // /blackhole-export [out:<path>]
   registerBlackholeExportFlag(pi); // --blackhole-export "<args>" headless export for cron/sync jobs
 
   // Tools
-  registerRecallTool(pi, omRuntime); // unified recall (#N + [12char]), budget-capped
+  registerRecallTool(pi, omRuntime); // unified recall service, budget-capped
 };

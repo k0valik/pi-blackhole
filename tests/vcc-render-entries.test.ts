@@ -61,4 +61,22 @@ describe("renderMessage", () => {
     expect(r.role).toBe("assistant");
     expect(r.summary).toBe("");
   });
+
+  it("renders non-redacted thinking in recall entry output", () => {
+    const msg = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "hidden reasoning needle" }],
+    } as any;
+    const r = renderMessage(msg, 4, "m4", true);
+    expect(r.summary).toContain("hidden reasoning needle");
+  });
+
+  it("excludes redacted thinking from recall entry output", () => {
+    const msg = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "secret thought", redacted: true }],
+    } as any;
+    const r = renderMessage(msg, 5, "m5", true);
+    expect(r.summary).toBe("");
+  });
 });
