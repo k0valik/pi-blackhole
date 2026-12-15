@@ -139,13 +139,19 @@ export function isReflectionTimestamp(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 16) === isoMinute;
 }
 
+const observationOrderCache = new WeakMap<object, ReadonlyMap<string, number>>();
+
 function observationOrder(context: MemoryRenderContext, id: string): number {
-  let order = -1;
-  for (const key of context.observationById.keys()) {
-    order++;
-    if (key === id) return order;
+  const cacheKey = context.observationById as unknown as object;
+  let orders = observationOrderCache.get(cacheKey);
+  if (!orders) {
+    const byId = new Map<string, number>();
+    let order = 0;
+    for (const key of context.observationById.keys()) byId.set(key, order++);
+    orders = byId;
+    observationOrderCache.set(cacheKey, orders);
   }
-  return -1;
+  return orders.get(id) ?? -1;
 }
 
 /**
@@ -173,6 +179,11 @@ function aliasFor(context: MemoryRenderContext, id: string): string {
   return context.aliasById.get(id) ?? context.aliasPlaceholder ?? id;
 }
 
+/** Supersedes targets are priced by their final alias or raw id, never a placeholder. */
+function supersedesAliasFor(context: MemoryRenderContext, id: string): string {
+  return context.aliasById.get(id) ?? id;
+}
+
 function reflectionHead(reflection: Reflection, context: MemoryRenderContext): string {
   const formatted = formatAnchorIndices(reflectionAnchorSources(reflection, context));
   return formatted
@@ -192,7 +203,7 @@ export function makeReflectionRenderer(
             (id): id is string => typeof id === "string" && MEMORY_ID_PATTERN.test(id),
           )
         : [];
-    const displayIds = context ? ids.map((id) => aliasFor(context, id)) : ids;
+    const displayIds = context ? ids.map((id) => supersedesAliasFor(context, id)) : ids;
     const head = context ? reflectionHead(r, context) : `[${r.id}]`;
     return `${head} ${time}${r.content}${displayIds.length ? ` (supersedes ${displayIds.join(", ")})` : ""}`;
   };

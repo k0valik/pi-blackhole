@@ -59,8 +59,26 @@ function readInvalidToken(text: string, start: number): string {
   return text.slice(start, readUntilSeparator(text, start));
 }
 
-/** A token that can begin another ref after a separator inside a drill-down. */
-const REF_START = /^(?:#\d|m[1-9]\d*|[a-f0-9]{12}(?![a-f0-9]))/i;
+function isRefBoundaryAt(text: string, index: number, end: number): boolean {
+  return index >= end || isSeparator(text[index]!);
+}
+
+/** A complete ref token starting at `start` and ending at a separator/end. */
+function startsCompleteRef(text: string, start: number, end: number): boolean {
+  const rest = text.slice(start, end);
+  if (rest.startsWith("#")) {
+    const range = rest.match(/^#(\d+)(?:-#?(\d+))?/);
+    if (!range) return false;
+    if (isRefBoundaryAt(text, start + range[0].length, end)) return true;
+    return parseDrillDown(rest) !== null;
+  }
+  if (rest.startsWith("m")) {
+    const alias = rest.match(/^m[1-9]\d*/);
+    return !!alias && isRefBoundaryAt(text, start + alias[0].length, end);
+  }
+  const hex = rest.match(/^[a-f0-9]{12}/i);
+  return !!hex && isRefBoundaryAt(text, start + hex[0].length, end);
+}
 
 /**
  * End of a drill-down token. Paths may contain commas, so the token normally
@@ -74,7 +92,7 @@ function drilldownTokenEnd(text: string, start: number): number {
   for (let index = start; index < end; index++) {
     const char = text[index];
     if (char !== "," && char !== ";") continue;
-    if (!REF_START.test(text.slice(index + 1, end))) continue;
+    if (!startsCompleteRef(text, index + 1, end)) continue;
     if (parseDrillDown(text.slice(start, index))) return index;
   }
   return end;
@@ -279,30 +297,37 @@ export function parseRefsInput(refs: string | string[]): ParsedRefsInput {
   return { refs: parsed, invalid, invalidText };
 }
 
-const SOURCE_MODIFIER = /\bsource:(all|file)\b/i;
-const PAGE_MODIFIER = /\bpage:(\d+)\b/i;
-const ANY_SOURCE_MODIFIER = /\bsource:\S+/i;
+const MODIFIER_TOKEN = /\b(source|page):(\S*)/gi;
 
 export function parseRecallModifiers(text: string): ParsedRecallModifiers {
-  const sourceMatch = text.match(SOURCE_MODIFIER);
-  const unknownSource = !sourceMatch && ANY_SOURCE_MODIFIER.test(text);
-  if (unknownSource) {
-    return {
-      text: text.trim(),
-      source: "all",
-      page: 1,
-      error: "source: accepts only all or file",
-    };
+  let source: RecallSource = "all";
+  let page = 1;
+  let error: string | undefined;
+  const parts: string[] = [];
+  let last = 0;
+  MODIFIER_TOKEN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MODIFIER_TOKEN.exec(text)) !== null) {
+    const name = match[1]!.toLowerCase();
+    const value = match[2]!;
+    parts.push(text.slice(last, match.index), " ");
+    last = match.index + match[0].length;
+    if (name === "source") {
+      const normalized = value.toLowerCase();
+      if (normalized !== "all" && normalized !== "file") {
+        error ??= "source: accepts only all or file";
+      } else {
+        source = normalized;
+      }
+    } else if (!/^\d+$/.test(value)) {
+      error ??= "page: accepts only a whole number (1, 2, ...)";
+    } else {
+      page = Number.parseInt(value, 10);
+    }
   }
-
-  const pageMatch = text.match(PAGE_MODIFIER);
-  const page = pageMatch ? Number.parseInt(pageMatch[1]!, 10) : 1;
-  const source: RecallSource = sourceMatch?.[1]?.toLowerCase() === "file" ? "file" : "all";
-  const stripped = text
-    .replace(SOURCE_MODIFIER, " ")
-    .replace(PAGE_MODIFIER, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
+  if (error) {
+    return { text: text.trim(), source: "all", page: 1, error };
+  }
+  const stripped = [...parts, text.slice(last)].join("").replace(/\s+/g, " ").trim();
   return { text: stripped, source, page };
 }

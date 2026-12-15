@@ -117,7 +117,7 @@ describe("/blackhole-recall command", () => {
     await handlerMap.get("blackhole-recall")!("login", ctx);
 
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].content).toContain("1 match");
+    expect(sentMessages[0].content).toContain("1 match in 2 entries");
     expect(sentMessages[0].content).toContain("login bug");
   });
 

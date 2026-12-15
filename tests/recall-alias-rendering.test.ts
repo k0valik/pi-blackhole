@@ -346,6 +346,55 @@ describe("alias-aware rendering", () => {
     expect(result).toContain("[m2 @ #30,#420-422,#531]");
     expect(result).not.toContain("[aaaaaaaaaaaa]");
   });
+
+  it("uses the raw id for an unaliased supersedes target during placeholder budgeting", () => {
+    const reflection = makeReflection("dddddddddddd", {
+      content: "tests pass",
+      supersedes: ["aaaaaaaaaaaa"],
+    });
+    const reflectionContext: MemoryRenderContext = {
+      ...anchor,
+      aliasById: new Map([[reflection.id, "m1"]]),
+      observationById: new Map(),
+      aliasPlaceholder: "m00000",
+    };
+    const line = makeReflectionRenderer(
+      { timestamps: false, supersedes: true },
+      reflectionContext,
+    )(reflection);
+    expect(line).toBe("[m1] tests pass (supersedes aaaaaaaaaaaa)");
+  });
+
+  it("caches observation ledger order across repeated reflection renders", () => {
+    class CountingMap extends Map<string, Observation> {
+      keysCalls = 0;
+      override keys(): MapIterator<string> {
+        this.keysCalls++;
+        return super.keys();
+      }
+    }
+    const first = makeObservation("bbbbbbbbbbbb", { sourceEntryIds: ["entry-30"] });
+    const later = makeObservation("cccccccccccc", { sourceEntryIds: ["entry-20", "entry-30"] });
+    const observations = new CountingMap([
+      [first.id, first],
+      [later.id, later],
+    ]);
+    const reflection = makeReflection("dddddddddddd", {
+      supportingObservationIds: [first.id, later.id],
+    });
+    const reflectionContext: MemoryRenderContext = {
+      ...anchor,
+      aliasById: new Map([[reflection.id, "m7"]]),
+      observationById: observations,
+    };
+    const render = makeReflectionRenderer(
+      { timestamps: false, supersedes: false },
+      reflectionContext,
+    );
+    render(reflection);
+    render(reflection);
+    expect(observations.keysCalls).toBe(1);
+  });
 });
 
 describe("alias-aware pool budgeting", () => {

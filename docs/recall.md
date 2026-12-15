@@ -227,7 +227,7 @@ All session access goes through `loadAllMessages()` in [[src/core/load-messages.
 
 ## Content indexing
 
-Only full-file writes are indexed for text search. Tool-call arguments are capped at 10KB per call in both `source:"all"` and `source:"file"`, so a long write is searchable at the same depth in either mode.
+Write and edit tool-call payloads are indexed for text search: full-file `content`, `edits[].oldText`/`edits[].newText`, and `oldText`/`newText` arguments. Tool-call arguments are capped at 10KB per call in both `source:"all"` and `source:"file"`, so a long write or edit is searchable at the same depth in either mode.
 
 `formatRecallEntry()` in [[src/core/format-recall.ts]] renders entries:
 

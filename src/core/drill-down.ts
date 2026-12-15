@@ -13,7 +13,7 @@
  *   requires the entire query to be the drill-down pattern.
  */
 import type { Message } from "@earendil-works/pi-ai";
-import { isContentBearing, textOf } from "./content.js";
+import { isContentBearing, recallTextOf } from "./content.js";
 import { extractPath } from "./tool-args.js";
 import { loadAllMessages } from "./load-messages.js";
 
@@ -163,8 +163,10 @@ function findToolResult(
   rawMessages: Message[],
   callIndex: number,
   toolCallId: string | undefined,
+  allowedIndices?: ReadonlySet<number>,
 ): ToolResultMatch | undefined {
   for (let index = callIndex + 1; index < rawMessages.length; index++) {
+    if (allowedIndices && !allowedIndices.has(index)) continue;
     const message = rawMessages[index] as Record<string, unknown>;
     if (message?.role !== "toolResult") continue;
     if (!toolCallId || message.toolCallId === toolCallId)
@@ -178,8 +180,10 @@ function findToolCallForResult(
   rawMessages: Message[],
   resultIndex: number,
   toolCallId: string | undefined,
+  allowedIndices?: ReadonlySet<number>,
 ): { index: number; arguments: Record<string, unknown> } | undefined {
   for (let index = resultIndex - 1; index >= 0; index--) {
+    if (allowedIndices && !allowedIndices.has(index)) continue;
     const message = rawMessages[index] as Record<string, unknown>;
     if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
     for (const part of message.content as Array<Record<string, unknown>>) {
@@ -195,26 +199,38 @@ function readResultPath(
   rawMessages: Message[],
   resultIndex: number,
   message: Record<string, unknown>,
+  allowedIndices?: ReadonlySet<number>,
 ): string | undefined {
   const call = findToolCallForResult(
     rawMessages,
     resultIndex,
     message.toolCallId as string | undefined,
+    allowedIndices,
   );
   return call ? (extractPath(call.arguments) ?? undefined) : undefined;
 }
 
-function readCallNote(entryIndex: number, readCalls: PathCall[], rawMessages: Message[]): string {
+function readCallNote(
+  entryIndex: number,
+  readCalls: PathCall[],
+  rawMessages: Message[],
+  allowedIndices?: ReadonlySet<number>,
+): string {
   if (readCalls.length === 0) return "";
   const lines = readCalls.map((call) => {
-    const result = findToolResult(rawMessages, entryIndex, call.id);
+    const result = findToolResult(rawMessages, entryIndex, call.id, allowedIndices);
     return `  read(${call.path})${result ? ` → #${result.index}:text` : " (result not on active lineage)"}`;
   });
   return `\n\nEntry #${entryIndex} has no write/edit content; it reads:\n${lines.join("\n")}\nRead calls do not store drillable content; use the read result's :text drill-down.`;
 }
 
-function bashCallNote(entryIndex: number, call: CommandCall, rawMessages: Message[]): string {
-  const result = findToolResult(rawMessages, entryIndex, call.id);
+function bashCallNote(
+  entryIndex: number,
+  call: CommandCall,
+  rawMessages: Message[],
+  allowedIndices?: ReadonlySet<number>,
+): string {
+  const result = findToolResult(rawMessages, entryIndex, call.id, allowedIndices);
   const resultHint = result
     ? `its output is in #${result.index}:text`
     : "its result is not on the active lineage";
@@ -225,11 +241,13 @@ function bashResultNote(
   entryIndex: number,
   message: Record<string, unknown>,
   rawMessages: Message[],
+  allowedIndices?: ReadonlySet<number>,
 ): string {
   const call = findToolCallForResult(
     rawMessages,
     entryIndex,
     message.toolCallId as string | undefined,
+    allowedIndices,
   );
   const command = call ? (call.arguments.command as string | undefined) : undefined;
   const prefix = command ? `Command: $ ${command}\n\n` : "";
@@ -240,8 +258,9 @@ function readResultNote(
   entryIndex: number,
   message: Record<string, unknown>,
   rawMessages: Message[],
+  allowedIndices?: ReadonlySet<number>,
 ): string {
-  const path = readResultPath(rawMessages, entryIndex, message);
+  const path = readResultPath(rawMessages, entryIndex, message, allowedIndices);
   return `\n\nEntry #${entryIndex} is a read result${path ? ` for ${path}` : ""}; use #${entryIndex}:text to read the output.`;
 }
 
@@ -251,6 +270,7 @@ function missingContentNote(
   pathCalls: PathCall[],
   contentCalls: ContentBearingCall[],
   rawMessages: Message[],
+  allowedIndices?: ReadonlySet<number>,
 ): string {
   if (pathCalls.length === 0) return "";
   const contentPaths = new Set(contentCalls.map((call) => call.path));
@@ -258,7 +278,7 @@ function missingContentNote(
   if (nonContent.length === 0) return "";
   const readCalls = nonContent.filter(isReadCall);
   if (readCalls.length === nonContent.length) {
-    return readCallNote(entryIndex, readCalls, rawMessages);
+    return readCallNote(entryIndex, readCalls, rawMessages, allowedIndices);
   }
   const items = nonContent.map((call) => `  ${call.name}(${call.path})`);
   return `\n\nEntry #${entryIndex} has no write/edit content; it references:\n${items.join("\n")}\nOnly write/edit tool calls store drillable content; use #${entryIndex}:text for the message body.`;
@@ -398,7 +418,7 @@ function messageBodyText(msg: Record<string, unknown>): string {
   if (msg.role === "bashExecution") {
     return `$ ${String(msg.command ?? "")}\n${String(msg.output ?? "")}`;
   }
-  return textOf(msg.content as never);
+  return recallTextOf(msg.content as never);
 }
 
 // ── Message-text drill-down (#N:text) ─────────────────────────────────────
@@ -584,8 +604,17 @@ export function expandEntryFile(
   full = false,
   offset?: number,
   limit?: number,
+  allowedIndices?: ReadonlySet<number>,
 ): string {
-  return expandEntryFileDetailed(sessionFile, entryIndex, pathPattern, full, offset, limit).text;
+  return expandEntryFileDetailed(
+    sessionFile,
+    entryIndex,
+    pathPattern,
+    full,
+    offset,
+    limit,
+    allowedIndices,
+  ).text;
 }
 
 /**
@@ -600,11 +629,15 @@ export function expandEntryFileDetailed(
   full = false,
   offset?: number,
   limit?: number,
+  allowedIndices?: ReadonlySet<number>,
 ): DrillDownResult {
   const { rawMessages } = loadAllMessages(sessionFile, true);
 
   if (entryIndex < 0 || entryIndex >= rawMessages.length) {
     return { text: `Entry #${entryIndex} not found in session history.` };
+  }
+  if (allowedIndices && !allowedIndices.has(entryIndex)) {
+    return { text: `Entry #${entryIndex} is not on the active lineage.` };
   }
 
   const msg = rawMessages[entryIndex];
@@ -624,8 +657,12 @@ export function expandEntryFileDetailed(
     (toolName.toLowerCase() === "bash" || toolName.toLowerCase() === "shell");
   const bashCall = commandCalls.find(isBashCall);
   const bashResultCommand = isBashResult
-    ? (findToolCallForResult(rawMessages, entryIndex, msgRecord.toolCallId as string | undefined)
-        ?.arguments.command as string | undefined)
+    ? (findToolCallForResult(
+        rawMessages,
+        entryIndex,
+        msgRecord.toolCallId as string | undefined,
+        allowedIndices,
+      )?.arguments.command as string | undefined)
     : undefined;
   const textContext =
     isBashResult && bashResultCommand
@@ -654,14 +691,23 @@ export function expandEntryFileDetailed(
       }
       return rendered;
     }
-    if (readCalls.length > 0)
-      return { text: readCallNote(entryIndex, readCalls, rawMessages).trim() };
-    if (isReadResult) return { text: readResultNote(entryIndex, msgRecord, rawMessages).trim() };
-    if (bashCall) return { text: bashCallNote(entryIndex, bashCall, rawMessages).trim() };
-    if (isBashResult) return { text: bashResultNote(entryIndex, msgRecord, rawMessages).trim() };
     if (matched.length === 0) {
+      if (readCalls.length > 0)
+        return {
+          text: readCallNote(entryIndex, readCalls, rawMessages, allowedIndices).trim(),
+        };
+      if (isReadResult)
+        return {
+          text: readResultNote(entryIndex, msgRecord, rawMessages, allowedIndices).trim(),
+        };
+      if (bashCall)
+        return { text: bashCallNote(entryIndex, bashCall, rawMessages, allowedIndices).trim() };
+      if (isBashResult)
+        return {
+          text: bashResultNote(entryIndex, msgRecord, rawMessages, allowedIndices).trim(),
+        };
       const rendered = formatMessageText(msgRecord, entryIndex, { full, offset, limit });
-      const note = missingContentNote(entryIndex, pathCalls, calls, rawMessages);
+      const note = missingContentNote(entryIndex, pathCalls, calls, rawMessages, allowedIndices);
       return note ? { ...rendered, text: `${rendered.text}${note}` } : rendered;
     }
     // No message text but files match "text": fall through to file matching.
@@ -671,10 +717,19 @@ export function expandEntryFileDetailed(
   if (pathPattern === "file") {
     if (calls.length === 0) {
       if (readCalls.length > 0)
-        return { text: readCallNote(entryIndex, readCalls, rawMessages).trim() };
-      if (isReadResult) return { text: readResultNote(entryIndex, msgRecord, rawMessages).trim() };
-      if (bashCall) return { text: bashCallNote(entryIndex, bashCall, rawMessages).trim() };
-      if (isBashResult) return { text: bashResultNote(entryIndex, msgRecord, rawMessages).trim() };
+        return {
+          text: readCallNote(entryIndex, readCalls, rawMessages, allowedIndices).trim(),
+        };
+      if (isReadResult)
+        return {
+          text: readResultNote(entryIndex, msgRecord, rawMessages, allowedIndices).trim(),
+        };
+      if (bashCall)
+        return { text: bashCallNote(entryIndex, bashCall, rawMessages, allowedIndices).trim() };
+      if (isBashResult)
+        return {
+          text: bashResultNote(entryIndex, msgRecord, rawMessages, allowedIndices).trim(),
+        };
       if (role === "bashExecution") {
         return {
           text: `Entry #${entryIndex} is a bash command; use #${entryIndex}:text to read its command and output.`,
@@ -707,15 +762,21 @@ export function expandEntryFileDetailed(
 
   if (matched.length === 0) {
     if (readCalls.length > 0)
-      return { text: readCallNote(entryIndex, readCalls, rawMessages).trim() };
+      return {
+        text: readCallNote(entryIndex, readCalls, rawMessages, allowedIndices).trim(),
+      };
     if (isReadResult) {
-      const path = readResultPath(rawMessages, entryIndex, msgRecord);
+      const path = readResultPath(rawMessages, entryIndex, msgRecord, allowedIndices);
       if (!path || pathMatches(path, pathPattern)) {
-        return { text: readResultNote(entryIndex, msgRecord, rawMessages).trim() };
+        return {
+          text: readResultNote(entryIndex, msgRecord, rawMessages, allowedIndices).trim(),
+        };
       }
     }
-    if (bashCall) return { text: bashCallNote(entryIndex, bashCall, rawMessages).trim() };
-    if (isBashResult) return { text: bashResultNote(entryIndex, msgRecord, rawMessages).trim() };
+    if (bashCall)
+      return { text: bashCallNote(entryIndex, bashCall, rawMessages, allowedIndices).trim() };
+    if (isBashResult)
+      return { text: bashResultNote(entryIndex, msgRecord, rawMessages, allowedIndices).trim() };
     if (hasMessageText) {
       return {
         text: `No file content found in entry #${entryIndex} for "${pathPattern}"; use #${entryIndex}:text for the message body.`,

@@ -255,6 +255,7 @@ async function resolveRefs(
 
   const aliasToId = new Map<string, string>();
   for (const [id, alias] of aliasById) aliasToId.set(alias, id);
+  const activeIndices = new Set(byIndex.keys());
 
   for (const ref of refs) {
     if (ref.kind === "entry") {
@@ -316,6 +317,7 @@ async function resolveRefs(
         ref.full,
         ref.offset,
         ref.limit,
+        activeIndices,
       );
       const block = capDrillDownText({
         text: expanded.text,

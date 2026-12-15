@@ -130,6 +130,37 @@ describe("recall search reranking", () => {
     expect(hits.find((hit) => hit.index === 0)?.matchCount).toBe(1);
   });
 
+  it("does not count cross-block document matches as block coverage", () => {
+    const entries = [rendered(0, "assistant", "alpha beta gamma delta")];
+    const messages: Message[] = [
+      assistantMessage([
+        { type: "text", text: "alpha" },
+        { type: "text", text: "beta" },
+        { type: "text", text: "gamma" },
+        { type: "text", text: "delta" },
+      ]),
+    ];
+    const hits = searchEntriesDetailed(entries, messages, "alpha\\s+beta gamma\\s+delta", {
+      relativeFloor: 0,
+    }).hits;
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.matchCount).toBe(0);
+    expect(hits[0]?.termCount).toBe(2);
+  });
+
+  it.each(["foo\\d foo\\D", "foo\\D foo\\d"])(
+    "preserves case-sensitive regex escapes during deduplication: %s",
+    (query) => {
+      const entries = [rendered(0, "user", "foo1")];
+      const messages: Message[] = [userMessage("foo1")];
+      const result = searchEntriesDetailed(entries, messages, query, { relativeFloor: 0 });
+      expect(result.hits).toHaveLength(1);
+      expect(result.hits[0]?.index).toBe(0);
+      expect(result.hits[0]?.matchCount).toBe(1);
+      expect(result.hits[0]?.termCount).toBe(2);
+    },
+  );
+
   it("builds the snippet from the best matching block", () => {
     const entries = [rendered(0, "assistant", "answer")];
     const messages: Message[] = [

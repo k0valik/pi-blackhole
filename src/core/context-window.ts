@@ -13,6 +13,10 @@
  */
 
 import { formatAnchorIndices } from "./source-anchors.js";
+import {
+  isRetainedToolOutputProjection,
+  replayRetainedToolOutputProjection,
+} from "./tool-output-budget.js";
 
 export interface ContextProjectionEntryLike {
   sourceEntry?: { id?: unknown; type?: unknown; targetId?: unknown };
@@ -25,6 +29,7 @@ export interface ContextProjectionLike {
 
 export interface ContextSessionManagerLike {
   buildSessionProjection?: () => ContextProjectionLike;
+  getBranch?: () => unknown;
 }
 
 export type ContextWindowDetection =
@@ -41,6 +46,56 @@ export type ContextWindowDetection =
  * kept tail and post-compaction entries are returned, which is exactly what
  * the guard needs.
  */
+function isProjectionRow(value: unknown): value is ContextProjectionEntryLike {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  const source = row.sourceEntry;
+  if (!source || typeof source !== "object" || Array.isArray(source)) return false;
+  if (row.messages !== undefined && !Array.isArray(row.messages)) return false;
+  return true;
+}
+
+function latestRetainedProjection(branch: unknown): unknown {
+  if (!Array.isArray(branch)) return undefined;
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    if (record.type !== "compaction") continue;
+    const details = record.details;
+    if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+    return (details as Record<string, unknown>).retainedToolOutputProjection;
+  }
+  return undefined;
+}
+
+function omittedRetainedEntryIds(
+  projectedEntries: ContextProjectionEntryLike[],
+  branch: unknown,
+): Set<string> {
+  const omitted = new Set<string>();
+  const persisted = latestRetainedProjection(branch);
+  if (!isRetainedToolOutputProjection(persisted) || !Array.isArray(branch)) return omitted;
+
+  const projectedMessages: unknown[] = [];
+  const owners: Array<string | undefined> = [];
+  for (const projected of projectedEntries) {
+    if (!Array.isArray(projected.messages)) continue;
+    const id = projected.sourceEntry?.id;
+    const owner = typeof id === "string" && id.length > 0 ? id : undefined;
+    for (const message of projected.messages) {
+      projectedMessages.push(message);
+      owners.push(owner);
+    }
+  }
+  const replay = replayRetainedToolOutputProjection(projectedMessages, branch, persisted);
+  for (const index of replay.replacedIndices) {
+    const owner = owners[index];
+    if (owner) omitted.add(owner);
+  }
+  return omitted;
+}
+
 export function detectContextWindow(sessionManager: unknown): ContextWindowDetection {
   try {
     const manager = sessionManager as ContextSessionManagerLike | undefined;
@@ -53,10 +108,12 @@ export function detectContextWindow(sessionManager: unknown): ContextWindowDetec
       return { status: "unavailable", reason: "session projection has no entries array" };
     }
 
-    const projectedEntries = projection.entries as ContextProjectionEntryLike[];
+    if (!projection.entries.every(isProjectionRow)) {
+      return { status: "unavailable", reason: "session projection has a malformed entry" };
+    }
+    const projectedEntries = projection.entries;
     const editedTargets = new Set<string>();
     for (const projected of projectedEntries) {
-      if (!projected || typeof projected !== "object") continue;
       const source = projected.sourceEntry;
       if (source?.type !== "context_edit") continue;
       if (typeof source.targetId === "string" && source.targetId.length > 0) {
@@ -64,15 +121,19 @@ export function detectContextWindow(sessionManager: unknown): ContextWindowDetec
       }
     }
 
+    const branch = typeof manager.getBranch === "function" ? manager.getBranch() : undefined;
+    const retainedOmitted = omittedRetainedEntryIds(projectedEntries, branch);
     const entryIds = new Set<string>();
     for (const projected of projectedEntries) {
-      if (!projected || typeof projected !== "object") continue;
       const id = projected.sourceEntry?.id;
       if (typeof id !== "string" || id.length === 0) continue;
       if (!Array.isArray(projected.messages) || projected.messages.length === 0) continue;
       // A non-null context_edit replaces the source entry's body. The original
       // body is no longer live, so recall may still open it.
       if (editedTargets.has(id)) continue;
+      // The persisted retained-output projection replaces tool bodies with a
+      // recall marker; the original body is no longer model-visible.
+      if (retainedOmitted.has(id)) continue;
       entryIds.add(id);
     }
 

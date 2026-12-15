@@ -181,7 +181,7 @@ Removed: `expand`, `mode`, `scope`, `context`, `touched`.
 - Search is always over the **active lineage**. There is no `scope` parameter or token, not even `scope: "lineage"`; lineage is implicit.
 - `source: "all"` searches transcript text and tool-call arguments.
 - `source: "file"` has two behaviors:
-  - **no query** → return the touched-file aggregate (the old `mode:touched` view) plus a teaching line such as: “Search again with an additional query term to search write/edit content for these files.” The aggregate returns all touched files that fit the 48k budget; if it is capped, the footer names the omitted count and `page` continues at the first omitted file. There is no fixed 10-file page for the aggregate. If refs are present, render the compact scope header and the same global aggregate.
+  - **no query** → return the touched-file aggregate (the old `mode:touched` view) plus a teaching line such as: “Search again with an additional query term to search write/edit content for these files.” The aggregate returns all touched files that fit the 48k budget; if it is capped, the footer names the omitted count and `page` continues at the first omitted file. There is no fixed 10-file page for the aggregate. If refs are present, render the compact scope header and restrict the aggregate to files touched by entries in the ref scope.
   - **with query** → search only file write/edit content (the old `mode:file` behavior), scoped to refs when present, with the global fallback in §4.3.
 - `/blackhole-recall` uses the same implementation, grammar, and 48k budget. There is no command-only grammar, no legacy-token translation, and no `scope` token in any surface; old `scope:`, `mode:`, and `touched:` tokens are literal search text. The human operator loses the command's `scope:all` escape hatch; whole-transcript search is left to other tooling.
 
@@ -358,38 +358,38 @@ Deferred to implementation:
 
 ## 9. Decision log
 
-| Date       | Decision                                                                                                        | Status                                  |
-| ---------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| 2026-11-26 | Research baseline: search is the entry point; `#N`/hex are second-step drills; `#N <terms>` intent is real.     | Accepted                                |
-| 2026-11-26 | Clean cut; keep ledger engine; change rendering and tool surface; no compat layer or opt-in flag.               | Accepted                                |
-| 2026-11-30 | Render alias only in new summaries; keep native hex resolvable for old sessions.                                | Accepted                                |
-| 2026-11-30 | Sticky session aliases `m1…mN`; one namespace; first assignment wins; no generation prefix.                     | Accepted                                |
-| 2026-11-30 | Derive aliases from immutable `om.folded` details; never rewrite old compaction entries.                        | Accepted                                |
-| 2026-11-30 | Resolve old aliases from the ledger; mark `[not in current summary]`, `[dropped]`, `[retired]`.                 | Accepted                                |
-| 2026-11-30 | ASCII grammar `[mN @ #a]` / `[mN @ #a-b]` / `[mN]`; source anchors are lineage-visible exact sources.           | Accepted                                |
-| 2026-11-30 | Reflection anchors to the newest supporting observation by latest visible `#N`; walk newest→oldest.             | Accepted                                |
-| 2026-11-30 | Range cap 30.                                                                                                   | Superseded by “show the ranges, no cap” |
-| 2026-11-30 | Forgiving parser only for leading refs; `github issue #123 resolution` stays text.                              | Accepted                                |
-| 2026-11-30 | Consume all leading refs; `#123, foo` scoped search in #123 + global fallback.                                  | Accepted                                |
-| 2026-11-30 | `refs` + `query` is scoped-first; global fallback only when the scope has zero hits.                            | Accepted                                |
-| 2026-11-30 | Tool params: `query`, `refs`, `source: all/file`, `page`; drop `expand`, `mode`, `scope`, `context`, `touched`. | Accepted                                |
-| 2026-11-30 | `source:"file"` no query → touched aggregate + teaching line; with query → file-content search.                 | Accepted                                |
-| 2026-11-30 | Agent tool is lineage-only; `scope:all` removed.                                                                | Accepted                                |
-| 2026-11-30 | `/blackhole-recall` shares the same implementation, grammar, and 48k budget.                                    | Accepted                                |
-| 2026-11-30 | 48k `recallResponseMaxChars` default; config key respected; no Pi read-cap coupling.                            | Accepted                                |
-| 2026-11-30 | Branch summaries / `#bN` deferred.                                                                              | Accepted                                |
-| 2026-11-30 | Pagination: 5 search hits/page; 10 ref entries/page; explicit large ranges allowed but paged.                   | Accepted                                |
-| 2026-11-30 | Exact source union accepted: source anchors are exact coalesced cited entries, not bounding spans.              | Accepted                                |
-| 2026-11-30 | Render `#420-458`; no cap on source runs or total entries; the 30-span cap is superseded.                       | Accepted                                |
-| 2026-11-30 | Comma-separated `refs` strings split; `refs` accepts a string or array.                                         | Accepted                                |
-| 2026-11-30 | A single coalesced run >100 entries gets a non-capping teaching note in the tool response only.                 | Accepted                                |
-| 2026-11-30 | Refs+query renders a compact scope header, not expanded refs; search gets the full budget.                      | Accepted                                |
-| 2026-11-30 | Global fallback only when total scoped hits are zero; page beyond scoped pages is a teaching error.             | Accepted                                |
-| 2026-11-30 | `source:"file"` no query returns the budget-limited full touched aggregate; refs show scope header + aggregate. | Accepted                                |
-| 2026-11-30 | Parser: comma/semicolon terminate leading refs; drill-down paths consume commas; no-space comma splits.         | Accepted                                |
-| 2026-11-30 | Partial invalid refs: process valid, report invalid; all invalid -> teaching error.                             | Accepted                                |
-| 2026-11-30 | Refs-only ordering: memory/drill-down first, entries ascending, dedupe, 10 items/page.                          | Accepted                                |
-| 2026-11-30 | Empty call returns recent 25 active-lineage entries.                                                            | Accepted                                |
-| 2026-11-30 | Alias + source anchors count against OM pool budgets; no alias-only fallback.                                   | Accepted                                |
-| 2026-11-30 | Scope removed entirely from the tool surface; lineage is implicit; no `scope:lineage` or `scope:all`.           | Accepted                                |
-| 2026-11-30 | `/blackhole-recall` uses the tool grammar and 48k budget; no command-only grammar, translation, or `scope:all`. | Accepted                                |
+| Date       | Decision                                                                                                          | Status                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| 2026-11-26 | Research baseline: search is the entry point; `#N`/hex are second-step drills; `#N <terms>` intent is real.       | Accepted                                |
+| 2026-11-26 | Clean cut; keep ledger engine; change rendering and tool surface; no compat layer or opt-in flag.                 | Accepted                                |
+| 2026-11-30 | Render alias only in new summaries; keep native hex resolvable for old sessions.                                  | Accepted                                |
+| 2026-11-30 | Sticky session aliases `m1…mN`; one namespace; first assignment wins; no generation prefix.                       | Accepted                                |
+| 2026-11-30 | Derive aliases from immutable `om.folded` details; never rewrite old compaction entries.                          | Accepted                                |
+| 2026-11-30 | Resolve old aliases from the ledger; mark `[not in current summary]`, `[dropped]`, `[retired]`.                   | Accepted                                |
+| 2026-11-30 | ASCII grammar `[mN @ #a]` / `[mN @ #a-b]` / `[mN]`; source anchors are lineage-visible exact sources.             | Accepted                                |
+| 2026-11-30 | Reflection anchors to the newest supporting observation by latest visible `#N`; walk newest→oldest.               | Accepted                                |
+| 2026-11-30 | Range cap 30.                                                                                                     | Superseded by “show the ranges, no cap” |
+| 2026-11-30 | Forgiving parser only for leading refs; `github issue #123 resolution` stays text.                                | Accepted                                |
+| 2026-11-30 | Consume all leading refs; `#123, foo` scoped search in #123 + global fallback.                                    | Accepted                                |
+| 2026-11-30 | `refs` + `query` is scoped-first; global fallback only when the scope has zero hits.                              | Accepted                                |
+| 2026-11-30 | Tool params: `query`, `refs`, `source: all/file`, `page`; drop `expand`, `mode`, `scope`, `context`, `touched`.   | Accepted                                |
+| 2026-11-30 | `source:"file"` no query → touched aggregate + teaching line; with query → file-content search.                   | Accepted                                |
+| 2026-11-30 | Agent tool is lineage-only; `scope:all` removed.                                                                  | Accepted                                |
+| 2026-11-30 | `/blackhole-recall` shares the same implementation, grammar, and 48k budget.                                      | Accepted                                |
+| 2026-11-30 | 48k `recallResponseMaxChars` default; config key respected; no Pi read-cap coupling.                              | Accepted                                |
+| 2026-11-30 | Branch summaries / `#bN` deferred.                                                                                | Accepted                                |
+| 2026-11-30 | Pagination: 5 search hits/page; 10 ref entries/page; explicit large ranges allowed but paged.                     | Accepted                                |
+| 2026-11-30 | Exact source union accepted: source anchors are exact coalesced cited entries, not bounding spans.                | Accepted                                |
+| 2026-11-30 | Render `#420-458`; no cap on source runs or total entries; the 30-span cap is superseded.                         | Accepted                                |
+| 2026-11-30 | Comma-separated `refs` strings split; `refs` accepts a string or array.                                           | Accepted                                |
+| 2026-11-30 | A single coalesced run >100 entries gets a non-capping teaching note in the tool response only.                   | Accepted                                |
+| 2026-11-30 | Refs+query renders a compact scope header, not expanded refs; search gets the full budget.                        | Accepted                                |
+| 2026-11-30 | Global fallback only when total scoped hits are zero; page beyond scoped pages is a teaching error.               | Accepted                                |
+| 2026-11-30 | `source:"file"` no query returns the budget-limited touched aggregate; refs show scope header + scoped aggregate. | Accepted                                |
+| 2026-11-30 | Parser: comma/semicolon terminate leading refs; drill-down paths consume commas; no-space comma splits.           | Accepted                                |
+| 2026-11-30 | Partial invalid refs: process valid, report invalid; all invalid -> teaching error.                               | Accepted                                |
+| 2026-11-30 | Refs-only ordering: memory/drill-down first, entries ascending, dedupe, 10 items/page.                            | Accepted                                |
+| 2026-11-30 | Empty call returns recent 25 active-lineage entries.                                                              | Accepted                                |
+| 2026-11-30 | Alias + source anchors count against OM pool budgets; no alias-only fallback.                                     | Accepted                                |
+| 2026-11-30 | Scope removed entirely from the tool surface; lineage is implicit; no `scope:lineage` or `scope:all`.             | Accepted                                |
+| 2026-11-30 | `/blackhole-recall` uses the tool grammar and 48k budget; no command-only grammar, translation, or `scope:all`.   | Accepted                                |

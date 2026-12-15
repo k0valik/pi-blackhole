@@ -76,6 +76,10 @@ const literalRegex = (term: string): RegExp => new RegExp(escapeRegex(term), "i"
  */
 const REGEX_TERM_HINT = /[|*+?{}()[\]\\^$]/;
 
+/** Preserve regex syntax and case-sensitive escapes while folding plain terms. */
+const termIdentity = (term: string): string =>
+  REGEX_TERM_HINT.test(term) ? term : term.toLowerCase();
+
 /**
  * Compile one query term: operator-bearing terms stay regex patterns
  * (invalid ones fall back to an escaped literal via safeRegex), plain terms —
@@ -597,7 +601,7 @@ export const searchEntriesDetailed = (
   const rawTerms = queryTerms(rawQuery);
   const terms = filterStopwords(rawTerms);
   // Duplicate terms would inflate matchCount past the coverage denominator.
-  const distinctTerms = [...new Map(terms.map((term) => [term.toLowerCase(), term])).values()];
+  const distinctTerms = [...new Map(terms.map((term) => [termIdentity(term), term])).values()];
   const compiled = compileTerms(distinctTerms);
   const snipRe = snippetRegex(distinctTerms);
 
@@ -616,7 +620,7 @@ export const searchEntriesDetailed = (
   }
 
   const ctx = buildBM25Context(docs, compiled);
-  const effectiveTermCount = new Set(compiled.map((c) => c.term.toLowerCase())).size;
+  const effectiveTermCount = new Set(compiled.map((c) => termIdentity(c.term))).size;
 
   interface ScoredRecall {
     hit: SearchHit;
@@ -643,11 +647,10 @@ export const searchEntriesDetailed = (
         bestPriority = priority;
       }
     }
-    let mc = bestCoverage;
+    const blockCoverage = bestCoverage;
     let priority = bestPriority;
-    if (mc === 0) {
-      mc = countMatches(hay, compiled);
-      if (mc === 0) continue;
+    if (blockCoverage === 0) {
+      if (countMatches(hay, compiled) === 0) continue;
       const fallbackKind = fallbackBlockKind(e.role);
       priority = BLOCK_PRIORITY[fallbackKind];
       const fallbackText = messages[i]
@@ -661,9 +664,15 @@ export const searchEntriesDetailed = (
     const fileMatches = computeFileMatches(messages[i], distinctTerms);
     const extra = fileMatches.length > 0 ? { fileMatches } : {};
     scored.push({
-      hit: { ...e, snippet: snip, matchCount: mc, termCount: effectiveTermCount, ...extra },
+      hit: {
+        ...e,
+        snippet: snip,
+        matchCount: blockCoverage,
+        termCount: effectiveTermCount,
+        ...extra,
+      },
       score,
-      blockCoverage: mc,
+      blockCoverage,
       blockPriority: priority,
     });
   }

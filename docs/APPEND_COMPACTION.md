@@ -19,7 +19,7 @@ Each compaction also stores one complete fallback summary. If the prior complete
 
 Observational memory and the shared recall note are not frozen inside every segment. Blackhole adds one current trailing message after the immutable VCC chain.
 
-OM aliases are derived from the `om.folded` details of prior compactions; they are not stored in immutable segments. The latest trailing OM message uses the newest aliases, while older segments and their summaries remain byte-identical. If a compaction is off the active branch, its records get no alias here; they remain reachable by their native 12-hex id.
+OM aliases are derived from the `om.folded` details of prior compactions; they are not stored in immutable segments. The latest trailing OM message uses the newest aliases, while older segments and their summaries remain byte-identical. If a compaction is off the active branch, its records get no alias here, and their native 12-hex id is not recallable from the active branch; switch to a branch containing the record before recalling it.
 
 Environment override:
 

@@ -60,6 +60,56 @@ describe("detectContextWindow", () => {
     const manager = { buildSessionProjection: () => ({ entries: "nope" }) };
     expect(detectContextWindow(manager)).toMatchObject({ status: "unavailable" });
   });
+
+  it.each([
+    ["null row", null],
+    ["non-array messages", { sourceEntry: { id: "m1" }, messages: null }],
+    ["null source entry", { sourceEntry: null, messages: [] }],
+  ])("fails open for a malformed projection row (%s)", (_label, badRow) => {
+    const manager = {
+      buildSessionProjection: () => ({
+        entries: [{ sourceEntry: { id: "m0" }, messages: [{ role: "user" }] }, badRow],
+      }),
+    };
+    expect(detectContextWindow(manager)).toMatchObject({ status: "unavailable" });
+  });
+
+  it("keeps an ambiguous persisted omission target live", () => {
+    const persisted = {
+      role: "toolResult",
+      toolCallId: "call-1",
+      content: "same output",
+    };
+    const branch = [
+      { id: "t1", type: "message", message: persisted },
+      {
+        id: "c1",
+        type: "compaction",
+        details: {
+          retainedToolOutputProjection: {
+            version: 1,
+            retainedTokens: 0,
+            omittedTokens: 1,
+            pendingCount: 0,
+            omissions: [{ entryId: "t1", marker: "[omitted]" }],
+          },
+        },
+      },
+    ];
+    const manager = {
+      getBranch: () => branch,
+      buildSessionProjection: () => ({
+        entries: [
+          { sourceEntry: { id: "t1" }, messages: [structuredClone(persisted)] },
+          { sourceEntry: { id: "t2" }, messages: [structuredClone(persisted)] },
+        ],
+      }),
+    };
+    expect(detectContextWindow(manager)).toEqual({
+      status: "available",
+      entryIds: new Set(["t1", "t2"]),
+    });
+  });
 });
 
 describe("contextIndicesFromEntryIds", () => {

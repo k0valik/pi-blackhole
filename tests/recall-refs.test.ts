@@ -93,6 +93,22 @@ describe("parseLeadingRefs", () => {
     expect(parseLeadingRefs("#123:src/a,b.ts").refs).toHaveLength(1);
   });
 
+  it("does not split before a partial ref-like path segment", () => {
+    for (const path of ["src/a,m1.ts", "src/a,a1b2c3d4e5f6.ts"]) {
+      const parsed = parseLeadingRefs(`#123:${path}`);
+      expect(parsed.refs).toHaveLength(1);
+      expect(parsed.refs[0]).toMatchObject({ kind: "drilldown", pathPattern: path });
+      expect(parsed.invalid).toEqual([]);
+    }
+  });
+
+  it("still splits before a complete alias after a path separator", () => {
+    expect(parseLeadingRefs("#123:text,m7").refs.map((ref) => ref.kind)).toEqual([
+      "drilldown",
+      "memory-alias",
+    ]);
+  });
+
   it("parses aliases and 12-hex memory ids", () => {
     expect(parseLeadingRefs("m12 query").refs[0]).toMatchObject({
       kind: "memory-alias",
@@ -234,6 +250,14 @@ describe("parseRecallModifiers", () => {
 
   it("rejects an unknown source value instead of searching it literally", () => {
     expect(parseRecallModifiers("draft source:everything").error).toContain("source:");
+  });
+
+  it("rejects a source modifier with trailing suffix", () => {
+    expect(parseRecallModifiers("draft source:file-extra").error).toContain("source:");
+  });
+
+  it("rejects a fractional page modifier", () => {
+    expect(parseRecallModifiers("draft page:1.5").error).toContain("page:");
   });
 
   it("leaves removed scope and mode tokens as literal text", () => {

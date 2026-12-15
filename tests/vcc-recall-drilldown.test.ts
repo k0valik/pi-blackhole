@@ -953,3 +953,159 @@ describe("expandEntryFile #N:text disambiguation", () => {
     }
   });
 });
+
+describe("expandEntryFile thinking and lineage guidance", () => {
+  const writeSession = (messages: Array<Record<string, unknown>>) => {
+    const dir = mkdtempSync(join(tmpdir(), "drilldown-thinking-"));
+    const file = join(dir, "session.jsonl");
+    writeFileSync(
+      file,
+      messages
+        .map((message, i) => JSON.stringify({ type: "message", id: `m${i}`, message }))
+        .join("\n") + "\n",
+      "utf8",
+    );
+    return { dir, file };
+  };
+
+  it("opens a non-redacted thinking body through #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "hidden reasoning needle" }],
+      },
+    ]);
+    try {
+      const result = expandEntryFile(file, 0, "text");
+      expect(result).toContain("hidden reasoning needle");
+      expect(result).not.toContain("is empty (no message text)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes redacted thinking from #N:text", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "secret thought", redacted: true }],
+      },
+    ]);
+    try {
+      const result = expandEntryFile(file, 0, "text");
+      expect(result).toContain("is empty (no message text)");
+      expect(result).not.toContain("secret thought");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves a matching write body before returning read guidance", async () => {
+    const { expandEntryFile } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "tc-read",
+            name: "read",
+            arguments: { path: "a.ts" },
+          },
+          {
+            type: "toolCall",
+            id: "tc-write",
+            name: "write",
+            arguments: { path: "context.txt", content: "written body needle\n" },
+          },
+        ],
+      },
+    ]);
+    try {
+      const result = expandEntryFile(file, 0, "text");
+      expect(result).toContain("written body needle");
+      expect(result).not.toContain("has no write/edit content");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not link a read result that is off the active lineage", async () => {
+    const { expandEntryFileDetailed } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "tc1",
+            name: "read",
+            arguments: { path: "a.ts" },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "read",
+        content: [{ type: "text", text: "off-lineage result body" }],
+      },
+      { role: "user", content: "active branch continues without the result" },
+    ]);
+    try {
+      const result = expandEntryFileDetailed(
+        file,
+        0,
+        "a.ts",
+        false,
+        undefined,
+        undefined,
+        new Set([0, 2]),
+      ).text;
+      expect(result).not.toContain("#1:text");
+      expect(result).toContain("result not on active lineage");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still links a read result on the active lineage", async () => {
+    const { expandEntryFileDetailed } = await import("../src/core/drill-down.js");
+    const { dir, file } = writeSession([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "tc1",
+            name: "read",
+            arguments: { path: "a.ts" },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "read",
+        content: [{ type: "text", text: "active result body" }],
+      },
+      { role: "user", content: "next" },
+    ]);
+    try {
+      const result = expandEntryFileDetailed(
+        file,
+        0,
+        "a.ts",
+        false,
+        undefined,
+        undefined,
+        new Set([0, 1, 2]),
+      ).text;
+      expect(result).toContain("#1:text");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

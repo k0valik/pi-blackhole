@@ -278,7 +278,7 @@ Bounding cap on any single `recall` tool / `/blackhole-recall` response. A huge 
 - Search pages hold 5 hits; refs-only pages hold 10 items. `page` must be a positive integer; non-positive or fractional values are rejected. A refs+query call uses a compact scope header, so the search gets the full budget.
 - Total budget enforced entry-aware (trailing entries dropped before the header, footer names the omitted count + continuation).
 
-Session JSONL and the complete stored content are never modified — only what a single recall response renders is bounded, and the full payload stays reachable via `#N:text:full` / `#N:path:full` or paged drill-downs (`#N:text:offset:limit` / `#N:path:offset:limit`).
+Session JSONL and the complete stored content are never modified — only what a single recall response renders is bounded. Multi-line payloads stay reachable via `#N:text:full` / `#N:path:full` or paged drill-downs (`#N:text:offset:limit` / `#N:path:offset:limit`). Because clipping is line-based, a single line longer than the effective response budget cannot be recovered in full by any view while the cap is below that line length; raise `recallResponseMaxChars` above the line length (or set it to `0`) and retry.
 
 | Type | Default | Range |
 |------|---------|-------|
