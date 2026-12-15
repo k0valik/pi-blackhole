@@ -589,14 +589,12 @@ export function normalizeThresholdKnobs(rec: Record<string, unknown>): void {
     delete rec.providerIdleTimeoutMs;
   }
   const workerAttempt = rec.workerAttemptTimeoutMs;
-  if (
-    !(
-      typeof workerAttempt === "number" &&
-      Number.isInteger(workerAttempt) &&
-      workerAttempt >= 0 &&
-      workerAttempt <= MAX_TIMER_DELAY_MS
-    )
-  ) {
+  if (!(
+    typeof workerAttempt === "number" &&
+    Number.isInteger(workerAttempt) &&
+    workerAttempt >= 0 &&
+    workerAttempt <= MAX_TIMER_DELAY_MS
+  )) {
     delete rec.workerAttemptTimeoutMs;
   }
 }

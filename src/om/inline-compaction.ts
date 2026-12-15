@@ -1,6 +1,6 @@
 import { AgentSession, type CompactionResult } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, parse } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { debugLog } from "./debug-log.js";
 
@@ -67,24 +67,14 @@ interface PatchableSession {
   compact(customInstructions?: string): Promise<CompactionResult>;
   _bindExtensionCore(runner: unknown): unknown;
   _emit?(event: unknown): void;
-  _disconnectFromAgent?(): void;
-  _reconnectToAgent?(): void;
   _compactionAbortController?: AbortController;
   _autoCompactionAbortController?: AbortController;
 }
 
-type PatchableSessionPrototype = Pick<
-  PatchableSession,
-  "abort" | "compact" | "_bindExtensionCore"
-> &
-  Partial<Pick<PatchableSession, "_disconnectFromAgent" | "_reconnectToAgent">>;
+type PatchableSessionPrototype = Pick<PatchableSession, "abort" | "compact" | "_bindExtensionCore">;
 
 interface PatchableSessionClass {
   prototype: PatchableSessionPrototype;
-}
-
-interface CompactShape {
-  disconnectsAgent: boolean;
 }
 
 /**
@@ -99,14 +89,13 @@ interface HostPrepareBinding {
 interface InstalledAdapter {
   status: InlineCompactionAdapterStatus;
   originalCompact?: PatchableSession["compact"];
-  shape?: CompactShape;
+  prototype?: PatchableSessionPrototype;
   hostBinding?: HostPrepareBinding;
 }
 
 interface SessionRecord {
   session: PatchableSession;
   originalCompact: PatchableSession["compact"];
-  shape: CompactShape;
   /** Installation that produced this record, used to detect no-op rebinds. */
   install: InstalledAdapter;
   hostBinding?: HostPrepareBinding;
@@ -346,12 +335,23 @@ function assignsAgentMessages(source: string, prototype: PatchableSessionPrototy
   return false;
 }
 
+function delegatesToCapturedCompact(source: string): boolean {
+  return (
+    /\b[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*(?:apply|call)\s*\(\s*this\b/.test(source) ||
+    /\b[A-Za-z_$][\w$]*\s*\.\s*bind\s*\(\s*this\b/.test(source) ||
+    /\bReflect\s*\.\s*apply\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*this\b/.test(source)
+  );
+}
+
 /**
- * Detect which known Pi `AgentSession.compact()` contract this prototype
- * implements. Returns the shape, or a human-readable reason the class is
- * unsupported so callers can report why inline compaction degrades.
+ * Validate the current Pi `AgentSession.compact()` contract. Returns a
+ * human-readable reason when the class is unsupported so callers can report
+ * why inline compaction degrades. A thin delegating wrapper installed by
+ * another extension is accepted because it hides the original method; the
+ * runtime quiesce invariant still verifies that the underlying compact()
+ * invoked the intercepted abort hook.
  */
-function detectCompactShape(prototype: PatchableSessionPrototype): CompactShape | string {
+function validateCompactShape(prototype: PatchableSessionPrototype): string | undefined {
   if (typeof prototype.compact !== "function") {
     return "AgentSession.compact() is missing";
   }
@@ -365,27 +365,20 @@ function detectCompactShape(prototype: PatchableSessionPrototype): CompactShape 
   const source = maskNonCodeText(Function.prototype.toString.call(prototype.compact));
   const abortCalls = countMethodCalls(source, "abort");
   if (
-    abortCalls !== 1 ||
-    !source.includes("appendCompaction") ||
-    !assignsAgentMessages(source, prototype)
+    abortCalls === 1 &&
+    source.includes("appendCompaction") &&
+    assignsAgentMessages(source, prototype)
   ) {
-    return "unsupported AgentSession.compact() shape";
-  }
-
-  const disconnectCalls = countMethodCalls(source, "_disconnectFromAgent");
-  const reconnectCalls = countMethodCalls(source, "_reconnectToAgent");
-  if (disconnectCalls === 0 && reconnectCalls === 0) {
-    return { disconnectsAgent: false };
+    return undefined;
   }
   if (
-    disconnectCalls === 1 &&
-    reconnectCalls === 1 &&
-    typeof prototype._disconnectFromAgent === "function" &&
-    typeof prototype._reconnectToAgent === "function"
+    abortCalls === 0 &&
+    !source.includes("appendCompaction") &&
+    delegatesToCapturedCompact(source)
   ) {
-    return { disconnectsAgent: true };
+    return undefined;
   }
-  return "unsupported AgentSession disconnect/reconnect shape";
+  return "unsupported AgentSession.compact() shape";
 }
 
 function shadowProperty(target: object, key: string, value: unknown): () => void {
@@ -434,7 +427,7 @@ function registerSession(
   installed: InstalledAdapter,
   registry: AdapterRegistry,
 ): void {
-  if (!installed.originalCompact || !installed.shape) return;
+  if (!installed.originalCompact) return;
   if (
     !session.sessionManager ||
     typeof session.sessionManager !== "object" ||
@@ -465,7 +458,6 @@ function registerSession(
   registry.sessions.set(session.sessionManager, {
     session,
     originalCompact: installed.originalCompact,
-    shape: installed.shape,
     install: installed,
     hostBinding: installed.hostBinding,
   });
@@ -572,6 +564,57 @@ function findBundledRuntimeModule(entrypoint: string, packageRoot: string): stri
   return undefined;
 }
 
+const RELATIVE_MODULE_SPECIFIER = /\bfrom\s*["'](\.[^"']+)["']|\bimport\s*["'](\.[^"']+)["']/g;
+const EXPORTS_AGENT_SESSION =
+  /^[ \t]*export\s+(?:default\s+)?(?:class|function|const|let|var)\s+AgentSession\b|^[ \t]*export\s*\{[^}]*\bAgentSession\b[^}]*\}(?!\s*from)/m;
+
+/**
+ * Follow static relative imports/exports from an already-loaded host module to
+ * the module that defines `AgentSession`. Unbundled Pi's CLI points at
+ * `main.js` (which exports no session), while the live session class comes
+ * from a transitively imported module; importing that cached module avoids
+ * loading the whole modular barrel.
+ */
+function findAgentSessionModule(startModule: string, packageRoot: string): string | undefined {
+  let resolvedStart: string;
+  try {
+    resolvedStart = realpathSync(startModule);
+  } catch {
+    return undefined;
+  }
+
+  const queue = [resolvedStart];
+  const visited = new Set<string>();
+  for (let index = 0; index < queue.length && index < 512; index += 1) {
+    const modulePath = queue[index];
+    if (visited.has(modulePath)) continue;
+    visited.add(modulePath);
+    if (!isWithinDirectory(modulePath, packageRoot)) continue;
+
+    let source: string;
+    try {
+      source = readFileSync(modulePath, "utf8");
+    } catch {
+      continue;
+    }
+    if (EXPORTS_AGENT_SESSION.test(source)) return modulePath;
+
+    for (const match of source.matchAll(RELATIVE_MODULE_SPECIFIER)) {
+      const specifier = match[1] ?? match[2];
+      if (!specifier) continue;
+      let target: string;
+      try {
+        target = realpathSync(join(dirname(modulePath), specifier));
+      } catch {
+        continue;
+      }
+      if (!isWithinDirectory(target, packageRoot) || visited.has(target)) continue;
+      queue.push(target);
+    }
+  }
+  return undefined;
+}
+
 /**
  * Resolve the host's `prepareCompaction` once per package root. The shared
  * registry entry keeps the single-host diagnostics contract; the returned map
@@ -645,10 +688,16 @@ async function resolveHostPrepareCompaction(
   return byRoot;
 }
 
+function isWithinDirectory(candidate: string, directory: string): boolean {
+  const rel = relative(directory, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 export async function installHostInlineCompactionAdapter(
   options: HostInlineCompactionInstallOptions = {},
 ): Promise<InlineCompactionAdapterStatus> {
   const packageRoots = new Set<string>();
+  const authoritativeRoots = new Set<string>();
   const hostPaths = new Set<string>();
   const stack = options.stack ?? new Error().stack ?? "";
   for (const framePath of parseHostFramePaths(stack)) hostPaths.add(framePath);
@@ -658,7 +707,17 @@ export async function installHostInlineCompactionAdapter(
 
   for (const hostPath of hostPaths) {
     const root = findPiPackageRoot(hostPath);
-    if (root) packageRoots.add(root);
+    if (!root) continue;
+    packageRoots.add(root);
+    let resolvedHostPath = hostPath;
+    try {
+      resolvedHostPath = realpathSync(hostPath);
+    } catch {
+      // Keep the supplied path; only an actual dist/bundle path selects the bundled host.
+    }
+    if (isWithinDirectory(resolvedHostPath, join(root, "dist", "bundle"))) {
+      authoritativeRoots.add(root);
+    }
   }
 
   const registry = getRegistry();
@@ -681,10 +740,15 @@ export async function installHostInlineCompactionAdapter(
   for (const hostPath of hostPaths) {
     for (const packageRoot of packageRoots) {
       if (findPiPackageRoot(hostPath) !== packageRoot) continue;
-      const bundledRuntime = findBundledRuntimeModule(hostPath, packageRoot);
-      if (!bundledRuntime) continue;
-      fastCandidates.set(bundledRuntime, packageRoot);
-      attemptedPaths.add(bundledRuntime);
+      const runtimeModule = findBundledRuntimeModule(hostPath, packageRoot);
+      if (!runtimeModule) continue;
+      const isBundledModule = isWithinDirectory(runtimeModule, join(packageRoot, "dist", "bundle"));
+      if (isBundledModule) authoritativeRoots.add(packageRoot);
+      const candidate = isBundledModule
+        ? runtimeModule
+        : (findAgentSessionModule(runtimeModule, packageRoot) ?? runtimeModule);
+      fastCandidates.set(candidate, packageRoot);
+      attemptedPaths.add(candidate);
     }
   }
 
@@ -703,6 +767,10 @@ export async function installHostInlineCompactionAdapter(
         failureReasons.push(`${modulePath}: AgentSession export missing`);
         return;
       }
+      // A resolved module exporting AgentSession identifies the live host;
+      // a rejected shape must not authorize loading another copy from its
+      // package (the modular barrel is dead when this host runs bundled).
+      authoritativeRoots.add(packageRoot);
 
       const status = installInlineCompactionAdapter({
         sessionClass: hostModule.AgentSession,
@@ -728,11 +796,12 @@ export async function installHostInlineCompactionAdapter(
     await attempt(modulePath, packageRoot);
   }
 
-  // Same-root fallback barrel for every root that produced no supported
-  // candidate. Roots already patched through a fast candidate skip this, so a
-  // working bundle still never pays the barrel's import cost.
+  // Same-root fallback barrel only for roots where discovery found no live
+  // AgentSession module at all. Once a candidate exported AgentSession (or the
+  // host runs from dist/bundle), importing the modular barrel patches an
+  // unused copy, lies about support, and pays a fresh dependency graph.
   for (const packageRoot of packageRoots) {
-    if (supportedRoots.has(packageRoot)) continue;
+    if (supportedRoots.has(packageRoot) || authoritativeRoots.has(packageRoot)) continue;
     const modulePath = join(packageRoot, "dist", "index.js");
     if (attemptedPaths.has(modulePath)) continue;
     attemptedPaths.add(modulePath);
@@ -771,9 +840,9 @@ export function installInlineCompactionAdapter(
     return existing.status;
   }
 
-  const shape = detectCompactShape(prototype);
-  if (typeof shape === "string") {
-    const status = { supported: false, reason: shape };
+  const shapeFailure = validateCompactShape(prototype);
+  if (shapeFailure) {
+    const status = { supported: false, reason: shapeFailure };
     registry.installs.set(prototype, { status });
     return status;
   }
@@ -783,7 +852,7 @@ export function installInlineCompactionAdapter(
   const installed: InstalledAdapter = {
     status: { supported: true },
     originalCompact,
-    shape,
+    prototype,
     hostBinding,
   };
 
@@ -904,7 +973,11 @@ export async function compactInlineAtTurnBoundary(
     );
   }
 
-  const { session, originalCompact, shape } = record;
+  const { session, originalCompact } = record;
+  // Use the live prototype method so wrappers installed after Blackhole keep
+  // observing the call; fall back to the captured method if it disappeared.
+  const liveCompact = record.install.prototype?.compact;
+  const compactToRun = typeof liveCompact === "function" ? liveCompact : originalCompact;
   if (
     registry.compactionInFlight.has(session) ||
     session._compactionAbortController ||
@@ -922,7 +995,6 @@ export async function compactInlineAtTurnBoundary(
   const restores: Array<() => void> = [];
   const realAbort = session.abort;
   let abortSuppressed = false;
-  let disconnectSuppressed = false;
   const messagesBefore = session.agent.state.messages;
 
   let result!: CompactionResult;
@@ -932,28 +1004,6 @@ export async function compactInlineAtTurnBoundary(
 
   try {
     try {
-      if (shape.disconnectsAgent) {
-        const realDisconnect = session._disconnectFromAgent;
-        if (!realDisconnect) {
-          throw new InlineCompactionUnavailableError(
-            "Blackhole inline compaction is unavailable: disconnect hook disappeared",
-          );
-        }
-        restores.push(
-          shadowProperty(
-            session,
-            "_disconnectFromAgent",
-            function inlineDisconnect(this: PatchableSession): void {
-              if (!disconnectSuppressed) {
-                disconnectSuppressed = true;
-                return;
-              }
-              realDisconnect.call(this);
-            },
-          ),
-        );
-      }
-
       restores.push(
         shadowProperty(
           session,
@@ -982,12 +1032,12 @@ export async function compactInlineAtTurnBoundary(
         );
       }
 
-      result = await originalCompact.call(session, customInstructions);
+      result = await compactToRun.call(session, customInstructions);
       // Mark the refresh before validating the quiesce invariant. If a future Pi
       // shape mutates state but does not invoke the expected hook, the error stays
       // explicit while the still-active loop is prevented from using stale context.
       registry.refreshPending.add(session);
-      if (!abortSuppressed || (shape.disconnectsAgent && !disconnectSuppressed)) {
+      if (!abortSuppressed) {
         throw new InlineCompactionUnavailableError(
           "Blackhole inline compaction invariant failed: Pi quiesce hooks were not invoked as expected",
         );

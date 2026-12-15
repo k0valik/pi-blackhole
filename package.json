@@ -57,22 +57,22 @@
     "typescript": "6.0.3"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "1.6.1",
-    "@earendil-works/pi-ai": "1.6.1",
-    "@earendil-works/pi-coding-agent": "1.6.1",
-    "@earendil-works/pi-tui": "1.6.1",
-    "lint-staged": "17.6.2",
-    "oxfmt": "^0.80.0",
-    "oxlint": "1.95.0",
+    "@earendil-works/pi-agent-core": "1.9.1",
+    "@earendil-works/pi-ai": "1.9.1",
+    "@earendil-works/pi-coding-agent": "1.9.1",
+    "@earendil-works/pi-tui": "1.9.1",
+    "lint-staged": "17.7.0",
+    "oxfmt": "^0.82.0",
+    "oxlint": "1.97.0",
     "simple-git-hooks": "^2.14.0",
-    "typebox": "1.4.7",
+    "typebox": "1.4.9",
     "vitest": "5.1.2"
   },
   "peerDependencies": {
-    "@earendil-works/pi-agent-core": ">=0.85.1 <2.0.0",
-    "@earendil-works/pi-ai": ">=0.85.1 <2.0.0",
-    "@earendil-works/pi-coding-agent": ">=0.85.1 <2.0.0",
-    "@earendil-works/pi-tui": ">=0.85.1 <2.0.0",
+    "@earendil-works/pi-agent-core": ">=1.8.0 <2.0.0",
+    "@earendil-works/pi-ai": ">=1.8.0 <2.0.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0 <2.0.0",
+    "@earendil-works/pi-tui": ">=1.8.0 <2.0.0",
     "typebox": "*"
   },
   "lint-staged": {
