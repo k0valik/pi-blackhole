@@ -206,9 +206,10 @@ export const registerPiVccCommand = (pi: ExtensionAPI, runtime: Runtime) => {
             {
               customType: "blackhole-prefix-compaction",
               content:
-                "blackhole prefix-compaction started. Stop other work and produce the compaction summary now: " +
-                "call self_compact with a concise summary of completed work, constraints, decisions, blockers, and next actions. " +
-                "The harness will wait for your summary, compact at a safe boundary, and continue.",
+                "blackhole prefix-compaction started. Stop other work and write a forward-looking handoff for your " +
+                "future self now: call self_compact with ordered next steps, blockers, constraints, decisions and " +
+                "rationale, rejected approaches, and non-obvious context — avoid recapping code/git-discoverable details. " +
+                "The harness will wait for your handoff, compact at a safe boundary, and continue.",
               display: true,
             },
             { triggerTurn: true, deliverAs: "steer" },

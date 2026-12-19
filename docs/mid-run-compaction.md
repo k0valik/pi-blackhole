@@ -71,7 +71,7 @@ The settled `agent_end` path remains unchanged for persisted sessions, and serve
 
 ### Threshold
 
-Derived per evaluation (issue [#60](https://github.com/k0valik/pi-blackhole/issues/60)): explicit `compactAfterTokens` > `compactAfterRatio` × context window > `compactReserveTokens` derivation > preset curve. A legacy file-level `81000` is treated as scaffold residue and dropped. The threshold is re-derived on every event, so a mid-session `/model` switch is picked up on the next check.
+Derived per evaluation (issue [#60](https://github.com/k0valik/pi-blackhole/issues/60)): the effective threshold composes bounds by minimum — `compactAfterTokens` (cap), `ratio × context window` (explicit `compactAfterRatio` or the selected preset curve), and `window − compactReserveTokens` (optional reserve). A legacy file-level `81000` is treated as scaffold residue and dropped. The threshold is re-derived on every event, so a mid-session `/model` switch is picked up on the next check; usage prefers trusted provider usage for the active model, else a transcript estimate.
 
 ### Retry / backoff
 

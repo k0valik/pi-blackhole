@@ -215,6 +215,13 @@ export class Runtime {
   };
   /** Session whose run just completed a self_compact and may need one synthetic continuation. */
   selfCompactContinuationSessionId?: string;
+  /** Most recent resolved observer budget, reused by checkpoint scheduling. */
+  lastObserverBudget?: {
+    window: number;
+    inputBudget: number;
+    outputAllowance: number;
+    usableChunkTokens: number;
+  };
   /** AbortController for the pending auto-compaction wait loop, or null if none.
    * Set when handleAgentEnd schedules a wait; cleared on abort, success, or terminal bail.
    * agent_start handlers read this to abort the pending wait when a new turn starts. */
@@ -377,6 +384,7 @@ export class Runtime {
       this.pendingSelfCompact = undefined;
       this.manualCompactionRequest = undefined;
       this.selfCompactContinuationSessionId = undefined;
+      this.lastObserverBudget = undefined;
     }
     if (this.sessionIdentity !== undefined && this.sessionIdentity !== sessionIdentity) {
       this.lifecycleController.abort();

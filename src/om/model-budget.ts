@@ -72,35 +72,31 @@ export function presetRatioForWindow(anchors: PresetAnchor[], window: number): n
 /** Names already warned about (unknown preset fallback) — warn once per process. */
 const warnedPresetNames = new Set<string>();
 
-/**
- * Resolve the effective auto-compaction threshold.
- *
- * Precedence (each tier applies only when its value is valid — 0 means
- * "not set" and invalid values fall through to the next tier):
- *  1. Explicit `compactAfterTokens` (positive integer; always wins when valid)
- *  2. `compactAfterRatio` (in (0, 1]) → max(1, floor(window × ratio))
- *  3. `compactReserveTokens` (positive integer) → max(1, window − reserve)
- *  4. Selected preset curve (`compactAfterPreset`, defaulting to "default") →
- *     max(1, floor(window × ratio₍window₎)) over the effective anchors
- *
- * A config straight from loadUnifiedConfig always carries `compactAfterPreset`
- * (DEFAULTS "default"), so the built-in curve is the no-knob behavior. Always
- * returns a positive integer ≥ 1 — never undefined (an undefined threshold
- * would invert the trigger gate and compact on every event).
- */
-export function compactThresholdTokens(cfg: CompactThresholdConfig, contextWindow: number): number {
-  // Validity (not mere presence) decides: 0 means "not set" and out-of-range
-  // values fall through to the next tier — see isFixedTokenThreshold et al.
-  // A literal 81000 still pins here; dropping that residue is the loader's job.
-  if (isFixedTokenThreshold(cfg.compactAfterTokens)) return cfg.compactAfterTokens;
-  if (isWindowRatio(cfg.compactAfterRatio)) {
-    return Math.max(1, Math.floor(contextWindow * cfg.compactAfterRatio));
-  }
-  if (isReserveTokens(cfg.compactReserveTokens)) {
-    return Math.max(1, contextWindow - cfg.compactReserveTokens);
-  }
+export interface CompactThresholdCandidates {
+  /** Optional absolute ceiling from compactAfterTokens. */
+  cap?: number;
+  /** Window-ratio candidate (explicit ratio or selected preset curve). */
+  ratio: number;
+  /** Optional headroom candidate from compactReserveTokens. */
+  reserve?: number;
+}
+
+export interface ResolvedCompactThreshold {
+  window: number;
+  threshold: number;
+  /** Effective ratio used for the ratio candidate. */
+  ratio: number;
+  ratioSource: "compactAfterRatio" | "preset";
+  presetName: string;
+  candidates: CompactThresholdCandidates;
+}
+
+function effectivePresetRatio(
+  cfg: CompactThresholdConfig,
+  window: number,
+): { ratio: number; presetName: string } {
   const name = cfg.compactAfterPreset ?? "default";
-  const anchors = effectivePresets(cfg)[name];
+  let anchors = effectivePresets(cfg)[name];
   if (anchors === undefined) {
     if (!warnedPresetNames.has(name)) {
       warnedPresetNames.add(name);
@@ -108,12 +104,66 @@ export function compactThresholdTokens(cfg: CompactThresholdConfig, contextWindo
         `blackhole: unknown compaction preset "${name}" — falling back to the built-in "default" curve`,
       );
     }
-    return Math.max(
-      1,
-      Math.floor(contextWindow * presetRatioForWindow(BUILTIN_PRESETS.default, contextWindow)),
-    );
+    anchors = BUILTIN_PRESETS.default;
   }
-  return Math.max(1, Math.floor(contextWindow * presetRatioForWindow(anchors, contextWindow)));
+  return { ratio: presetRatioForWindow(anchors, window), presetName: name };
+}
+
+/**
+ * Resolve the effective auto-compaction threshold from composable bounds:
+ *
+ *   threshold = min(explicit cap?, ratio × window, window − reserve?)
+ *
+ * - `compactAfterTokens` is an absolute cap (valid positive integer).
+ * - The ratio bound uses explicit `compactAfterRatio` when valid; otherwise
+ *   the selected preset curve (`compactAfterPreset`, default "default")
+ *   supplies `ratioForWindow`.
+ * - `compactReserveTokens` is an optional headroom bound (`window − reserve`).
+ *
+ * Unlike the old precedence tiers, a looser bound never disables a tighter
+ * one: setting a cap cannot push compaction past the curve, and setting a
+ * reserve cannot push it past the cap/curve. `0`/invalid values are ignored
+ * as unset. Always yields a positive integer ≥ 1.
+ */
+export function resolveCompactThreshold(
+  cfg: CompactThresholdConfig,
+  contextWindow: number,
+): ResolvedCompactThreshold {
+  const window =
+    Number.isFinite(contextWindow) && contextWindow > 0 ? Math.floor(contextWindow) : 128_000;
+  let ratio: number;
+  let ratioSource: "compactAfterRatio" | "preset";
+  let presetName = cfg.compactAfterPreset ?? "default";
+  if (isWindowRatio(cfg.compactAfterRatio)) {
+    ratio = cfg.compactAfterRatio;
+    ratioSource = "compactAfterRatio";
+  } else {
+    const preset = effectivePresetRatio(cfg, window);
+    ratio = preset.ratio;
+    ratioSource = "preset";
+    presetName = preset.presetName;
+  }
+  const candidates: CompactThresholdCandidates = {
+    ratio: Math.max(1, Math.floor(window * ratio)),
+  };
+  if (isFixedTokenThreshold(cfg.compactAfterTokens)) {
+    candidates.cap = cfg.compactAfterTokens;
+  }
+  if (isReserveTokens(cfg.compactReserveTokens)) {
+    // Reserve >= window leaves no headroom — clamp so the trigger still fires
+    // once real content exists instead of never / always.
+    candidates.reserve = Math.max(1, window - cfg.compactReserveTokens);
+  }
+  const bounds = [candidates.cap, candidates.ratio, candidates.reserve].filter(
+    (value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0,
+  );
+  const threshold = Math.max(1, Math.floor(Math.min(...bounds)));
+  return { window, threshold, ratio, ratioSource, presetName, candidates };
+}
+
+/** Effective threshold number (see resolveCompactThreshold for composition). */
+export function compactThresholdTokens(cfg: CompactThresholdConfig, contextWindow: number): number {
+  return resolveCompactThreshold(cfg, contextWindow).threshold;
 }
 
 /**

@@ -9,18 +9,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { autoCompactThreshold } from "../model-budget.js";
 import { debugLog } from "../debug-log.js";
 import { matchesSkippedProvider } from "../../core/provider-skip.js";
 import type { Entry } from "../ledger/types.js";
 import type { Runtime } from "../runtime.js";
+import { contextAccountingDebug, measureContextUsage } from "../context-accounting.js";
 import {
   normalizeStringArray,
   type CheckpointDeltaPatch,
   type CheckpointStatePatch,
   type PendingSelfCompact,
 } from "./types.js";
-import { cycleProgressTokens, SELF_COMPACT_ELIGIBLE_FRACTION } from "./store.js";
 
 export const SELF_COMPACT_TOOL_NAME = "self_compact";
 
@@ -31,26 +30,50 @@ export const SelfCompactSchema = Type.Object({
   summary: Type.String({
     minLength: 1,
     description:
-      "Concise narrative summary of work, findings, decisions, and remaining work since the last checkpoint.",
+      "Forward-looking handoff to your future self: where things stand, next steps, blockers, constraints, decisions/rationale, rejected approaches, and non-obvious context. Do not recap implementation details that can be rediscovered from code, git, or recall.",
   }),
   reason: OptionalString,
   state: Type.Optional(
     Type.Object({
-      objective: OptionalString,
-      currentState: OptionalString,
-      completed: OptionalStringArray,
+      objective: Type.Optional(
+        Type.String({ description: "Overall user goal for the current work." }),
+      ),
+      currentState: Type.Optional(
+        Type.String({ description: "Concise orientation for a resuming assistant." }),
+      ),
+      completed: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Only milestones affecting continuation or preventing repeated work.",
+        }),
+      ),
       inProgress: OptionalStringArray,
       blocked: OptionalStringArray,
-      nextActions: OptionalStringArray,
+      nextActions: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Ordered concrete next steps; the heart of the handoff.",
+        }),
+      ),
       constraints: OptionalStringArray,
     }),
   ),
   delta: Type.Optional(
     Type.Object({
-      decisions: OptionalStringArray,
-      rejectedApproaches: OptionalStringArray,
+      decisions: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "New decisions with brief rationale, especially non-obvious ones.",
+        }),
+      ),
+      rejectedApproaches: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Rejected approaches and why, so they are not retried.",
+        }),
+      ),
       importantEvents: OptionalStringArray,
-      filesChanged: OptionalStringArray,
+      filesChanged: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Optional pointers to key changed files; omit exhaustive lists.",
+        }),
+      ),
       verification: Type.Optional(
         Type.Object({
           testsPassed: OptionalStringArray,
@@ -119,14 +142,14 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
     name: SELF_COMPACT_TOOL_NAME,
     label: "Self compact",
     description:
-      "Propose compaction of the current context using the assistant's own summary. " +
+      "Propose compaction of the current context using the assistant's own forward-looking handoff to its future self. " +
       "Call after substantial work or when compaction is near. The harness validates eligibility " +
       "and compacts at the next safe turn boundary. Arguments may include delta state fields; " +
       "submit only work since the last checkpoint boundary note.",
     promptSnippet:
-      "Call self_compact to hand off a forward-looking summary and compact at a safe boundary",
+      "Call self_compact to hand off next steps and continuation context to your future self and compact at a safe boundary",
     promptGuidelines: [
-      "Use self_compact when the context is well past halfway to compaction or a checkpoint boundary note asks you to prepare; include completed work, constraints, decisions, blockers, and next actions.",
+      "Use self_compact when the context is well past halfway to compaction or a checkpoint boundary note asks you to prepare. Write a handoff to your future self: prioritize next actions, blockers, constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
       "Do not call self_compact in parallel with other unfinished tool calls.",
     ],
     parameters: SelfCompactSchema,
@@ -157,21 +180,30 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
         }
         const sessionId = ctx.sessionManager.getSessionId();
         const entries = ctx.sessionManager.getBranch() as Entry[];
-        const threshold = autoCompactThreshold(runtime.config, ctx.model);
-        const tokens = cycleProgressTokens(entries);
-        const eligibleAt = Math.max(1, Math.floor(threshold * SELF_COMPACT_ELIGIBLE_FRACTION));
+        const measurement = measureContextUsage(entries, runtime.config, ctx.model);
+        const { tokens, threshold, selfCompactEligibleAt: eligibleAt } = measurement;
         const manual = runtime.manualCompactionRequest?.sessionId === sessionId;
-        if (!manual && tokens < eligibleAt) {
+        if (!manual && !measurement.selfCompactEligible) {
           return {
             content: [
               {
                 type: "text" as const,
                 text:
-                  `self_compact not eligible yet: current context ~${tokens.toLocaleString()} tokens; ` +
-                  `eligible at ~${eligibleAt.toLocaleString()} tokens. Continue working and call again later.`,
+                  `self_compact not eligible yet: current context ~${tokens.toLocaleString()} tokens ` +
+                  `(${measurement.source}); eligible at ~${eligibleAt.toLocaleString()} tokens ` +
+                  `(threshold ${threshold.toLocaleString()} of ${measurement.window.toLocaleString()}-token window). ` +
+                  `Continue working and call again later.`,
               },
             ],
-            details: { accepted: false, reason: "threshold_not_reached", eligibleAt, tokens },
+            details: {
+              accepted: false,
+              reason: "threshold_not_reached",
+              eligibleAt,
+              tokens,
+              threshold,
+              window: measurement.window,
+              usageSource: measurement.source,
+            },
           };
         }
         if (runtime.pendingSelfCompact?.sessionId === sessionId) {
@@ -220,6 +252,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
             threshold,
             eligibleAt,
             manual,
+            context: contextAccountingDebug(measurement),
           },
           runtime.config.debugLog === true,
         );
@@ -229,10 +262,18 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
               type: "text" as const,
               text:
                 `self_compact accepted (${pending.id}). Compaction will run at the next safe turn boundary; ` +
-                `the summary and delta are queued and the run will continue after compaction.`,
+                `the forward-looking handoff summary and delta are queued and the run will continue after compaction.`,
             },
           ],
-          details: { accepted: true, id: pending.id, eligibleAt, tokens },
+          details: {
+            accepted: true,
+            id: pending.id,
+            eligibleAt,
+            tokens,
+            threshold,
+            window: measurement.window,
+            usageSource: measurement.source,
+          },
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

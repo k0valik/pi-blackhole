@@ -98,10 +98,12 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("[Session State]");
     expect(text).toContain("Objective: ship feature 2");
     expect(text).toContain("Current state: step 2 complete");
+    expect(text).toContain("Handoff: Continue from Next actions");
     expect(text).toContain("Constraints:\n- preserve recall parsing");
     // latest state is canonical; older blocked state is not promoted
     expect(text).not.toContain("waiting on review");
     expect(text).toContain("[Checkpoint History]");
+    expect(text).toContain("supersede conflicting older deltas");
     expect(text).toContain("Checkpoint 1 (observer)");
     expect(text).toContain("Checkpoint 2 (observer)");
     expect(text).toContain("Decisions");
@@ -116,6 +118,20 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("abc1234");
     // recall note from VCC must not leak into the deterministic sections
     expect(text).not.toContain("The conversation before this point has been compacted");
+  });
+
+  it("renders forward-looking state fields before completed milestones", () => {
+    const a = messageEntry("a");
+    const b = messageEntry("b");
+    const first = makeRecord([a], 1, "a");
+    const entriesBeforeSecond: Entry[] = [a, checkpointEntry(first), b];
+    const second = makeRecord(entriesBeforeSecond, 2, "b");
+    const text = renderCheckpointCompactionSummary({
+      entries: [...entriesBeforeSecond, checkpointEntry(second)],
+    })!;
+    expect(text.indexOf("Next actions:")).toBeLessThan(text.indexOf("Completed:"));
+    expect(text.indexOf("Blocked:")).toBeLessThan(text.indexOf("Completed:"));
+    expect(text.indexOf("Constraints:")).toBeLessThan(text.indexOf("Completed:"));
   });
 
   it("collapses older history deterministically to recall pointers under the token budget", () => {

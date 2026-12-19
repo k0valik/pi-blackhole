@@ -74,7 +74,7 @@ describe("/blackhole manual prefix-compaction flow", () => {
     expect(pi.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         customType: "blackhole-prefix-compaction",
-        content: expect.stringContaining("self_compact"),
+        content: expect.stringContaining("forward-looking handoff"),
       }),
       expect.objectContaining({ triggerTurn: true, deliverAs: "steer" }),
     );

@@ -140,7 +140,7 @@ export const config = new ConfigManager<UnifiedConfig>({
       type: "number",
       label: "Auto-compact threshold (tokens)",
       description:
-        "Explicit fixed token threshold; wins over the window-derived knobs and the preset curve. 0 = not set (a preset curve, ratio, or reserve governs).",
+        "Absolute cap for auto-compaction; composed with the ratio curve and reserve by minimum. 0 = not set.",
       value: cfg.compactAfterTokens ?? 0,
       min: 0,
       max: 500_000,
@@ -161,8 +161,8 @@ export const config = new ConfigManager<UnifiedConfig>({
     // visible: 0 means "not set" (the loader treats 0 as unset, so the selected
     // preset curve governs). Type a value to engage the knob; set it back to 0
     // to turn it off. The tokens field above wins whenever it holds an explicit
-    // non-zero value; ratio wins over reserve when both are set; the preset
-    // select (below) picks the curve that applies when no numeric knob is set.
+    // non-zero value; cap, ratio, and reserve bounds compose by minimum; the
+    // preset select (below) supplies the ratio bound when compactAfterRatio is unset.
     {
       key: "compactAfterRatio",
       type: "number",
@@ -189,7 +189,7 @@ export const config = new ConfigManager<UnifiedConfig>({
       type: "enum",
       label: "Compaction threshold preset",
       description:
-        "Window-scaled curve that sets the threshold when no numeric knob above is set (default: compact at 90% of a 32k window, falling to 40% at 1M). To edit the curve or add presets, hand-edit compactAfterPresets in the config file.",
+        "Window-scaled ratio bound composed with the cap/reserve knobs above (default: compact at 90% of a 32k window, falling to 40% at 1M). To edit the curve or add presets, hand-edit compactAfterPresets in the config file.",
       value: cfg.compactAfterPreset ?? "default",
       // Options = built-in preset names + any user-added names from the file
       // (same effective-presets merge the resolver uses, so the modal list and

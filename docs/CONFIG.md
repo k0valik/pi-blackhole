@@ -26,10 +26,10 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "showPreCompactionMessage": true, // Copy the latest assistant output only if dropped (max 16 KiB)
   "midRunCompaction": "off",    // "resume" | "pause" | "off" (default: off)
   "compactionSummaryMode": "append", // "default" | "append" (default: "append")
-  "compactAfterTokens": 0,        // Explicit fixed threshold. 0 = not set (a ratio, reserve, or preset curve governs). Never exactly 81000 (legacy residue — dropped)
-  "compactAfterRatio": 0,         // OPT-IN: compact at this fraction of the active model's context window (0 = not set)
-  "compactReserveTokens": 0,      // OPT-IN: compact when this many tokens of window headroom remain (0 = not set)
-  "compactAfterPreset": "default",// Preset-curve selection knob (default "default" — 0.90 @32k → 0.40 @1M). Governs when no numeric threshold key is set
+  "compactAfterTokens": 0,        // Optional absolute cap for the composed threshold. 0 = not set. Never exactly 81000 (legacy residue — dropped)
+  "compactAfterRatio": 0,         // OPT-IN: explicit ratio bound for the active model's context window (0 = not set; overrides preset ratio)
+  "compactReserveTokens": 0,      // OPT-IN: optional window−reserve bound composed by minimum (0 = not set)
+  "compactAfterPreset": "default",// Preset-curve selection knob (default "default" — 0.90 @32k → 0.40 @1M). Supplies the ratio bound when compactAfterRatio is unset
   "compactAfterPresets": {        // Hand-edited preset DEFINITIONS (name → window/ratio anchors) — NOT a settings-modal field
     "default": [                  // Same-name entries override the built-in curve; shown here for reference
       { "window": 32768, "ratio": 0.9 },
@@ -244,13 +244,13 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 
 ### `compactAfterTokens`
 
-Explicit fixed token threshold for auto-compaction. Optional — unset (or `0`) by default. When set to any value other than the reserved legacy `81000` (see below), it **always wins** over `compactAfterRatio`, `compactReserveTokens`, and the selected preset curve. When `compaction: "auto"` and the measured context since the last compaction reaches the effective threshold, compaction triggers automatically — both mid-run (see `midRunCompaction`) and when the agent finishes a run. If the engine is `pi-default`, blackhole's trigger returns early before checking tokens.
+Absolute **cap** for the composed auto-compaction threshold. Optional — unset (or `0`) by default. The effective threshold is `min(cap, ratio × window, window − reserve)`: setting a cap can only move compaction earlier, never push it past the ratio or reserve bounds. When `compaction: "auto"` and measured context (trusted provider usage for the active model, else a transcript estimate) reaches the effective threshold, compaction triggers automatically — both mid-run (see `midRunCompaction`) and when the agent finishes a run. If the engine is `pi-default`, blackhole's trigger returns early before checking tokens.
 
 | Type | Default |
 |------|---------|
 | number | unset (`0` = not set) |
 
-**Legacy `81000` residue (migration):** Configs scaffolded by earlier versions, or written by the settings modal before the preset-curve release, literally contain `"compactAfterTokens": 81000` — the old fixed default posture, never a deliberate user pin. The loader treats exactly `81000` as that residue and drops it, so the selected preset curve (or a window-derived knob) governs. The drop does **not** apply to a value set via the `PI_BLACKHOLE_COMPACT_AFTER_TOKENS` env var — env overrides are always explicit. To pin a fixed threshold, set any *other* value (e.g. `80000` or `180000`); the flat-81k behavior can no longer be reproduced by writing exactly `81000`.
+**Legacy `81000` residue (migration):** Configs scaffolded by earlier versions, or written by the settings modal before the preset-curve release, literally contain `"compactAfterTokens": 81000` — the old fixed default posture, never a deliberate user pin. The loader treats exactly `81000` as that residue and drops it, so the selected preset curve (or a window-derived bound) governs. The drop does **not** apply to a value set via the `PI_BLACKHOLE_COMPACT_AFTER_TOKENS` env var — env overrides are always explicit. To set a deliberate cap, use any *other* value (e.g. `80000` or `180000`); the flat-81k behavior can no longer be reproduced by writing exactly `81000`.
 
 **The interaction with Pi's threshold:** Pi has its own `keepRecentTokens` default (~20k tokens). Blackhole's threshold is independent — it's the trigger point, not the keep point. When blackhole's trigger fires, `tailBehavior` determines how much is actually kept visible.
 
@@ -284,9 +284,9 @@ Session JSONL and the complete stored content are never modified — only what a
 |------|---------|-------|
 | number | 48000 | `0` (unbounded) or positive integer |
 
-### `compactAfterRatio` *(context-window-aware threshold, opt-in)*
+### `compactAfterRatio` *(context-window-aware ratio bound, opt-in)*
 
-Instead of a fixed token count, derive the auto-compaction threshold from the **active session model's context window**: blackhole compacts when the context reaches `floor(contextWindow × compactAfterRatio)`. The threshold is re-derived on every evaluation, so switching models mid-session (`/model`) takes effect on the next check automatically.
+Explicit ratio bound derived from the **active session model's context window**: the ratio candidate is `floor(contextWindow × compactAfterRatio)`. When set, it replaces the ratio supplied by the selected preset curve; the final threshold still composes with any `compactAfterTokens` cap and `compactReserveTokens` bound by minimum. The threshold is re-derived on every evaluation, so switching models mid-session (`/model`) takes effect on the next check automatically.
 
 | Type | Default |
 |------|---------|
@@ -300,38 +300,38 @@ Examples on common windows at `0.65`:
 
 **How the window is resolved** (see `model.contextWindow` below): per-model config override → Pi's model registry → 128k fallback. If Pi doesn't know your custom-provider model's window, set `contextWindow` on its model entry in this config so the ratio targets the real window.
 
-### `compactReserveTokens` *(context-window-aware threshold, opt-in)*
+### `compactReserveTokens` *(context-window-aware headroom bound, opt-in)*
 
-Alternative derivation that keeps constant headroom: blackhole compacts when only `compactReserveTokens` of window remain — threshold `= contextWindow − compactReserveTokens` (clamped to ≥ 1).
+Optional headroom bound: the reserve candidate is `contextWindow − compactReserveTokens` (clamped to ≥ 1), composed with the cap and ratio bounds by minimum. Because the preset curve also participates, a modest reserve only binds when it is tighter than the curve (e.g. at 1M the default curve fires around 418k, well before 1M − 32,768).
 
 | Type | Default |
 |------|---------|
 | positive integer | unset |
 
 ```text
-200k window − 32k reserve → ~168k    1M window − 32k reserve → ~968k
+Reserve candidate: 200k window − 32k reserve → 168k    1M window − 32k reserve → 968k
 ```
 
-**Precedence & enabling:** when several knobs are set, the effective threshold is decided in this order: explicit `compactAfterTokens` > `compactAfterRatio` (`floor(window × ratio)`) > `compactReserveTokens` (`window − reserve`) > the selected preset curve (default: the built-in `default` preset). An explicit file/env `compactAfterTokens` always wins; the one exception is a file value of exactly `81000`, which is legacy scaffold residue and is dropped so a derived knob or the preset curve governs (see `compactAfterTokens`). Remove all derived keys to fall back to the selected preset curve.
+**Composition & enabling:** the effective threshold is the minimum of all configured bounds: `min(compactAfterTokens?, ratio × window, compactReserveTokens ? window − reserve : ?)`. The ratio bound comes from explicit `compactAfterRatio` when valid, otherwise from the selected preset curve (`compactAfterPreset`, default `"default"`). An unset/invalid/zero knob is ignored. A file value of exactly `81000` is legacy scaffold residue and is dropped (see `compactAfterTokens`).
 
-**Settings modal:** the numeric knobs appear under **Compaction** in `/blackhole settings` and are always visible — they use `0` to mean *not set*. Type a real value (e.g. `0.65`, `32768`) to engage the knob; set it back to `0` to disable. The **Compaction threshold preset** select sits alongside them and picks the curve that governs when no numeric key is set. The loader treats a file value of `0` exactly like an absent key.
+**Settings modal:** the numeric knobs appear under **Compaction** in `/blackhole settings` and are always visible — they use `0` to mean *not set*. Type a real value (e.g. `0.65`, `32768`) to engage the knob; set it back to `0` to disable. The **Compaction threshold preset** select sits alongside them and picks the ratio curve used when `compactAfterRatio` is unset. The loader treats a file value of `0` exactly like an absent key.
 
 **Example:**
 
 ```jsonc
-// Compact at ~65% of whatever model is active (128k → 83k, 200k → 130k, 1M → 650k)
+// Use an explicit ratio bound (128k → 83k, 200k → 130k, 1M → 650k)
 { "compactAfterRatio": 0.65 }
 
-// Keep at least 32k tokens of headroom free, regardless of window size
+// Add a 32k headroom bound; min() with the preset/ratio curve still applies
 { "compactReserveTokens": 32768 }
 
-// Explicit tokens still win when set deliberately
+// Cap compaction at 180k tokens; min() with the ratio/reserve bounds applies
 { "compactAfterTokens": 180000, "compactAfterRatio": 0.65 }
 ```
 
 ### `compactAfterPreset` *(preset-curve selection knob)*
 
-Names which curve in the effective preset table applies when **no numeric key** is set (`compactAfterTokens`, `compactAfterRatio`, or `compactReserveTokens`). Options = the built-in `default` curve plus any names you added in `compactAfterPresets`; the **Compaction threshold preset** select in `/blackhole settings` lists exactly those names, so the options and runtime resolution cannot disagree.
+Names which curve in the effective preset table supplies the ratio bound when `compactAfterRatio` is unset. The selected curve still composes with `compactAfterTokens` (cap) and `compactReserveTokens` (reserve) by minimum. Options = the built-in `default` curve plus any names you added in `compactAfterPresets`; the **Compaction threshold preset** select in `/blackhole settings` lists exactly those names, so the options and runtime resolution cannot disagree.
 
 | Type | Default |
 |------|---------|
@@ -381,7 +381,7 @@ Worked examples: 65,536 → ~0.867 (fires ~56,797); 200,000 → ~0.747 (fires ~1
 }
 ```
 
-**Migration:** out of the box (no config) the built-in `default` curve governs. A scaffolded/modal-written `"compactAfterTokens": 81000` from before this change is dropped at load (see `compactAfterTokens` above), leaving the preset curve or any configured numeric knob in charge. You only need `compactAfterPresets` when you want to tune a curve or add presets of your own.
+**Migration:** out of the box (no config) the built-in `default` curve supplies the ratio bound. A scaffolded/modal-written `"compactAfterTokens": 81000` from before this change is dropped at load (see `compactAfterTokens` above). You only need `compactAfterPresets` when you want to tune a curve or add presets of your own.
 
 ## Observational Memory Section
 

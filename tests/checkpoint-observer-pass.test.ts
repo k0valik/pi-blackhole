@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runCheckpointObserverPass } from "../src/om/checkpoint/observer.js";
-import { OM_CHECKPOINT_RECORDED } from "../src/om/checkpoint/types.js";
+import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
+import { OM_CHECKPOINT_RECORDED, emptyCheckpointDelta } from "../src/om/checkpoint/types.js";
 import type { Entry } from "../src/om/ledger/types.js";
 
 function messageEntry(id: string, chars = 40): Entry {
@@ -169,6 +170,86 @@ describe("runCheckpointObserverPass", () => {
       "observer",
     );
     expect(appended).toHaveLength(1);
+  });
+
+  it("delivers only a head prefix that fits the observer input budget", async () => {
+    const entries = Array.from({ length: 10 }, (_, i) => messageEntry(`m${i}`, 2000));
+    const model = {
+      ok: true as const,
+      source: "candidate" as const,
+      candidateConfig: { provider: "test", id: "small" },
+      model: { provider: "test", id: "small", contextWindow: 12_000 },
+      apiKey: "key",
+    };
+    const { pi, runtime, ctx, appended } = makeEnv(entries, [model]);
+    let deliveredIds: string[] = [];
+    const runAgent = vi.fn(async (args: any) => {
+      deliveredIds = args.allowedSourceEntryIds;
+      return { state, delta, sourceEntryIds: [args.allowedSourceEntryIds.at(-1)!], complete: true };
+    });
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(deliveredIds.length).toBeGreaterThan(0);
+    expect(deliveredIds.length).toBeLessThan(entries.length);
+    expect(appended[0]!.data).toMatchObject({
+      coversFromId: deliveredIds[0],
+      coversUpToId: deliveredIds[deliveredIds.length - 1],
+    });
+  });
+
+  it("carries forward prior constraints and completed milestones the observer omitted", async () => {
+    const a = messageEntry("a");
+    const prior = makeObserverCheckpoint({
+      entries: [a],
+      coverage: { coversFromId: "a", coversUpToId: "a", sourceEntryIds: ["a"] },
+      state: {
+        objective: "goal",
+        currentState: "state",
+        completed: ["earlier milestone"],
+        inProgress: [],
+        blocked: [],
+        nextActions: ["next"],
+        constraints: ["preserve recall parsing"],
+      },
+      delta: emptyCheckpointDelta(),
+    });
+    const b = messageEntry("b");
+    const entries: Entry[] = [
+      a,
+      { type: "custom", id: "cp-prior", customType: OM_CHECKPOINT_RECORDED, data: prior },
+      b,
+    ];
+    const { pi, runtime, ctx, appended } = makeEnv(entries);
+    const runAgent = vi.fn(async () => ({
+      state: { ...state, completed: ["new milestone"], constraints: ["new constraint"] },
+      delta,
+      sourceEntryIds: ["b"],
+      complete: true,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(appended[0]!.data.state.completed).toEqual(["earlier milestone", "new milestone"]);
+    expect(appended[0]!.data.state.constraints).toEqual([
+      "preserve recall parsing",
+      "new constraint",
+    ]);
+  });
+
+  it("returns observer_input_budget_exhausted when a tiny model window cannot hold static overhead", async () => {
+    const entries = [messageEntry("a")];
+    const model = {
+      ok: true as const,
+      source: "candidate" as const,
+      candidateConfig: { provider: "test", id: "tiny" },
+      model: { provider: "test", id: "tiny", contextWindow: 1000 },
+      apiKey: "key",
+    };
+    const { pi, runtime, ctx, appended } = makeEnv(entries, [model]);
+    const runAgent = vi.fn();
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result).toMatchObject({ ok: false, reason: "observer_input_budget_exhausted" });
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
   });
 
   it("does not append a checkpoint or boundary note when every attempt fails", async () => {

@@ -1174,7 +1174,7 @@ describe("loader parity: file bytes → same effective threshold on both loaders
   });
 
   it("valid knobs resolve identically on both loaders", async () => {
-    expect((await thresholdsForFile({ compactAfterTokens: 180_000 })).viaModalLoader).toBe(180_000);
+    expect((await thresholdsForFile({ compactAfterTokens: 80_000 })).viaModalLoader).toBe(80_000);
     const ratio = await thresholdsForFile({ compactAfterRatio: 0.65 });
     expect(ratio.viaFileLoader).toBe(83_200);
     expect(ratio.viaModalLoader).toBe(ratio.viaFileLoader);

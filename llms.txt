@@ -203,7 +203,7 @@ After user chooses, examine what's available and propose specific models. The ta
 
 ### Question 3: Context size
 
-**Agent context:** The context window matters for (1) the auto-compaction trigger and (2) optional manual sizing. Out of the box the trigger follows the built-in `default` preset curve and needs **no numeric config key**: it fires at `floor(window × ratio)` — 0.90 of a 32,768-token window, 0.80 at 131,072, 0.70 at 262,144, 0.40 at 1,048,576 (piecewise-linear between anchors; 32k → ~29,491, 128k → ~104,857). The OM worker thresholds (`observeAfterTokens`, `reflectAfterTokens`, `observerChunkMaxTokens`, `observationsPoolMaxTokens`, `reflectorInputMaxTokens`, `dropperInputMaxTokens`) are independent **fixed defaults** (below) and do NOT auto-scale with the window.
+**Agent context:** The context window matters for (1) the auto-compaction trigger and (2) optional manual sizing. Out of the box the composed trigger needs **no numeric config key**: the built-in `default` preset curve supplies the ratio bound at `floor(window × ratio)` — 0.90 of a 32,768-token window, 0.80 at 131,072, 0.70 at 262,144, 0.40 at 1,048,576 (piecewise-linear between anchors; 32k → ~29,491, 128k → ~102,800), composed by minimum with any configured cap/reserve bounds. The OM worker thresholds (`observeAfterTokens`, `reflectAfterTokens`, `observerChunkMaxTokens`, `observationsPoolMaxTokens`, `reflectorInputMaxTokens`, `dropperInputMaxTokens`) are independent **fixed defaults** (below) and do NOT auto-scale with the window.
 
 The window must be *known* for any window-derived behavior to target reality: resolution order is per-model `contextWindow` override → Pi's model registry → 128k fallback. If the user's main model is a local/custom provider Pi's registry may not know, capture the window here so the config carries a `contextWindow` override on the matching model entry — otherwise the curve/ratio resolves against 128k and may never fire on a small window.
 
@@ -281,8 +281,8 @@ Based on interview answers, build the config object. Write it to:
   "retainedToolOutputMaxTokens": 20000, // 0 = disabled
   "recallResponseMaxChars": 48000,      // recall response cap in chars (~12k tokens); 0 = unbounded
   "compactAfterPreset": "default", // auto-compaction threshold curve: fires at floor(window × ratio), 0.90 @ 32k → 0.40 @ 1M. No numeric threshold key is needed out of the box
-  // Optional numeric pins instead of the curve: "compactAfterRatio": 0.65 or "compactReserveTokens": 32768,
-  // or "compactAfterTokens": <fixed value> — any explicit value except exactly 81000 (that is legacy residue and is dropped)
+  // Optional numeric bounds: "compactAfterRatio": 0.65 (replaces preset ratio), "compactReserveTokens": 32768 (window−reserve bound),
+  // or "compactAfterTokens": <cap> (absolute cap) — effective threshold is their minimum; exactly 81000 is legacy residue and is dropped
 
   // ── Memory ──
   "memory": true,                 // false = no workers, no memory injection
@@ -375,7 +375,7 @@ dropperInputMaxTokens:     round(compactAfterTokens,       nearest_1000)
 
 The ratios are the same as the default 128k presets — scale linearly. The default presets are slightly hand-tuned from pure math for cost-efficiency (observer threshold is raised a bit, reflector similarly). For custom sizes, the formulas above are a good starting point; the user can tune from there.
 
-> **Never pin exactly 81000.** A `compactAfterTokens` of exactly 81000 is reserved: the loader treats it as legacy scaffold residue (the old flat default) and drops it, so the preset curve governs instead of your pin. For a ~128k model use e.g. 80000, or write no fixed threshold at all and let the default curve size the trigger.
+> **Never pin exactly 81000.** A `compactAfterTokens` of exactly 81000 is reserved: the loader treats it as legacy scaffold residue (the old flat default) and drops it, so the preset curve governs instead of your cap. For a ~128k model use e.g. 80000, or write no cap at all and let the default curve size the trigger.
 
 ### Fallback chain strategy
 
@@ -592,7 +592,7 @@ These are processed in `loadUnifiedConfig()` in `unified-config.ts`. The passive
 
 **Do not touch `auth.json`.** It contains API keys. Never read it, never reference it.
 
-**Do not pin `compactAfterTokens` above what the model can handle — and never write exactly 81000.** The default preset curve auto-scales the trigger to the model's window (a 32k model fires at ~29,491 ≈ 90% full; a 1M-class window at ~0.40), so a numeric pin is only needed when the user wants a fixed threshold — then keep it well under the window, because the compaction summary + retained tail + system prompt must still fit. Two traps: (1) if Pi doesn't know the model's window (local/custom providers), the curve resolves against the 128k fallback and can fire too late (or never) on a small model — set a `contextWindow` override on the model entry; (2) exactly `81000` is reserved as legacy scaffold residue and is silently dropped, so pin a deliberate value like 80000 or 83000 instead.
+**Do not set bounds above what the model can handle — and never write exactly 81000.** The default preset curve auto-scales the ratio bound to the model's window (a 32k model fires at ~29,491 ≈ 90% full; a 1M-class window at ~0.40), and `compactAfterTokens` is an absolute cap composed by `min(cap, ratio × window, window − reserve)`. Two traps: (1) if Pi doesn't know the model's window (local/custom providers), the curve resolves against the 128k fallback and can fire too late (or never) on a small model — set a `contextWindow` override on the model entry; (2) exactly `81000` is reserved as legacy scaffold residue and is silently dropped, so use a deliberate cap like 80000 or 83000 instead.
 
 **Do not set model fields with only one of `provider`/`id`.** A full model needs both non-empty strings — e.g. `{ "provider": "openrouter" }` without an `id` silently ignores the entire model block, even with valid `thinking`. Same for fallback array entries: invalid entries (missing provider or id) are filtered out silently. The one exception is a thinking-only modifier with neither field: `{ "thinking": "low" }` is valid and only sets the stage thinking level for the session-fallback model.
 

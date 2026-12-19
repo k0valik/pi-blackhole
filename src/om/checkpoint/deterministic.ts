@@ -9,8 +9,15 @@ import { gitEnv } from "../../extract/git-status.js";
 import { nowTimestamp } from "../serialize.js";
 
 const MAX_GIT_SNAPSHOT_CHARS = 4_000;
+const MAX_DETERMINISTIC_SECTION_CHARS = 4_000;
 const MAX_STATUS_LINES = 60;
 const MAX_COMMIT_LINES = 8;
+
+function capSection(text: string, label: string): string {
+  return text.length > MAX_DETERMINISTIC_SECTION_CHARS
+    ? `${text.slice(0, MAX_DETERMINISTIC_SECTION_CHARS)} … [${label} truncated]`
+    : text;
+}
 
 function git(args: string[], cwd: string): string | undefined {
   try {
@@ -59,7 +66,7 @@ export function loadGitSnapshot(cwd: string): string | undefined {
 
 function sectionFromVcc(summary: string, header: string): string {
   const content = extractSection(summary, header);
-  return content ? `[${header}]\n${content}` : "";
+  return content ? `[${header}]\n${capSection(content, header)}` : "";
 }
 
 /**
@@ -74,9 +81,9 @@ export function buildDeterministicAppendix(input: {
 }): string {
   const parts: string[] = [];
   parts.push(`Timestamp: ${nowTimestamp()}`);
-  if (input.cwd) parts.push(`Working directory: ${input.cwd}`);
+  if (input.cwd) parts.push(`Working directory: ${capSection(input.cwd, "Working directory")}`);
   const gitState = input.gitSnapshot ?? (input.cwd ? loadGitSnapshot(input.cwd) : undefined);
-  if (gitState) parts.push(`Git:\n${gitState}`);
+  if (gitState) parts.push(`Git:\n${capSection(gitState, "Git")}`);
   if (input.vccSummary) {
     const files = sectionFromVcc(input.vccSummary, "Files And Changes");
     if (files) parts.push(files);

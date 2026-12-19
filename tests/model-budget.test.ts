@@ -147,9 +147,13 @@ describe("compactThresholdTokens", () => {
     expect(compactThresholdTokens({ compactAfterRatio: 0.01 }, 1)).toBe(1);
   });
 
-  it("derives window − reserve when only compactReserveTokens is set", () => {
-    expect(compactThresholdTokens({ compactReserveTokens: 32_768 }, 1_000_000)).toBe(967_232);
+  it("composes reserve with the default preset curve", () => {
+    // At 1M the default curve (≈418.5k) is tighter than 1M − 32,768.
+    expect(compactThresholdTokens({ compactReserveTokens: 32_768 }, 1_000_000)).toBe(418_530);
+    // At 128k the 32,768 reserve bound (95,232) is tighter than the curve (~102.8k).
     expect(compactThresholdTokens({ compactReserveTokens: 32_768 }, 128_000)).toBe(95_232);
+    // A larger reserve tightens further.
+    expect(compactThresholdTokens({ compactReserveTokens: 40_000 }, 128_000)).toBe(88_000);
   });
 
   it("reserve result is clamped to at least 1 token", () => {
@@ -203,20 +207,26 @@ describe("compactThresholdTokens", () => {
     expect(compactThresholdTokens({ compactAfterRatio: 2.5 } as never, 200_000)).toBe(149_482);
     expect(compactThresholdTokens({ compactAfterRatio: -0.5 } as never, 200_000)).toBe(149_482);
     expect(compactThresholdTokens({ compactAfterRatio: NaN } as never, 200_000)).toBe(149_482);
-    // …and a valid lower tier still governs when the ratio is unusable.
+    // …and a valid reserve still composes with the preset curve.
     expect(
       compactThresholdTokens(
         { compactAfterRatio: 0, compactReserveTokens: 32_768 } as never,
         1_000_000,
       ),
-    ).toBe(967_232);
-    // …while a valid explicit token threshold still wins.
+    ).toBe(418_530);
     expect(
       compactThresholdTokens(
-        { compactAfterTokens: 180_000, compactAfterRatio: 0 } as never,
+        { compactAfterRatio: 0, compactReserveTokens: 40_000 } as never,
+        128_000,
+      ),
+    ).toBe(88_000);
+    // …while a valid explicit cap still composes with the preset curve.
+    expect(
+      compactThresholdTokens(
+        { compactAfterTokens: 100_000, compactAfterRatio: 0 } as never,
         200_000,
       ),
-    ).toBe(180_000);
+    ).toBe(100_000);
   });
 
   it("compactReserveTokens 0, negative, or fractional falls through to the preset", () => {
@@ -309,22 +319,42 @@ describe("compactThresholdTokens — preset curves", () => {
     ).toBe(65_536);
   });
 
-  it("numeric knobs still win over the preset", () => {
+  it("composes explicit cap, ratio, and reserve bounds by taking the minimum", () => {
     expect(
       compactThresholdTokens({ compactAfterPreset: "default", compactAfterRatio: 0.5 }, 200_000),
     ).toBe(100_000);
+    // Default curve at 200k is 149,482: a looser cap cannot push it later.
+    expect(
+      compactThresholdTokens(
+        { compactAfterPreset: "default", compactAfterTokens: 180_000 },
+        200_000,
+      ),
+    ).toBe(149_482);
+    // A tighter cap moves compaction earlier.
+    expect(
+      compactThresholdTokens(
+        { compactAfterPreset: "default", compactAfterTokens: 100_000 },
+        200_000,
+      ),
+    ).toBe(100_000);
+    // A looser reserve cannot push compaction past the curve.
     expect(
       compactThresholdTokens(
         { compactAfterPreset: "default", compactReserveTokens: 32_768 },
         1_000_000,
       ),
-    ).toBe(967_232);
+    ).toBe(418_530);
+    // A tighter reserve binds when the curve would fire later.
+    expect(
+      compactThresholdTokens({ compactAfterRatio: 0.9, compactReserveTokens: 32_768 }, 200_000),
+    ).toBe(167_232);
+    // All three bounds compose by minimum.
     expect(
       compactThresholdTokens(
-        { compactAfterPreset: "default", compactAfterTokens: 180_000 },
-        1_000_000,
+        { compactAfterTokens: 150_000, compactAfterRatio: 0.8, compactReserveTokens: 32_768 },
+        200_000,
       ),
-    ).toBe(180_000);
+    ).toBe(150_000);
   });
 
   it("effectivePresets overlays built-ins with file definitions only", () => {

@@ -143,6 +143,43 @@ describe("checkpoint store", () => {
     expect(due.fraction).toBe(0.28);
   });
 
+  it("triggers on observer chunk spacing before the percentage threshold", () => {
+    const entries = [messageEntry("a", "x".repeat(4000))];
+    const config = { compactAfterTokens: 100_000, compactAfterPreset: "default" };
+    const model = { provider: "test", id: "m", contextWindow: 1_000_000 };
+    const due = nextCheckpointDue(entries, config, model, { observerSpacingTokens: 1000 });
+    expect(due.tokens).toBeLessThan(Math.floor(due.threshold * 0.28));
+    expect(due.uncoveredTokens).toBeGreaterThanOrEqual(1000);
+    expect(due).toMatchObject({
+      due: true,
+      reason: "observer_budget",
+      fraction: 0.28,
+      observerSpacingTokens: 1000,
+    });
+  });
+
+  it("does not trigger on spacing when uncovered content is below the chunk budget", () => {
+    const entries = [messageEntry("a", "small")];
+    const config = { compactAfterTokens: 100_000, compactAfterPreset: "default" };
+    const model = { provider: "test", id: "m", contextWindow: 1_000_000 };
+    const due = nextCheckpointDue(entries, config, model, { observerSpacingTokens: 1000 });
+    expect(due.due).toBe(false);
+    expect(due.reason).toBeUndefined();
+  });
+
+  it("continues observer-budget checkpoints after the fraction slots are exhausted", () => {
+    const a = messageEntry("a", "small");
+    const first = observerRecord([a], "a", 1);
+    const b = messageEntry("b", "small");
+    const second = observerRecord([a, b], "b", 2);
+    const c = messageEntry("c", "x".repeat(4000));
+    const entries: Entry[] = [a, checkpointEntry(first), b, checkpointEntry(second), c];
+    const config = { compactAfterTokens: 1_000_000, compactAfterPreset: "default" };
+    const model = { provider: "test", id: "m", contextWindow: 100_000 };
+    const due = nextCheckpointDue(entries, config, model, { observerSpacingTokens: 1000 });
+    expect(due).toMatchObject({ due: true, reason: "observer_budget", fraction: 1 });
+  });
+
   it("builds a head-anchored coverage range from delivered entries", () => {
     const entries = [messageEntry("a"), messageEntry("b"), messageEntry("c")];
     const full = buildCoverageRange(entries, ["a", "b", "c"], { fullChunk: true });

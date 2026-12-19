@@ -119,8 +119,11 @@ describe("runCheckpointObserverAgent", () => {
       cacheKey: "om:observer:sess",
     });
     expect(userText).toContain("NEW CONVERSATION CHUNK:");
+    expect(userText).toContain("forward-looking handoff");
     expect(userText).toContain("No previous checkpoint state exists.");
     expect(systemPrompt).toContain("Preserve facts accurately");
+    expect(systemPrompt).toContain("forward-looking handoff");
+    expect(systemPrompt).toContain("not a changelog");
     expect(sessionId).toBe("om:observer:sess");
   });
 });

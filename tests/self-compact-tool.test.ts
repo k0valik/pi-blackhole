@@ -67,6 +67,13 @@ describe("self_compact tool", () => {
     expect(tool.description).toContain("harness validates eligibility");
   });
 
+  it("frames the tool as a forward-looking handoff rather than a changelog", () => {
+    const { tool } = setup([messageEntry("a")]);
+    expect(tool.description).toContain("forward-looking handoff");
+    expect(tool.promptGuidelines.join(" ")).toContain("future self");
+    expect(tool.promptGuidelines.join(" ")).toContain("do not recap");
+  });
+
   it("rejects below the 50% eligibility gate without changing pending state", async () => {
     const { tool, ctx, runtime } = setup([messageEntry("small", 10)]);
     const result = await call(tool, { summary: "done" }, ctx);

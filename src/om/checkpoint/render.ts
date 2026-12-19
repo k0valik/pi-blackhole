@@ -44,14 +44,25 @@ export function renderCanonicalState(records: readonly StoredCheckpoint[]): stri
   if (!latest) return "";
   const state = latest.record.state;
   const lines: string[] = ["[Session State]"];
-  if (state.objective) lines.push(`Objective: ${state.objective}`);
-  if (state.currentState) lines.push(`Current state: ${state.currentState}`);
-  lines.push(...renderListField("Completed", state.completed));
-  lines.push(...renderListField("In progress", state.inProgress));
-  lines.push(...renderListField("Blocked", state.blocked));
-  lines.push(...renderListField("Next actions", state.nextActions));
-  lines.push(...renderListField("Constraints", state.constraints));
-  if (lines.length === 1) lines.push("No state recorded yet.");
+  const body: string[] = [];
+  if (state.objective) body.push(`Objective: ${state.objective}`);
+  if (state.currentState) body.push(`Current state: ${state.currentState}`);
+  // Forward-looking handoff ordering: next actions/blockers/constraints lead;
+  // completed milestones follow so discoverable implementation recaps do not
+  // crowd out what the resuming assistant should do next.
+  body.push(...renderListField("Next actions", state.nextActions));
+  body.push(...renderListField("Blocked", state.blocked));
+  body.push(...renderListField("Constraints", state.constraints));
+  body.push(...renderListField("In progress", state.inProgress));
+  body.push(...renderListField("Completed", state.completed));
+  if (body.length === 0) {
+    lines.push("No state recorded yet.");
+    return lines.join("\n");
+  }
+  lines.push(
+    "Handoff: Continue from Next actions; inspect code/git or use recall for details not repeated here.",
+  );
+  lines.push(...body);
   return lines.join("\n");
 }
 
@@ -116,9 +127,12 @@ function renderCollapsedHistory(
     const refs = anchor
       ? ` @ ${anchor}`
       : ` (entries ${record.coversFromId}..${record.coversUpToId})`;
+    // Collapse to handoff-relevant rationale rather than discoverable file
+    // recaps: decisions and rejected approaches survive, raw history is a
+    // recall pointer above.
     const highlights = [
       ...record.delta.decisions.slice(0, 3),
-      ...record.delta.filesChanged.slice(0, 3),
+      ...record.delta.rejectedApproaches.slice(0, 2),
     ];
     const suffix = highlights.length > 0 ? ` — ${highlights.join("; ")}` : "";
     lines.push(
@@ -135,9 +149,11 @@ export function renderCheckpointHistory(
   historyBudgetTokens: number = DEFAULT_HISTORY_BUDGET_TOKENS,
 ): string {
   if (records.length === 0) return "";
+  const canonicalNote =
+    "Latest [Session State] is canonical; newer checkpoints supersede conflicting older deltas.";
   const blocks = records.map((item) => renderHistoryBlock(item, context));
   const collapsed: StoredCheckpoint[] = [];
-  let text = ["[Checkpoint History]", blocks.join("\n\n")].join("\n");
+  let text = ["[Checkpoint History]", canonicalNote, blocks.join("\n\n")].join("\n");
   while (
     blocks.length > 1 &&
     estimateStringTokens(text) > historyBudgetTokens &&
@@ -150,6 +166,7 @@ export function renderCheckpointHistory(
       renderCollapsedHistory(collapsed, context),
       "",
       "[Checkpoint History]",
+      canonicalNote,
       blocks.join("\n\n"),
     ].join("\n");
   }

@@ -22,12 +22,8 @@ import { workerCacheKey } from "../worker-cache-key.js";
 import { runWorkerAttempt } from "../worker-attempt.js";
 import { effectiveContextWindow } from "../model-budget.js";
 import { boundedMaxTokens, AGENT_LOOP_MAX_TOKENS } from "../model-budget.js";
-import {
-  WORKER_TURN_HEADROOM_TOKENS,
-  workerInputBudget,
-  workerOutputAllowance,
-} from "../prompt-budget.js";
 import { modelIdentity } from "../worker-usage.js";
+import { checkpointObserverBudget } from "./budget.js";
 import { estimateStringTokens } from "../tokens.js";
 import { serializeSourceAddressedBranchEntries } from "../serialize.js";
 import { isStaleExtensionContextError, WorkerStreamError } from "../retryable-error.js";
@@ -37,10 +33,13 @@ import type { Runtime, RuntimeGeneration } from "../runtime.js";
 import {
   buildCoverageRange,
   collectCheckpoints,
+  latestCheckpoint,
   makeObserverCheckpoint,
   uncoveredSourceEntries,
 } from "./store.js";
 import {
+  applyStatePatch,
+  emptyCheckpointState,
   normalizeCheckpointDelta,
   normalizeCheckpointState,
   CHECKPOINT_NOTE_CUSTOM_TYPE,
@@ -53,41 +52,48 @@ import { renderObserverPreamble } from "./render.js";
 
 export const CHECKPOINT_OBSERVER_SYSTEM = `You are the checkpoint summarizer for a coding assistant session.
 
-Your output becomes the assistant's memory after older conversation is compacted. A future assistant session will resume this work with only your structured checkpoint plus later messages. Preserve facts accurately; never invent details, file paths, identifiers, decisions, or test results.
+Your output is a forward-looking handoff note to the assistant's future self after older conversation is compacted. It is not a changelog or implementation diary. The future assistant can rediscover code, diffs, commits, test commands, and changed files from the repository, git history, and recall over raw entries. Spend the handoff budget on what cannot be rediscovered: where things stand, what to do next, blockers, constraints, decisions and their rationale, rejected approaches, non-obvious discoveries, and useful pointers. Preserve facts accurately; never invent details, file paths, identifiers, decisions, or test results.
 
 You receive:
 1. The previous canonical session state and recent checkpoint deltas (if any).
 2. A new chunk of conversation with [Source entry id: <id>] labels.
 
 Update the canonical session state and emit a delta for what is new in this chunk:
-- state.objective: the user's overall goal for this session.
-- state.currentState: concise current situation, including what is implemented and where things stand.
-- state.completed: concrete things finished (including important decisions already acted on).
+- state.objective: the user's overall goal for the current work.
+- state.currentState: concise orientation for a resuming assistant — where things stand and what matters now, not an inventory of edits already visible in code/git.
+- state.completed: only milestones that affect continuation or prevent redoing work; avoid routine implementation recaps.
 - state.inProgress: work currently underway.
 - state.blocked: blockers/unresolved problems.
-- state.nextActions: ordered immediate next steps for the resuming assistant.
+- state.nextActions: ordered concrete next steps for the resuming assistant (the heart of the handoff; include commands, checks, or pointers when non-obvious).
 - state.constraints: explicit user restrictions, preferences, corrections, and invariants that remain in force.
-- delta.decisions: new technical/product decisions with brief rationale.
-- delta.rejectedApproaches: approaches considered and rejected, with why.
-- delta.importantEvents: other durable facts, discoveries, or state changes.
-- delta.filesChanged: file paths created/edited/moved/deleted (verbatim).
-- delta.verification: tests/checks that passed, failed, or were not run.
+- delta.decisions: new technical/product decisions with brief rationale, especially choices not obvious from the code.
+- delta.rejectedApproaches: approaches considered and rejected, with why, so the future self does not retry them.
+- delta.importantEvents: only non-obvious durable facts, discoveries, or state changes that cannot be recovered from code/git/recall.
+- delta.filesChanged: optional pointers to key files actually changed (verbatim); omit exhaustive lists that git can rediscover.
+- delta.verification: known test/check state or commands that passed, failed, or were not run.
 - delta.openQuestions: unresolved questions that need answers.
 
 Rules:
-- The updated state must include everything still relevant from the previous state; do not silently drop earlier constraints, completed work, or decisions unless the chunk explicitly supersedes them.
+- Write for a future self with no transcript: prioritize next steps, constraints, rationale, rejected approaches, and blockers over describing completed implementation details.
+- The updated state must include everything still relevant from the previous state; do not silently drop earlier constraints, decisions, or useful next actions unless the chunk explicitly supersedes them.
 - Write new deltas only; do not restate unchanged history.
-- Preserve exact file paths, identifiers, error strings, commit SHAs, config keys, and user wording when they matter.
+- Preserve exact identifiers, error strings, commit SHAs, config keys, and user wording when they matter; use repository paths/commands as compact pointers rather than prose descriptions.
 - Cite the smallest exact set of source entry ids from the chunk that support the checkpoint in sourceEntryIds. Never invent ids. If nothing new is worth recording, produce the same previous state with an empty delta and cite at least the chunk's first/last source id.
-- Call record_checkpoint once with complete=true. Keep output compact and information-dense.`;
+- Call record_checkpoint once with complete=true. Keep output compact, actionable, and information-dense.`;
 
 export const CheckpointStateSchema = Type.Object({
-  objective: Type.String(),
-  currentState: Type.String(),
-  completed: Type.Array(Type.String()),
+  objective: Type.String({ description: "Overall user goal for the current work." }),
+  currentState: Type.String({
+    description: "Concise orientation for a resuming assistant, not an edit inventory.",
+  }),
+  completed: Type.Array(Type.String(), {
+    description: "Only milestones affecting continuation or preventing repeated work.",
+  }),
   inProgress: Type.Array(Type.String()),
   blocked: Type.Array(Type.String()),
-  nextActions: Type.Array(Type.String()),
+  nextActions: Type.Array(Type.String(), {
+    description: "Ordered concrete next steps; the heart of the handoff.",
+  }),
   constraints: Type.Array(Type.String()),
 });
 
@@ -98,10 +104,18 @@ export const CheckpointVerificationSchema = Type.Object({
 });
 
 export const CheckpointDeltaSchema = Type.Object({
-  decisions: Type.Array(Type.String()),
-  rejectedApproaches: Type.Array(Type.String()),
-  importantEvents: Type.Array(Type.String()),
-  filesChanged: Type.Array(Type.String()),
+  decisions: Type.Array(Type.String(), {
+    description: "New decisions with brief rationale, especially non-obvious ones.",
+  }),
+  rejectedApproaches: Type.Array(Type.String(), {
+    description: "Rejected approaches and why, so they are not retried.",
+  }),
+  importantEvents: Type.Array(Type.String(), {
+    description: "Only non-obvious durable facts not recoverable from code/git/recall.",
+  }),
+  filesChanged: Type.Array(Type.String(), {
+    description: "Optional pointers to key changed files; omit exhaustive lists.",
+  }),
   verification: CheckpointVerificationSchema,
   openQuestions: Type.Array(Type.String()),
 });
@@ -126,7 +140,7 @@ function schemaStaticJson(schema: unknown): string {
   }
 }
 
-const STATIC_PROMPT_TOKENS =
+export const CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS =
   estimateStringTokens(CHECKPOINT_OBSERVER_SYSTEM) +
   estimateStringTokens(schemaStaticJson(RecordCheckpointSchema)) +
   256;
@@ -239,7 +253,7 @@ ${args.priorStateText}
 NEW CONVERSATION CHUNK:
 ${args.chunk}
 
-Call record_checkpoint once with the updated state, new delta, and exact sourceEntryIds from the chunk. Set complete=true.`;
+Write a forward-looking handoff for the resuming future assistant: prioritize next actions, blockers, constraints, rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta, and exact sourceEntryIds from the chunk. Set complete=true.`;
 
   const prompts: Message[] = [
     {
@@ -337,8 +351,9 @@ export function sendCheckpointBoundaryNote(
     if (typeof pi.sendMessage !== "function") return;
     const location = anchor || `entry ${record.coversUpToId}`;
     const text =
-      `Checkpoint ${record.sequence} saved (${location}). ` +
-      `When you call self_compact, summarize only work after this checkpoint; earlier work is already captured.`;
+      `Checkpoint ${record.sequence} saved (${location}). Earlier work is already captured; if you call self_compact, ` +
+      `hand off only what changed since here — prioritize next steps, blockers, constraints, decisions/rationale, and ` +
+      `rejected approaches rather than recapping code or git-discoverable details.`;
     pi.sendMessage(
       {
         customType: CHECKPOINT_NOTE_CUSTOM_TYPE,
@@ -405,17 +420,23 @@ export async function runCheckpointObserverPass(
           resolved.model,
           resolved.source === "candidate" ? resolved.candidateConfig : undefined,
         );
-        const outputAllowance = workerOutputAllowance(window, resolved.model);
-        const inputBudget = workerInputBudget(window, resolved.model);
         const priorStateText = renderObserverPreamble(entries);
-        const usableChunkTokens = Math.max(
-          512,
-          inputBudget -
-            STATIC_PROMPT_TOKENS -
-            WORKER_TURN_HEADROOM_TOKENS -
-            estimateStringTokens(priorStateText),
-        );
-        const delivered = fitDeliveredEntries(uncovered, usableChunkTokens);
+        const budget = checkpointObserverBudget({
+          window,
+          model: resolved.model,
+          staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
+          priorStateText,
+        });
+        runtime.lastObserverBudget = {
+          window,
+          inputBudget: budget.inputBudget,
+          outputAllowance: budget.outputAllowance,
+          usableChunkTokens: budget.usableChunkTokens,
+        };
+        if (budget.usableChunkTokens <= 0) {
+          return { ok: false, reason: "observer_input_budget_exhausted" };
+        }
+        const delivered = fitDeliveredEntries(uncovered, budget.usableChunkTokens);
         const serialized = serializeSourceAddressedBranchEntries(delivered);
         if (serialized.sourceEntryIds.length === 0) {
           return { ok: false, reason: "no_serializable_source_entries" };
@@ -440,7 +461,7 @@ export async function runCheckpointObserverPass(
                 allowedSourceEntryIds: serialized.sourceEntryIds,
                 signal,
                 maxTurns: 4,
-                maxOutputTokens: outputAllowance,
+                maxOutputTokens: budget.outputAllowance,
                 thinkingLevel: thinking,
                 providerIdleTimeoutMs: runtime.config.providerIdleTimeoutMs,
                 modelRegistry: ctx.modelRegistry,
@@ -464,9 +485,15 @@ export async function runCheckpointObserverPass(
               false,
             );
           }
+          // Harness-side carry-forward guard: an observer may rewrite the
+          // narrative state, but earlier completed milestones and user
+          // constraints are unioned so a forgetful pass cannot silently erase
+          // them across compaction cycles.
+          const previousState = latestCheckpoint(entries)?.record.state ?? emptyCheckpointState();
+          const state = applyStatePatch(previousState, result.state);
           const record = makeObserverCheckpoint({
             entries,
-            state: result.state,
+            state,
             delta: result.delta,
             coverage,
             model: modelId,

@@ -29,11 +29,11 @@ import type { SubagentContextLike } from "../core/subagent-detector.js";
 import {
   foldLedger,
   observationPoolTokens,
-  rawTokensSinceLastCompaction,
   rawTokensSinceObservationCoverage,
   type Entry,
 } from "./ledger/index.js";
 import { autoCompactThreshold } from "./model-budget.js";
+import { measureContextUsage } from "./context-accounting.js";
 import { debugLog } from "./debug-log.js";
 
 const STATUS_KEY = "blackhole";
@@ -303,7 +303,7 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
       // Live active pool only — the P gauge deliberately omits manual-mode
       // pending batches (the dropper trigger includes them); see issue #120.
       pool: memoryOn ? observationPoolTokens(entries).tokens : 0,
-      ctxTokens: rawTokensSinceLastCompaction(entries),
+      ctxTokens: measureContextUsage(entries, runtime.config, model).tokens,
     };
     syncWorkers({
       observations: folded.observations.length,

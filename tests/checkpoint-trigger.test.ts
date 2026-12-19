@@ -86,7 +86,10 @@ describe("registerCheckpointTrigger", () => {
     await fire("turn_end", {}, ctx);
     await runtime.consolidationPromise;
     expect(pi.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ customType: "blackhole-compaction-notice" }),
+      expect.objectContaining({
+        customType: "blackhole-compaction-notice",
+        content: expect.stringContaining("forward-looking handoff"),
+      }),
       expect.objectContaining({ deliverAs: "nextTurn" }),
     );
   });

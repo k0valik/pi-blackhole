@@ -4,7 +4,9 @@
 import { findLastCompactionIndex, isSourceEntry } from "../ledger/progress.js";
 import type { Entry } from "../ledger/types.js";
 import { rawTokensSinceLastCompaction } from "../ledger/progress.js";
-import { autoCompactThreshold } from "../model-budget.js";
+import { estimateEntryTokens } from "../tokens.js";
+import { measureContextUsage, type ContextUsageMeasurement } from "../context-accounting.js";
+import type { CompactThresholdConfig, SessionWindowConfig } from "../model-budget.js";
 import { hashId } from "../ids.js";
 import {
   OM_CHECKPOINT_RECORDED,
@@ -88,21 +90,47 @@ export function cycleProgressTokens(entries: Entry[]): number {
   return rawTokensSinceLastCompaction(entries);
 }
 
+function sourceTokens(entries: Entry[]): number {
+  return entries.reduce((sum, entry) => sum + estimateEntryTokens(entry), 0);
+}
+
+export interface CheckpointDueResult {
+  due: boolean;
+  fraction: number;
+  tokens: number;
+  threshold: number;
+  reason?: "fraction" | "observer_budget";
+  uncoveredTokens: number;
+  measurement: ContextUsageMeasurement;
+  observerSpacingTokens?: number;
+}
+
 export function nextCheckpointDue(
   entries: Entry[],
-  config: Parameters<typeof autoCompactThreshold>[0],
+  config: CompactThresholdConfig & SessionWindowConfig,
   model: unknown,
-): { due: boolean; fraction: number; tokens: number; threshold: number } {
-  const threshold = autoCompactThreshold(config, model as any);
-  const tokens = cycleProgressTokens(entries);
+  options: { observerSpacingTokens?: number } = {},
+): CheckpointDueResult {
+  const measurement = measureContextUsage(entries, config, model as any);
+  const { tokens, threshold } = measurement;
   const inCycle = checkpointsSinceLastCompaction(entries).length;
   const fraction = CHECKPOINT_FRACTIONS[inCycle];
-  if (fraction === undefined) return { due: false, fraction: 1, tokens, threshold };
+  const fractionDue = fraction !== undefined && tokens >= Math.floor(threshold * fraction);
+  const uncovered = uncoveredSourceEntries(entries);
+  const uncoveredTokens = sourceTokens(uncovered);
+  const spacing = options.observerSpacingTokens;
+  const spacingDue =
+    spacing !== undefined && spacing > 0 && uncovered.length > 0 && uncoveredTokens >= spacing;
+  const reason = fractionDue ? "fraction" : spacingDue ? "observer_budget" : undefined;
   return {
-    due: tokens >= Math.floor(threshold * fraction),
-    fraction,
+    due: fractionDue || spacingDue,
+    fraction: fraction ?? 1,
     tokens,
     threshold,
+    ...(reason ? { reason } : {}),
+    uncoveredTokens,
+    measurement,
+    ...(spacing !== undefined ? { observerSpacingTokens: spacing } : {}),
   };
 }
 

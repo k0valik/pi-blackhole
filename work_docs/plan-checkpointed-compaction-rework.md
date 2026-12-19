@@ -14,6 +14,16 @@ Replace the current observational-memory pipeline (Observer -> Reflector -> Drop
 - Build compacted context from a canonical current-state snapshot, bounded historical checkpoint deltas, a deterministic runtime appendix, and the retained raw tail.
 - Solve degradation across multiple compactions (4-5+): earlier decisions, constraints, rejected approaches, and completed work must survive without being muddled or overwritten by newer summaries.
 
+### Core principle: compaction is a forward-looking handoff
+
+A compaction summary is a handoff note to the assistant's future self after the transcript is gone — not a changelog, audit report, or implementation diary.
+
+- The future assistant can rediscover code, diffs, commits, test commands, and exact changed files from the repository and from `recall` over raw history. Do not spend summary budget restating implementation details that are discoverable there.
+- Spend the budget on what cannot be rediscovered: the current objective and orientation, ordered next steps for continuing the work, blockers, active constraints/user corrections, decisions and their rationale, rejected approaches (so they are not retried), non-obvious discoveries, and pointers (paths, commands, commit SHAs, entry ranges) when a pointer is cheaper than the content.
+- `state.nextActions` is the heart of the handoff. `state.completed` is a short list of milestones that affect continuation or prevent redoing work, not an inventory of every edit. Historical deltas should preserve why-decisions, rejected approaches, constraints, verification state, and open questions rather than exhaustive file/event logs.
+- The deterministic appendix owns repository/git facts (files touched, commits, actual git state, cwd, timestamp). The canonical state should point to it rather than duplicate it.
+- This lens applies to the observer prompt/schema, `self_compact` tool wording/schema, the preparation notice, manual `/blackhole` steering text, rendered compaction output ordering, boundary notes, fixture probes, and evaluation scoring.
+
 ### Clean-cut rules
 
 This is a clean cut, not a migration project.
@@ -50,6 +60,7 @@ These are the constraints every phase must preserve. Modules, names, schemas, an
 7. **Fallback chain and hard backstop.** Missing/invalid agent summary falls back to an observer pass over the uncovered delta, then the deterministic/remaining fallback, then Pi's default. The hard threshold always compacts even if the agent never calls `self_compact`.
 8. **Fast unit tests, separate live probe harness.** `pnpm test` stays network-free with synthetic entries/fake loops. A fixture-driven live harness with real API calls lives outside CI and is used to evaluate summary quality, cost, and multi-cycle behavior.
 9. **Recall compatibility.** Do not break parsing of historical compaction outputs. Provenance/source anchors in new output must remain resolvable by recall.
+10. **Forward-looking handoff.** Every summarization surface writes for a future self that can inspect code/git/recall: prioritize next actions, blockers, constraints, rationale, rejected approaches, and non-obvious context over recaps of discoverable implementation details. Render canonical state with next actions before completed milestones, and keep deterministic repository facts in the appendix.
 
 ## Phase map
 
@@ -228,7 +239,7 @@ Phases are sequential dependencies, but each is allowed to reshape later-phase a
   - checkpoint-only observer assembly;
   - checkpoint + `self_compact`;
   - optionally idle compaction once Phase 5 exists.
-- Probe exact recall and state accuracy: decisions with rationale, rejected approaches, user constraints, file paths/identifiers, error strings, what was completed, what remains, next action.
+- Probe handoff quality and exact recall: whether the future assistant can state the next action and continue without rereading the transcript; decisions with rationale, rejected approaches, user constraints, non-obvious facts, error strings, what remains, and pointers to discoverable files/commits/files via recall or git.
 - Measure tokens, calls, latency, cost, and failure/fallback rates.
 - Decide defaults from data; tune checkpoint percentages/notification point/carry budget with evidence rather than assumption.
 - Remove dead code, old config keys, old pending formats, and unused worker modules; update docs (`architecture.md`, `observational-memory.md`, `CONFIG.md`, README/llms.txt defaults where applicable), `CHANGELOG.md`, and config UI.

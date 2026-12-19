@@ -14,7 +14,10 @@ import { debugLog } from "../debug-log.js";
 import { isStaleExtensionContextError } from "../retryable-error.js";
 import type { Runtime } from "../runtime.js";
 import type { CheckpointObserverCtx } from "./observer.js";
-import { runCheckpointObserverPass } from "./observer.js";
+import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS, runCheckpointObserverPass } from "./observer.js";
+import { checkpointObserverBudget, observerSpacingTokens } from "./budget.js";
+import { renderObserverPreamble } from "./render.js";
+import { contextAccountingDebug } from "../context-accounting.js";
 import { COMPACTION_NOTICE_FRACTION, compactionCycleNumber, nextCheckpointDue } from "./store.js";
 
 const noticeSentByRuntime = new WeakMap<Runtime, Map<string, string>>();
@@ -57,9 +60,10 @@ function sendNotice(
   if (map.get(key) === "sent") return;
   map.set(key, "sent");
   const text =
-    "Compaction is approaching. Prepare a concise forward-looking checkpoint: keep completed work, " +
-    "constraints, decisions, open blockers, and next actions; call self_compact when ready or let the " +
-    "harness compact at the threshold.";
+    "Compaction is approaching. Prepare a forward-looking handoff to your future self: prioritize " +
+    "ordered next steps, blockers, constraints, decisions and rationale, rejected approaches, and " +
+    "non-obvious context; do not recap implementation details that code, git, or recall can rediscover. " +
+    "Call self_compact when ready or let the harness compact at the threshold.";
   try {
     if (typeof pi.sendMessage === "function") {
       pi.sendMessage(
@@ -76,6 +80,20 @@ function sendNotice(
     // Stale UI context — harmless.
   }
   debugLog("checkpoint.notice_sent", { key }, runtime.config.debugLog === true);
+}
+
+function observerSpacingForTrigger(runtime: Runtime, entries: Entry[]): number | undefined {
+  if (runtime.lastObserverBudget) {
+    return observerSpacingTokens(runtime.lastObserverBudget);
+  }
+  const configuredWindow = runtime.config.observerModel?.contextWindow;
+  if (typeof configuredWindow !== "number" || configuredWindow <= 0) return undefined;
+  const budget = checkpointObserverBudget({
+    window: configuredWindow,
+    staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
+    priorStateText: renderObserverPreamble(entries),
+  });
+  return observerSpacingTokens(budget);
 }
 
 export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): void {
@@ -98,7 +116,9 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
       if (runtime.isConsolidationShutdownSuppressed()) return;
       if (!autoObserverAllowed(runtime, ctx)) return;
       const entries = ctx.sessionManager.getBranch() as Entry[];
-      const due = nextCheckpointDue(entries, runtime.config, ctx.model);
+      const due = nextCheckpointDue(entries, runtime.config, ctx.model, {
+        observerSpacingTokens: observerSpacingForTrigger(runtime, entries),
+      });
       const cycleKey = `${ctx.sessionManager.getSessionId()}:${compactionCycleNumber(entries)}`;
       if (due.tokens >= Math.floor(due.threshold * COMPACTION_NOTICE_FRACTION)) {
         sendNotice(pi, runtime, ctx, `notice:${cycleKey}`);
@@ -118,8 +138,10 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
         "checkpoint.launch",
         {
           fraction: due.fraction,
-          tokens: due.tokens,
-          threshold: due.threshold,
+          reason: due.reason,
+          uncoveredTokens: due.uncoveredTokens,
+          observerSpacingTokens: due.observerSpacingTokens,
+          context: contextAccountingDebug(due.measurement),
         },
         runtime.config.debugLog === true,
       );

@@ -6,14 +6,8 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { copyTextToClipboard } from "../om/clipboard.js";
-import {
-  BUILTIN_PRESETS,
-  autoCompactThreshold,
-  effectivePresets,
-  presetRatioForWindow,
-  sessionContextWindow,
-  type CompactThresholdConfig,
-} from "../om/model-budget.js";
+import { resolveCompactThreshold, type CompactThresholdConfig } from "../om/model-budget.js";
+import { measureContextUsage } from "../om/context-accounting.js";
 import type { Runtime } from "../om/runtime.js";
 import {
   diffProjection,
@@ -24,7 +18,6 @@ import {
   observationToSummaryLine,
   rawTokensAfterIndex,
   rawTokensSinceDropCoverage,
-  rawTokensSinceLastCompaction,
   rawTokensSinceObservationCoverage,
   rawTokensSinceReflectionCoverage,
   reflectionToSummaryLine,
@@ -35,12 +28,7 @@ import {
   type Projection,
 } from "../om/ledger/index.js";
 import { readPendingState } from "../om/pending.js";
-import {
-  isFixedTokenThreshold,
-  isManualMode,
-  isReserveTokens,
-  isWindowRatio,
-} from "../core/unified-config.js";
+import { isManualMode } from "../core/unified-config.js";
 
 function firstArg(args: unknown): string | undefined {
   if (Array.isArray(args)) return typeof args[0] === "string" ? args[0] : undefined;
@@ -72,21 +60,20 @@ function pressureHint(config: {
  * trigger uses, so display and trigger cannot disagree.
  */
 function compactThresholdSuffix(cfg: CompactThresholdConfig, window: number): string {
-  // Validity (not mere presence) decides the tier — mirrors compactThresholdTokens
-  // so display and trigger cannot disagree, even for unnormalized configs.
-  if (isFixedTokenThreshold(cfg.compactAfterTokens)) return ""; // explicit fixed token threshold
-  if (isWindowRatio(cfg.compactAfterRatio)) {
-    return ` · ${Math.round(cfg.compactAfterRatio * 100)}% of ${window.toLocaleString()}-token window`;
+  const resolved = resolveCompactThreshold(cfg, window);
+  const parts: string[] = [];
+  if (resolved.candidates.cap !== undefined) {
+    parts.push(`cap ${resolved.candidates.cap.toLocaleString()}`);
   }
-  if (isReserveTokens(cfg.compactReserveTokens)) {
-    return ` · keeps ${cfg.compactReserveTokens.toLocaleString()} headroom in ${window.toLocaleString()}-token window`;
+  const ratioText =
+    resolved.ratioSource === "compactAfterRatio"
+      ? `${Math.round(resolved.ratio * 100)}% of ${window.toLocaleString()}-token window`
+      : `${Math.round(resolved.ratio * 100)}% of ${window.toLocaleString()}-token window (preset: ${resolved.presetName})`;
+  parts.push(ratioText);
+  if (resolved.candidates.reserve !== undefined) {
+    parts.push(`reserve bound ${resolved.candidates.reserve.toLocaleString()}`);
   }
-  // Preset curve (incl. the out-of-box default preset): describe the effective
-  // ratio at this window, resolved by the same pure functions as the trigger.
-  const name = cfg.compactAfterPreset ?? "default";
-  const anchors = effectivePresets(cfg)[name] ?? BUILTIN_PRESETS.default;
-  const ratio = presetRatioForWindow(anchors, window);
-  return ` · ${Math.round(ratio * 100)}% of ${window.toLocaleString()}-token window (preset: ${name})`;
+  return parts.length > 1 ? ` · min(${parts.join(", ")})` : ` · ${parts[0]}`;
 }
 
 function tokenSum(items: { tokenCount: number }[]): number {
@@ -220,7 +207,8 @@ export function registerMemoryCommand(pi: ExtensionAPI, runtime: Runtime): void 
       let obsProgress = rawTokensSinceObservationCoverage(entries);
       let reflectionProgress = rawTokensSinceReflectionCoverage(entries);
       let dropProgress = rawTokensSinceDropCoverage(entries);
-      const compactionProgress = rawTokensSinceLastCompaction(entries);
+      const contextMeasurement = measureContextUsage(entries, runtime.config, ctx.model);
+      const compactionProgress = contextMeasurement.tokens;
 
       // In manual mode, pending coversUpToId entries act as virtual coverage markers
       // that aren't reflected in the branch. Adjust accumulated counts accordingly.
@@ -255,10 +243,10 @@ export function registerMemoryCommand(pi: ExtensionAPI, runtime: Runtime): void 
         `Observer:       ~${obsProgress.toLocaleString()} tokens (triggers at ${runtime.config.observeAfterTokens.toLocaleString()})`,
         `Reflector:      ~${reflectionProgress.toLocaleString()} tokens (triggers at ${runtime.config.reflectAfterTokens.toLocaleString()})`,
         `Dropper:        pool ${pct(poolTokens, runtime.config.observationsPoolMaxTokens)}% — eligible at ≥${Math.round(runtime.config.dropperPoolFullnessThreshold * 100)}% with new data; ${pressureHint(runtime.config)} (${dropProgress.toLocaleString()}/${runtime.config.reflectAfterTokens.toLocaleString()} new tokens)`,
-        `Compaction:     ~${compactionProgress.toLocaleString()} tokens` +
+        `Compaction:     ~${compactionProgress.toLocaleString()} tokens (${contextMeasurement.source})` +
           (isManualMode(runtime.config)
             ? " [manual]"
-            : ` (triggers at ${autoCompactThreshold(runtime.config, ctx.model).toLocaleString()}${compactThresholdSuffix(runtime.config, sessionContextWindow(ctx.model, runtime.config))})`),
+            : ` (triggers at ${contextMeasurement.threshold.toLocaleString()}${compactThresholdSuffix(runtime.config, contextMeasurement.window)}; self_compact at ${contextMeasurement.selfCompactEligibleAt.toLocaleString()})`),
         `Obs pool:       ~${poolTokens.toLocaleString()} / ${runtime.config.observationsPoolMaxTokens.toLocaleString()} tokens (${pct(poolTokens, runtime.config.observationsPoolMaxTokens)}%)${poolScopeSuffix}`,
         `Reflect pool:   ~${visibleReflectionTokens.toLocaleString()} tokens`,
       ];

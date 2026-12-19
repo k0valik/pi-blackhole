@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { rawTokensSinceLastCompaction, type Entry } from "./ledger/index.js";
+import type { Entry } from "./ledger/index.js";
 import { autoCompactThreshold } from "./model-budget.js";
+import { contextAccountingDebug, measureContextUsage } from "./context-accounting.js";
 import type { Runtime } from "./runtime.js";
 import { debugLog } from "./debug-log.js";
 import { AUTO_RETRY_ERROR_RE } from "./retryable-error.js";
@@ -329,13 +330,13 @@ async function handleTurnEnd(
     return;
   }
 
-  // Effective threshold derived from the session model's context window when
-  // compactAfterRatio / compactReserveTokens are configured; fixed token
-  // count otherwise (issue #60). Evaluated per event, so a mid-session
-  // /model switch is picked up on the next check.
-  const threshold = autoCompactThreshold(runtime.config, ctx.model);
+  // Effective threshold is composed from cap/ratio/reserve and re-derived from
+  // the active model on every event; context usage prefers trusted provider
+  // usage for that model, falling back to the transcript estimator.
   const entries = ctx.sessionManager.getBranch() as Entry[];
-  const tokens = rawTokensSinceLastCompaction(entries);
+  const measurement = measureContextUsage(entries, runtime.config, ctx.model);
+  const threshold = measurement.threshold;
+  const tokens = measurement.tokens;
   if (tokens < threshold) {
     // Pressure relieved (a compaction ran) — clear any failure backoff.
     resetMidRunRetry(runtime);
@@ -633,12 +634,14 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
     lastEntryType: entries.length > 0 ? entries[entries.length - 1].type : "none",
   });
 
-  const tokens = forcedManual ? threshold : rawTokensSinceLastCompaction(entries);
+  const measurement = measureContextUsage(entries, runtime.config, ctx.model);
+  const tokens = forcedManual ? threshold : measurement.tokens;
   dbg("compaction_trigger.tokens", {
     tokens,
     threshold,
     branchLength: entries.length,
     forcedManual,
+    context: contextAccountingDebug(measurement),
   });
   if (tokens < threshold) {
     dbg("compaction_trigger.skip", {
@@ -775,11 +778,13 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
       }
 
       const currentEntries = ctx.sessionManager.getBranch() as Entry[];
-      const currentTokens = rawTokensSinceLastCompaction(currentEntries);
+      const currentMeasurement = measureContextUsage(currentEntries, runtime.config, ctx.model);
+      const currentTokens = currentMeasurement.tokens;
       dbg("compaction_trigger.microtask.recheck_tokens", {
         currentTokens,
         threshold,
         ok: currentTokens >= threshold,
+        context: contextAccountingDebug(currentMeasurement),
       });
       if (!forcedManual && currentTokens < threshold) {
         runtime.compactInFlight = false;

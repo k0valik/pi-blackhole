@@ -100,7 +100,7 @@ export interface UnifiedConfig {
   // ── New config surface — compaction, engine, tail behavior ──
 
   /** Unified compaction control: "auto" | "manual" | "off".
-   *  "auto"   — auto-trigger on compactAfterTokens threshold
+   *  "auto"   — auto-trigger on the composed effective threshold
    *  "manual"  — only via /blackhole command
    *  "off"    — never auto-compact and never own Pi's own /compact; an explicit
    *             /blackhole still runs the blackhole pipeline (see CONFIG.md) */
@@ -159,45 +159,41 @@ export interface UnifiedConfig {
    *  derived slice of this budget; 0 = unbounded (opt-out). */
   recallResponseMaxChars: number;
 
-  /** Token threshold for observer runs. */
+  /** Token threshold for observer runs (legacy pipeline; retained for now). */
   observeAfterTokens: number;
-  /** Token threshold for reflector and dropper. */
+  /** Token threshold for reflector and dropper (legacy pipeline). */
   reflectAfterTokens: number;
-  /** Token threshold for proactive auto-compaction.
+  /** Absolute ceiling for the composed auto-compaction threshold.
    *
-   * When set (explicitly, in the config file or via env), this fixed token
-   * count always wins over the window-derived knobs and the preset curve
-   * below. Optional; 0/absent is treated as unset, and a file-level 81000 is
-   * legacy scaffold residue (never a deliberate pin) that both loaders drop —
-   * see normalizeThresholdKnobs. Unset means a window-derived knob, or the
-   * selected preset curve, governs. */
+   * The effective threshold is `min(cap, ratio × window, window − reserve)`:
+   * this knob caps the window-ratio and reserve bounds; it cannot push
+   * compaction later. Optional; 0/absent is treated as unset, and a file-level
+   * 81000 is legacy scaffold residue (never a deliberate pin) that both
+   * loaders drop — see normalizeThresholdKnobs. */
   compactAfterTokens?: number;
   /**
-   * Context-window-derived auto-compaction threshold (issue #60): when set,
-   * the effective threshold is `floor(contextWindow × compactAfterRatio)` for
-   * the active session model's window, so compaction tracks the model instead
-   * of a fixed token count. The fixed default is NOT applied when this (or
-   * compactReserveTokens) is set and compactAfterTokens is absent.
-   * Precedence when multiple knobs are set:
-   *   compactAfterTokens (explicit) > compactAfterRatio > compactReserveTokens > preset.
+   * Explicit window-ratio bound for auto-compaction: `floor(contextWindow ×
+   * compactAfterRatio)`. When set it replaces the ratio supplied by the
+   * selected preset curve for the active session model's window; the final
+   * threshold still composes with any cap/reserve bounds by minimum. The
+   * threshold is re-derived on every evaluation, including model switches.
    * Optional; unset by default. Must be in (0, 1].
    */
   compactAfterRatio?: number;
   /**
-   * Alternative window-derived threshold: keep this many tokens of headroom
-   * free — threshold = `contextWindow − compactReserveTokens` (clamped ≥ 1).
-   * Same precedence rules and defaults as compactAfterRatio.
-   * Optional; unset by default. Must be a positive integer.
+   * Optional headroom bound: keep this many tokens free — threshold candidate
+   * = `contextWindow − compactReserveTokens` (clamped ≥ 1), composed with the
+   * cap and ratio bounds by minimum. Optional; unset by default. Must be a
+   * positive integer.
    */
   compactReserveTokens?: number;
   /**
-   * Preset-curve selection knob (window-scaled threshold curve, spec
-   * work_docs/proposal-ratio-presets-by-context-window.md): names which preset
-   * in the effective preset table applies. Effective presets = the built-in
-   * definitions (model-budget BUILTIN_PRESETS) overlaid by any user
-   * `compactAfterPresets` definitions in this file. An unknown name warns and
-   * falls back to the built-in "default" curve. Default "default" — a preset
-   * applies out of the box when no numeric knob is configured.
+   * Preset-curve selection knob: names which preset in the effective preset
+   * table supplies the ratio bound when `compactAfterRatio` is unset. Effective
+   * presets = the built-in definitions (model-budget BUILTIN_PRESETS) overlaid
+   * by any user `compactAfterPresets` definitions in this file. An unknown
+   * name warns and falls back to the built-in "default" curve. Default
+   * "default" — the built-in curve applies out of the box.
    */
   compactAfterPreset?: string;
   /**
@@ -330,13 +326,14 @@ export const DEFAULTS: UnifiedConfig = {
 
   observeAfterTokens: 15_000,
   reflectAfterTokens: 25_000,
-  // The legacy fixed default (81000) is gone: the built-in "default" preset
-  // curve governs when no numeric knob is configured (spec D3). An explicit
-  // file/env compactAfterTokens still wins when present; a file-level 81000 is
-  // scaffold residue from earlier versions and is always dropped (env-set 81000
-  // stays explicit) — see normalizeThresholdKnobs.
+  // The legacy fixed default (81000) is gone: the composed threshold uses the
+  // built-in "default" preset curve when no numeric knob is configured
+  // (spec D3). An explicit compactAfterTokens is an absolute cap composed with
+  // the ratio/reserve bounds by minimum; a file-level 81000 is scaffold residue
+  // from earlier versions and is always dropped (env-set 81000 stays explicit)
+  // — see normalizeThresholdKnobs.
   compactAfterTokens: undefined,
-  // Window-derived knobs (issue #60) + preset-selection knob. Present here (as
+  // Composable threshold bounds + preset-selection knob. Present here (as
   // defaults) so ConfigManager.save()'s diff-over-defaults can persist modal
   // edits — absence from DEFAULTS would silently drop a field edit. 0 is
   // treated as unset by normalizeThresholdKnobs. compactAfterPresets (the preset
