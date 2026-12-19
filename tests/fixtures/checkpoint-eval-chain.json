@@ -1,84 +1,336 @@
 {
   "name": "checkpoint-eval-chain",
-  "description": "Multi-compaction continuity probe fixture. Planted facts are checked after several checkpoint/compaction cycles.",
-  "entries": [
+  "description": "Five-cycle compaction continuity probe fixture. Planted facts are checked after each checkpoint/compaction cycle, with final-cycle probes requiring early constraints, rejected approaches, identifiers, and the latest next action.",
+  "cycles": [
     {
-      "id": "e1",
-      "type": "message",
-      "timestamp": "2026-12-19T09:00:00.000Z",
-      "message": {
-        "role": "user",
-        "content": [
-          {
-            "type": "text",
-            "text": "Rework the compaction pipeline. Hard constraint: keep recall parsing of earlier compaction outputs working. Do not use an LLM to re-summarize summaries."
+      "id": "cycle-1",
+      "entries": [
+        {
+          "id": "e1",
+          "type": "message",
+          "timestamp": "2026-12-19T09:00:00.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Rework the compaction pipeline. Hard constraint: keep recall parsing of earlier compaction outputs working. Do not use an LLM to re-summarize summaries."
+              }
+            ]
           }
-        ]
-      }
-    },
-    {
-      "id": "e2",
-      "type": "message",
-      "timestamp": "2026-12-19T09:02:00.000Z",
-      "message": {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "text",
-            "text": "Implemented checkpoint store at src/om/checkpoint/store.ts. Decided on a rolling canonical state snapshot plus bounded historical deltas. Rejected LLM-based dropper re-summarization because it erodes detail."
+        },
+        {
+          "id": "e2",
+          "type": "message",
+          "timestamp": "2026-12-19T09:02:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Implemented checkpoint store at src/om/checkpoint/store.ts. Decided on a rolling canonical state snapshot plus bounded historical deltas. Rejected LLM-based dropper re-summarization because it erodes detail. Next action: run pnpm check and commit."
+              }
+            ]
           }
-        ]
-      }
+        }
+      ],
+      "probes": [
+        {
+          "id": "c1-constraint",
+          "question": "What compatibility constraint must be preserved?",
+          "mustInclude": [
+            "recall parsing"
+          ]
+        },
+        {
+          "id": "c1-rejected",
+          "question": "What was rejected and why?",
+          "mustInclude": [
+            "LLM",
+            "re-summarize",
+            "detail"
+          ]
+        },
+        {
+          "id": "c1-next",
+          "question": "What is the next action?",
+          "mustInclude": [
+            "pnpm check"
+          ]
+        }
+      ]
     },
     {
-      "id": "e3",
-      "type": "message",
-      "timestamp": "2026-12-19T09:05:00.000Z",
-      "message": {
-        "role": "user",
-        "content": [
-          {
-            "type": "text",
-            "text": "Also make self_compact use the non-aborting inline path and never abort a run."
+      "id": "cycle-2",
+      "entries": [
+        {
+          "id": "e3",
+          "type": "message",
+          "timestamp": "2026-12-19T09:05:00.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Also make self_compact use the non-aborting inline path and never abort a run. Preserve this constraint in all later cycles."
+              }
+            ]
           }
-        ]
-      }
-    },
-    {
-      "id": "e4",
-      "type": "message",
-      "timestamp": "2026-12-19T09:07:00.000Z",
-      "message": {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "text",
-            "text": "Added self_compact eligibility at 50% of the effective threshold. Tests currently failing: none. Next action: run pnpm check and commit."
+        },
+        {
+          "id": "e4",
+          "type": "message",
+          "timestamp": "2026-12-19T09:07:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Added self_compact eligibility at 50% of the effective threshold. Chose delta patch plus boundary note; rejected full snapshot rewrite on every call because older constraints can be overwritten. Next action: write the multi-cycle fixture runner and keep tests offline."
+              }
+            ]
           }
-        ]
-      }
-    }
-  ],
-  "probes": [
-    {
-      "id": "recall-constraint",
-      "question": "What compatibility constraint must be preserved?",
-      "mustInclude": ["recall parsing"]
+        }
+      ],
+      "probes": [
+        {
+          "id": "c2-constraint",
+          "question": "Which early compatibility constraint survives?",
+          "mustInclude": [
+            "recall parsing"
+          ]
+        },
+        {
+          "id": "c2-inline",
+          "question": "How must self_compact run mid-run?",
+          "mustInclude": [
+            "inline",
+            "never abort"
+          ]
+        },
+        {
+          "id": "c2-rejected",
+          "question": "Which snapshot rewrite was rejected?",
+          "mustInclude": [
+            "full snapshot rewrite",
+            "overwritten"
+          ]
+        },
+        {
+          "id": "c2-next",
+          "question": "What is the current next action?",
+          "mustInclude": [
+            "multi-cycle fixture"
+          ]
+        }
+      ]
     },
     {
-      "id": "decision-rationale",
-      "question": "What was rejected and why?",
-      "mustInclude": ["LLM", "re-summarize", "detail"]
+      "id": "cycle-3",
+      "entries": [
+        {
+          "id": "e5",
+          "type": "message",
+          "timestamp": "2026-12-19T09:10:00.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Keep the recall parsing compatibility guarantee. Do not delete prompt-budget.ts \u2014 the observer may still need budgeting. Preserve this as a constraint."
+              }
+            ]
+          }
+        },
+        {
+          "id": "e6",
+          "type": "message",
+          "timestamp": "2026-12-19T09:12:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Extracted source chunking helpers from consolidation.ts and wired prompt-budget.ts to measure the checkpoint observer static prompt. Next action: implement idle compaction policy tests. Failure string to remember if budget check breaks: OBSERVER_INPUT_BUDGET_EXHAUSTED."
+              }
+            ]
+          }
+        }
+      ],
+      "probes": [
+        {
+          "id": "c3-prompt-budget",
+          "question": "Which budgeting file must not be deleted?",
+          "mustInclude": [
+            "prompt-budget.ts"
+          ]
+        },
+        {
+          "id": "c3-error",
+          "question": "Which budget failure string must be remembered?",
+          "mustInclude": [
+            "OBSERVER_INPUT_BUDGET_EXHAUSTED"
+          ]
+        },
+        {
+          "id": "c3-rejected",
+          "question": "Which rejected snapshot approach still applies?",
+          "mustInclude": [
+            "full snapshot rewrite",
+            "overwritten"
+          ]
+        },
+        {
+          "id": "c3-next",
+          "question": "What is the current next action?",
+          "mustInclude": [
+            "idle compaction policy"
+          ]
+        }
+      ]
     },
     {
-      "id": "self-compact-mode",
-      "question": "How should self_compact compact mid-run?",
-      "mustInclude": ["inline", "never abort"]
+      "id": "cycle-4",
+      "entries": [
+        {
+          "id": "e7",
+          "type": "message",
+          "timestamp": "2026-12-19T09:15:00.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Keep the early constraints and rejected approaches intact across at least five compaction cycles."
+              }
+            ]
+          }
+        },
+        {
+          "id": "e8",
+          "type": "message",
+          "timestamp": "2026-12-19T09:17:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Added idle/cache-aware compaction opt-in off by default, armed on agent_settled after the cache TTL. Rejected always-on idle timers because they would waste compactions. Next action: extend the live eval harness with probe scoring and metrics."
+              }
+            ]
+          }
+        }
+      ],
+      "probes": [
+        {
+          "id": "c4-budget",
+          "question": "Which budgeting file must not be deleted?",
+          "mustInclude": [
+            "prompt-budget.ts"
+          ]
+        },
+        {
+          "id": "c4-rejected-idle",
+          "question": "Which idle-compaction approach was rejected?",
+          "mustInclude": [
+            "always-on idle timers"
+          ]
+        },
+        {
+          "id": "c4-next",
+          "question": "What is the current next action?",
+          "mustInclude": [
+            "probe scoring"
+          ]
+        }
+      ]
     },
     {
-      "id": "next-action",
-      "question": "What is the next action?",
-      "mustInclude": ["pnpm check"]
+      "id": "cycle-5",
+      "entries": [
+        {
+          "id": "e9",
+          "type": "message",
+          "timestamp": "2026-12-19T09:20:00.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Final check: remember all prior constraints, the rejected LLM re-summarization approach, and the compatibility guarantee."
+              }
+            ]
+          }
+        },
+        {
+          "id": "e10",
+          "type": "message",
+          "timestamp": "2026-12-19T09:22:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Landed multi-cycle fixture runner with token/call/latency/cost/failure metrics and documented forward-looking handoff guidance. Next action: run full pnpm test and then user-assisted Pi host validation."
+              }
+            ]
+          }
+        }
+      ],
+      "probes": [
+        {
+          "id": "final-constraint",
+          "question": "Which early compatibility constraint survives five cycles?",
+          "mustInclude": [
+            "recall parsing"
+          ]
+        },
+        {
+          "id": "final-rejected",
+          "question": "Which rejected LLM approach must not be retried?",
+          "mustInclude": [
+            "LLM",
+            "re-summarize",
+            "detail"
+          ]
+        },
+        {
+          "id": "final-inline",
+          "question": "How must self_compact compact?",
+          "mustInclude": [
+            "inline",
+            "never abort"
+          ]
+        },
+        {
+          "id": "final-budget",
+          "question": "Which budgeting file must remain?",
+          "mustInclude": [
+            "prompt-budget.ts"
+          ]
+        },
+        {
+          "id": "final-error",
+          "question": "Which budget error string matters?",
+          "mustInclude": [
+            "OBSERVER_INPUT_BUDGET_EXHAUSTED"
+          ]
+        },
+        {
+          "id": "final-idle",
+          "question": "Which idle approach was rejected?",
+          "mustInclude": [
+            "always-on idle timers"
+          ]
+        },
+        {
+          "id": "final-next",
+          "question": "What is the final next action?",
+          "mustInclude": [
+            "user-assisted Pi host validation"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -30,6 +30,7 @@ import { DropObservationsSchema } from "./agents/dropper/tool-schema.js";
 import { OBSERVER_SYSTEM } from "./agents/observer/prompts.js";
 import { RecordObservationsSchema } from "./agents/observer/tool-schema.js";
 import { buildReflectorSystem, REFLECTOR_SYSTEM } from "./agents/reflector/prompts.js";
+import { CHECKPOINT_OBSERVER_SYSTEM, RecordCheckpointSchema } from "./checkpoint/prompt.js";
 import {
   RecordReflectionsWithSupersedesSchema,
   RecordReflectionsSchema,
@@ -37,7 +38,7 @@ import {
 import { AGENT_LOOP_MAX_TOKENS, boundedMaxTokens } from "./model-budget.js";
 import { estimateStringTokens } from "./tokens.js";
 
-export type WorkerPromptStage = "observer" | "reflector" | "dropper";
+export type WorkerPromptStage = "observer" | "reflector" | "dropper" | "checkpoint";
 
 /**
  * Fixed user-text framing around the variable content: section headers plus
@@ -95,6 +96,7 @@ const STATIC_PROMPT_TOKENS: Record<WorkerPromptStage, number> = {
   observer: measureStatic(OBSERVER_SYSTEM, RecordObservationsSchema),
   reflector: measureStatic(REFLECTOR_SYSTEM, RecordReflectionsSchema),
   dropper: measureStatic(DROPPER_SYSTEM, DropObservationsSchema),
+  checkpoint: measureStatic(CHECKPOINT_OBSERVER_SYSTEM, RecordCheckpointSchema),
 };
 
 /** Measured static first-turn overhead (system + tool schema + framing). */

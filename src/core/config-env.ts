@@ -125,6 +125,7 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
   showPreCompactionMessage: "PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE",
   statusBar: "PI_BLACKHOLE_STATUSBAR",
   showWorkerNotifications: "PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS",
+  idleCompaction: "PI_BLACKHOLE_IDLE_COMPACTION",
   // Positive integers
   compactAfterTokens: {
     // Parser (not the plain string form) so an UNSET var never re-injects the
@@ -156,6 +157,20 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
   // Non-empty string — preset-curve selection knob (spec §4). Names are user
   // data; an unknown name warns at resolution and falls back to the built-in
   // "default" curve.
+  idleCompactionMinFraction: {
+    var: "PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION",
+    parse: (raw: string) => {
+      const n = Number.parseFloat(raw);
+      return Number.isFinite(n) && n > 0 && n <= 1 ? n : undefined;
+    },
+  },
+  idleCompactionAfterMs: {
+    var: "PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS",
+    parse: (raw: string) => {
+      const n = Number(raw);
+      return Number.isInteger(n) && n > 0 ? n : undefined;
+    },
+  },
   compactAfterPreset: {
     var: "PI_BLACKHOLE_COMPACT_AFTER_PRESET",
     parse: (raw: string) => {

@@ -210,6 +210,7 @@ export function makeObserverCheckpoint(args: {
   coverage: CoverageRange;
   model?: string;
   thinking?: CheckpointRecord["thinking"];
+  usage?: CheckpointRecord["usage"];
 }): CheckpointRecord {
   const previous = latestCheckpoint(args.entries);
   const createdAt = new Date().toISOString();
@@ -227,5 +228,9 @@ export function makeObserverCheckpoint(args: {
     ...(args.model ? { model: args.model } : {}),
     ...(args.thinking ? { thinking: args.thinking } : {}),
   };
-  return { ...base, id: hashId(JSON.stringify(base)) };
+  return {
+    ...base,
+    id: hashId(JSON.stringify(base)),
+    ...(args.usage ? { usage: args.usage } : {}),
+  };
 }

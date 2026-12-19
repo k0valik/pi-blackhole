@@ -129,3 +129,151 @@ describe("compaction trigger — self_compact execution", () => {
     expect(runtime.pendingSelfCompact?.id).toBe("sc-other");
   });
 });
+
+function captureTrigger(entries: Entry[], inlineCompact: ReturnType<typeof vi.fn>) {
+  const handlers = new Map<string, any>();
+  const appended: Array<{ type: string; data: any }> = [];
+  const sent: Array<{ message: any; options: any }> = [];
+  const pi: any = {
+    on: (event: string, handler: any) => {
+      handlers.set(event, handler);
+      return () => {};
+    },
+    appendEntry: (type: string, data: unknown) => appended.push({ type, data }),
+    sendMessage: (message: any, options: any) => sent.push({ message, options }),
+    sendUserMessage: vi.fn(),
+  };
+  const runtime = new Runtime();
+  runtime.configLoaded = true;
+  runtime.config.memory = true;
+  runtime.config.compaction = "auto";
+  runtime.config.compactionEngine = "blackhole";
+  runtime.config.compactAfterTokens = 1000;
+  runtime.config.compactAfterPreset = "default";
+  runtime.config.debugLog = false;
+  registerCompactionTrigger(pi, runtime, inlineCompact as any);
+  const ctx: any = {
+    cwd: "/tmp/project",
+    hasUI: false,
+    ui: { notify: vi.fn() },
+    model: { provider: "test", id: "model", contextWindow: 100_000 },
+    signal: { aborted: false },
+    sessionManager: {
+      getSessionId: () => "session-1",
+      getBranch: () => entries,
+      isPersisted: () => true,
+      buildSessionContext: () => ({ messages: [] }),
+    },
+  };
+  return { handlers, appended, sent, runtime, ctx };
+}
+
+function pending(summary = "handoff"): NonNullable<Runtime["pendingSelfCompact"]> {
+  return {
+    id: "sc-1",
+    sessionId: "session-1",
+    createdAt: Date.now(),
+    summary,
+  };
+}
+
+describe("compaction trigger — self_compact lifecycle hardening", () => {
+  it("keeps pending intent and appends the checkpoint once across a transient retry", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const inlineCompact = vi.fn(async () => {
+      throw new Error("temporary host failure");
+    });
+    const { handlers, appended, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(appended).toHaveLength(1);
+    expect(runtime.pendingSelfCompact).toBeDefined();
+    expect(inlineCompact).toHaveBeenCalledTimes(1);
+
+    // Immediate retry is gated by backoff and does not duplicate the checkpoint.
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(inlineCompact).toHaveBeenCalledTimes(1);
+    expect(appended).toHaveLength(1);
+
+    runtime.midRunCompactionRetry.retryAfter = 0;
+    inlineCompact.mockResolvedValue(undefined);
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(inlineCompact).toHaveBeenCalledTimes(2);
+    expect(appended).toHaveLength(1);
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("skips a boundary with an unpaired tool call and keeps pending for the next boundary", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const inlineCompact = vi.fn(async () => {});
+    const { handlers, appended, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    ctx.sessionManager.buildSessionContext = () => ({
+      messages: [{ role: "assistant", content: [{ type: "toolCall", id: "t1" }] }],
+    });
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(inlineCompact).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+    expect(runtime.pendingSelfCompact).toBeDefined();
+
+    ctx.sessionManager.buildSessionContext = () => ({ messages: [] });
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(inlineCompact).toHaveBeenCalledOnce();
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("clears pending intent on cancellation without retrying", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = vi.fn(async () => {
+      throw new Error("Compaction cancelled");
+    });
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+    expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
+  });
+
+  it("clears the one-shot continuation marker when the original run keeps going", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = vi.fn(async () => {});
+    const { handlers, sent, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.selfCompactContinuationSessionId).toBe("session-1");
+
+    // Next turn_end proves the run continued; agent_end must not inject a restart.
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
+    handlers.get("agent_end")({ type: "agent_end", messages: [] }, ctx);
+    expect(sent.some((item) => item.message.customType === "blackhole-compaction-continue")).toBe(
+      false,
+    );
+  });
+
+  it("injects one synthetic continuation when the run settles right after self_compact", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = vi.fn(async () => {});
+    const { handlers, sent, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    handlers.get("agent_end")({ type: "agent_end", messages: [] }, ctx);
+    const continuation = sent.find(
+      (item) => item.message.customType === "blackhole-compaction-continue",
+    );
+    expect(continuation?.options).toMatchObject({ triggerTurn: true, deliverAs: "followUp" });
+    expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
+  });
+
+  it("hard-threshold backstop compacts at turn_end without any self_compact call", async () => {
+    const entries = [messageEntry("large")];
+    // 8000 chars ~= 2000 tokens, over the 1000-token cap in captureTrigger.
+    (entries[0]!.message as any).content = [{ type: "text", text: "x".repeat(8000) }];
+    const inlineCompact = vi.fn(async () => {});
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.config.midRunCompaction = "resume";
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+    expect(inlineCompact).toHaveBeenCalledOnce();
+  });
+});

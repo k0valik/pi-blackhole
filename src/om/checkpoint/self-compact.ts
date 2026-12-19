@@ -14,6 +14,7 @@ import { matchesSkippedProvider } from "../../core/provider-skip.js";
 import type { Entry } from "../ledger/types.js";
 import type { Runtime } from "../runtime.js";
 import { contextAccountingDebug, measureContextUsage } from "../context-accounting.js";
+import { uncoveredSourceEntries } from "./store.js";
 import {
   normalizeStringArray,
   type CheckpointDeltaPatch,
@@ -137,6 +138,42 @@ function normalizeDeltaPatch(value: SelfCompactParams["delta"]): CheckpointDelta
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
+export function hasSiblingToolCalls(entries: Entry[], sessionManager?: unknown): boolean {
+  const inspect = (messages: unknown[]): boolean => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const value = messages[index] as
+        | { role?: unknown; content?: unknown; stopReason?: unknown }
+        | undefined;
+      if (!value || typeof value !== "object" || value.role !== "assistant") continue;
+      if (!Array.isArray(value.content)) return false;
+      if (value.stopReason === "error" || value.stopReason === "aborted") continue;
+      let toolCalls = 0;
+      for (const block of value.content) {
+        if (
+          block &&
+          typeof block === "object" &&
+          (block as { type?: unknown }).type === "toolCall"
+        ) {
+          toolCalls++;
+        }
+      }
+      return toolCalls > 1;
+    }
+    return false;
+  };
+  try {
+    const built = (
+      sessionManager as
+        | { buildSessionContext?: () => { messages?: unknown[] } | undefined }
+        | undefined
+    )?.buildSessionContext?.();
+    if (Array.isArray(built?.messages)) return inspect(built.messages);
+  } catch {
+    // Fall back to branch entries below.
+  }
+  return inspect(entries.map((entry) => (entry?.type === "message" ? entry.message : undefined)));
+}
+
 export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): void {
   pi.registerTool({
     name: SELF_COMPACT_TOOL_NAME,
@@ -153,7 +190,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
       "Do not call self_compact in parallel with other unfinished tool calls.",
     ],
     parameters: SelfCompactSchema,
-    async execute(_toolCallId, params: SelfCompactParams, _signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params: SelfCompactParams, signal, _onUpdate, ctx) {
       try {
         runtime.ensureConfig(ctx.cwd ?? process.cwd(), (msg) => ctx.ui?.notify?.(msg, "warning"));
         if (runtime.config.compactionEngine === "pi-default") {
@@ -180,6 +217,55 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
         }
         const sessionId = ctx.sessionManager.getSessionId();
         const entries = ctx.sessionManager.getBranch() as Entry[];
+        if (signal?.aborted === true || ctx.signal?.aborted === true) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "self_compact rejected: the active run is being aborted.",
+              },
+            ],
+            details: { accepted: false, reason: "run_aborted" },
+          };
+        }
+        if (hasSiblingToolCalls(entries, ctx.sessionManager)) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "self_compact rejected: call it alone, not in parallel with other tool calls.",
+              },
+            ],
+            details: { accepted: false, reason: "pending_tool_calls" },
+          };
+        }
+        if (runtime.inlineCompactionAdapterStatus?.supported === false) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text:
+                  "self_compact rejected: inline compaction is unavailable on this host" +
+                  (runtime.inlineCompactionAdapterStatus.reason
+                    ? ` (${runtime.inlineCompactionAdapterStatus.reason})`
+                    : "") +
+                  ".",
+              },
+            ],
+            details: { accepted: false, reason: "inline_compaction_unavailable" },
+          };
+        }
+        if (uncoveredSourceEntries(entries).length === 0) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "self_compact rejected: there is no new source content since the last checkpoint.",
+              },
+            ],
+            details: { accepted: false, reason: "no_new_content" },
+          };
+        }
         const measurement = measureContextUsage(entries, runtime.config, ctx.model);
         const { tokens, threshold, selfCompactEligibleAt: eligibleAt } = measurement;
         const manual = runtime.manualCompactionRequest?.sessionId === sessionId;

@@ -1,5 +1,7 @@
 # Configuration Reference — New Config Surface
 
+> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). Legacy worker keys (`observeAfterTokens`, `reflector*`, `dropper*`, pool caps, etc.) remain documented while old modules are pending cleanup; the checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, and the new `idleCompaction*` keys. `compactionSummaryMode` defaults to `"append"`.
+
 Pi-blackhole's configuration lives at `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`. This document describes the new unified config keys introduced by the config simplification.
 
 ## Config file safety
@@ -25,6 +27,9 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "contextPressureFallback": "off", // "off" | "vcc"
   "showPreCompactionMessage": true, // Copy the latest assistant output only if dropped (max 16 KiB)
   "midRunCompaction": "off",    // "resume" | "pause" | "off" (default: off)
+  "idleCompaction": false,       // opt-in idle/cache-aware compaction (default: false)
+  "idleCompactionMinFraction": 0.85, // arm idle timer at this fraction of the effective threshold
+  "idleCompactionAfterMs": 0,    // explicit idle delay in ms; 0/unset derives from model.promptCache TTL
   "compactionSummaryMode": "append", // "default" | "append" (default: "append")
   "compactAfterTokens": 0,        // Optional absolute cap for the composed threshold. 0 = not set. Never exactly 81000 (legacy residue — dropped)
   "compactAfterRatio": 0,         // OPT-IN: explicit ratio bound for the active model's context window (0 = not set; overrides preset ratio)
@@ -241,6 +246,29 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 // Interrupt the run, compact, and hand control back to the user
 { "midRunCompaction": "pause" }
 ```
+
+### `idleCompaction`, `idleCompactionMinFraction`, `idleCompactionAfterMs`
+
+Opt-in **idle/cache-aware compaction** (default off). When a run has settled and the measured context is at or above `idleCompactionMinFraction` (default `0.85`) of the effective auto-compaction threshold, Blackhole arms a timer. If the session stays idle for the required delay, it compacts using existing checkpoints/VCC fallback without making another model call. The next real request then starts from the smaller compacted context instead of paying a cold full-context prefill after the provider prompt cache has expired.
+
+The delay prefers an explicit `idleCompactionAfterMs`; when unset it uses the active model's `promptCache` TTL for the effective retention tier (`PI_CACHE_RETENTION=long` selects the long tier, `none` disables; otherwise short). If neither is known, idle compaction remains off. Any turn start, session switch, abort, or successful compaction cancels the timer. It honors the normal compaction ownership gates (`compaction: "auto"`, `compactionEngine: "blackhole"`, skipped providers, persisted sessions, pending `self_compact` intents) and re-evaluates context pressure before firing.
+
+```jsonc
+// Default: off
+{ "idleCompaction": false }
+
+// Opt in, firing after the model prompt-cache TTL elapses
+{ "idleCompaction": true, "idleCompactionAfterMs": 0 }
+
+// Explicit 10-minute idle delay near 90% of the effective threshold
+{ "idleCompaction": true, "idleCompactionAfterMs": 600000, "idleCompactionMinFraction": 0.9 }
+```
+
+| Key | Type | Default | Notes |
+|-----|------|---------|-------|
+| `idleCompaction` | boolean | `false` | Opt-in; no extra LLM call is made by the idle trigger |
+| `idleCompactionMinFraction` | number | `0.85` | Must be in `(0, 1]`; fraction of the effective threshold |
+| `idleCompactionAfterMs` | number | unset (`0` = unset) | Optional explicit delay in ms; unset derives from model prompt-cache TTL |
 
 ### `compactAfterTokens`
 
@@ -728,6 +756,9 @@ Boolean parsing accepts `1`, `true`, `yes`, `on` (and `0`, `false`, `no`, `off`)
 | `PI_BLACKHOLE_COMPACTION` | `compaction` (`auto` \| `manual` \| `off`) | `PI_BLACKHOLE_COMPACTION=manual` |
 | `PI_BLACKHOLE_COMPACTION_ENGINE` | `compactionEngine` (`blackhole` \| `pi-default`) | `PI_BLACKHOLE_COMPACTION_ENGINE=pi-default` |
 | `PI_BLACKHOLE_MID_RUN_COMPACTION` | `midRunCompaction` (`resume` \| `pause` \| `off`) | `PI_BLACKHOLE_MID_RUN_COMPACTION=resume` |
+| `PI_BLACKHOLE_IDLE_COMPACTION` | `idleCompaction` (`true` \| `false`) | `PI_BLACKHOLE_IDLE_COMPACTION=true` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION` | `idleCompactionMinFraction` (`0`–`1`] | `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION=0.9` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` (ms) | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS=600000` |
 | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE` | `showPreCompactionMessage` (`true` \| `false`) | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE=off` |
 | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE` | `compactionSummaryMode` (`default` \| `append`) | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE=append` |
 
@@ -757,6 +788,7 @@ Boolean fields:
 | `PI_BLACKHOLE_FULL_FOLD_ALWAYS` | `fullFoldAlways` |
 | `PI_BLACKHOLE_STATUSBAR` | `statusBar` |
 | `PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS` | `showWorkerNotifications` |
+| `PI_BLACKHOLE_IDLE_COMPACTION` | `idleCompaction` |
 
 Enum fields (case-insensitive; invalid values fall back):
 
@@ -790,6 +822,7 @@ Integer fields (invalid values fall back; `reflectionsPoolMaxTokens` also accept
 | `PI_BLACKHOLE_AGENT_MAX_TURNS` | `agentMaxTurns` |
 | `PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS` | `providerIdleTimeoutMs` |
 | `PI_BLACKHOLE_WORKER_ATTEMPT_TIMEOUT_MS` | `workerAttemptTimeoutMs` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` |
 
 Float fields (must be in `(0, 1]`):
 
@@ -798,6 +831,7 @@ Float fields (must be in `(0, 1]`):
 | `PI_BLACKHOLE_COMPACT_AFTER_RATIO` | `compactAfterRatio` |
 | `PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD` | `dropperPressureThreshold` |
 | `PI_BLACKHOLE_DROPPER_POOL_FULLNESS_THRESHOLD` | `dropperPoolFullnessThreshold` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION` | `idleCompactionMinFraction` |
 
 Preset-name field (non-empty string):
 

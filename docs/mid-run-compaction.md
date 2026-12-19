@@ -107,3 +107,12 @@ Common symptoms:
 ## Verification boundary
 
 The trigger paths and adapter are covered by unit tests against synthetic hosts and captured-handler harnesses (see `tests/compaction-trigger.test.ts`, `tests/inline-compaction.test.ts`). Synthetic doubles cannot reproduce live runner-lifecycle dynamics — the #38 → #40 history is the proof. **Standing rule:** any change that alters when or how compaction runs against a live runner (new trigger path, new session-kind gate, mechanism swap) must be soak-tested on real subagent/flow traffic before release, with the [#40](https://github.com/k0valik/pi-blackhole/issues/40) symptom list as acceptance criteria: no truncated `completed` results, no orphan continuations, no parent stalls.
+
+
+## Agent-requested mid-run compaction (`self_compact`)
+
+The main agent can call `self_compact` when context is past 50% of the effective threshold (or during a manual `/blackhole` handoff). The tool only validates the request and stores an idempotent pending intent; the turn-end coordinator executes it at the next safe tool-complete boundary through the non-aborting inline path regardless of `midRunCompaction`. If the run settles immediately after the compaction without another turn, `agent_end` emits one synthetic continuation (`blackhole-compaction-continue`); a later `turn_end` clears that one-shot marker so an ordinary continuing run is not restarted. The hard-threshold path remains independent and compacts even if the agent never calls the tool.
+
+## Idle/cache-aware compaction (opt-in)
+
+`idleCompaction` (default `false`) adds a settled-session timer. On `agent_settled`, if measured context is at or above `idleCompactionMinFraction` (default `0.85`) of the effective threshold and a delay is known — explicit `idleCompactionAfterMs`, otherwise the active model's prompt-cache TTL for the effective retention tier — Blackhole arms a timer. Staying idle for that long invokes the deterministic compaction path using existing checkpoints/VCC fallback with no extra model call. `agent_start`, session shutdown/start, `session_compact`, aborts, or changed pressure cancel/skip the timer; unknown cache TTLs leave it off. See `CONFIG.md` for keys and environment overrides.

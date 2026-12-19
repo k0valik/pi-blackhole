@@ -278,6 +278,9 @@ Based on interview answers, build the config object. Write it to:
   "tailBehavior": "minimal",      // "minimal" (default) | "pi-default" | "unobserved"
   "contextPressureFallback": "off", // "off" (default) | "vcc"
   "showPreCompactionMessage": true, // copy latest eligible assistant output only if dropped (16 KiB cap); never enters context or memory
+  "idleCompaction": false,          // opt-in idle/cache-aware compaction after a settled run near the threshold; no extra LLM call
+  "idleCompactionMinFraction": 0.85, // fraction of effective threshold required before idle timer arms
+  "idleCompactionAfterMs": 0,       // explicit idle delay in ms; 0/unset derives from model prompt-cache TTL (unknown TTL = off)
   "retainedToolOutputMaxTokens": 20000, // 0 = disabled
   "recallResponseMaxChars": 48000,      // recall response cap in chars (~12k tokens); 0 = unbounded
   "compactAfterPreset": "default", // auto-compaction threshold curve: fires at floor(window × ratio), 0.90 @ 32k → 0.40 @ 1M. No numeric threshold key is needed out of the box

@@ -86,6 +86,8 @@ export interface PendingSelfCompact {
   delta?: CheckpointDeltaPatch;
   /** Forced manual /blackhole flow can bypass the 50% eligibility gate. */
   manual?: boolean;
+  /** Runtime-only idempotency marker: this intent already appended its checkpoint. */
+  checkpointRecorded?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

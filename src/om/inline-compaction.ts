@@ -921,6 +921,23 @@ function hasTrailingUnpairedToolCall(messages: unknown[]): boolean {
 }
 
 /**
+ * Best-effort check for an in-flight trailing tool call on the session's
+ * current projected messages. Used by callers that must avoid compacting
+ * before a tool result is paired (the inline compactor repeats the check on
+ * the real AgentSession messages).
+ */
+export function hasPendingToolCall(
+  sessionManager: { buildSessionContext?: () => { messages?: unknown[] } | undefined } | undefined,
+): boolean {
+  try {
+    const ctx = sessionManager?.buildSessionContext?.();
+    return Array.isArray(ctx?.messages) && hasTrailingUnpairedToolCall(ctx.messages);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Events `AgentSession.compact()` labels "manual" that actually describe the
  * automatic, in-run compaction Blackhole performs at an awaited turn boundary.
  *

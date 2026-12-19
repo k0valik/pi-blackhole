@@ -1,8 +1,10 @@
 # pi-blackhole
 
-**Deterministic compaction + session-aware observational memory for [Pi](https://github.com/earendil-works/pi) — in one unified extension.**
+**Deterministic compaction + checkpointed session-state reconstruction for [Pi](https://github.com/earendil-works/pi) — in one unified extension.**
 
-`/blackhole` replaces Pi's LLM-based `/compact` with an algorithmic structural summary — fast, and the compaction step itself is zero-cost. Three background workers (Observer, Reflector, Dropper) run as separate billed model calls to capture durable facts and decisions that survive across compactions. Per-worker model fallback chains with persisted cooldowns. Manual flush mode. One JSON file to configure it all.
+`/blackhole` replaces Pi's LLM-based `/compact` with a deterministic structural summary plus a rolling checkpointed handoff. A structured background checkpoint observer runs as separate billed model calls to maintain canonical state, next actions, constraints, decisions/rationale, and rejected approaches across 4–5+ compactions; the main agent can also submit its own handoff through `self_compact`. Per-worker model fallback chains with persisted cooldowns. One JSON file to configure it all.
+
+> **Branch note:** this branch is actively developing **checkpointed compaction** (observer checkpoints, `self_compact`, forward-looking handoff assembly, composed context accounting, opt-in idle/cache-aware compaction). The older Observer → Reflector → Dropper pipeline is still present in the tree for historical ledger/recall compatibility and tests but is not registered as the active production pipeline. See [`docs/observational-memory.md`](docs/observational-memory.md) and [`work_docs/plan-checkpointed-compaction-rework.md`](work_docs/plan-checkpointed-compaction-rework.md).
 
 > **A note from the maintainer: this is experimental.**
 >
@@ -66,7 +68,7 @@ Long engineering sessions degrade. Pi's native `/compact` calls an LLM to write 
 `pi-blackhole` solves this in two complementary ways:
 
 - **Algorithmic compaction** — a deterministic, zero-cost `compile()` pipeline extracts structured sections (goal, files, commits, preferences, brief transcript) and replaces the old conversation with one compact block. No LLM is called for compaction itself.
-- **Observational memory** — three background workers (Observer → Reflector → Dropper) run during the session, capturing timestamped facts and distilling durable reflections in a session ledger that survives every compaction.
+- **Checkpointed session state** — a structured checkpoint observer runs during the session and maintains a rolling canonical state snapshot plus bounded historical deltas in branch custom entries. Each checkpoint records next actions, blockers, constraints, decisions with rationale, rejected approaches, and verified source coverage; compaction renders canonical state first, with bounded history collapsing deterministically to recall pointers when over budget.
 
 Both halves share a single hook and a single output. Together they keep the agent's context sharp across arbitrarily long sessions — without the cost, drift, or erosion of repeated LLM-based summarization.
 
@@ -208,34 +210,36 @@ Full reference — every key, default, and env override — lives in:
 
 https://github.com/user-attachments/assets/a7dd804d-6aca-4bdb-8b6e-0dd779363a43
 
-### The three memory workers
+### Checkpointed session state
 
-Three background workers (separate LLM calls) run automatically during the session when `memory: true` (the default):
+With `memory: true` (the default), the checkpoint observer runs a constrained single-pass structured call (`record_checkpoint`) at progress checkpoints (28%/52% of the effective threshold, or earlier when uncovered content reaches the observer's usable input budget):
 
-- **Observer** — reads conversation since the last observation marker and extracts timestamped facts: events, decisions, preferences. Input is capped to `observerChunkMaxTokens` as an oldest-first prefix (overflow drains in bounded follow-up batches) to prevent context blowup on long sessions — the coverage cursor never advances past entries the model was not shown. Runs most frequently.
-- **Reflector** — distills new observations into durable reflections: stable facts, patterns, and constraints that survive future compactions. Runs less often.
-- **Dropper** — prunes low-value observations from active memory when the pool exceeds `observationsPoolMaxTokens`, while keeping reflections and other long-term elements safely in the session ledger.
+- **Observer** — reads only uncovered conversation entries, updates the canonical state snapshot (objective, current state, ordered next actions, blockers, constraints, milestones), and emits a new delta (decisions/rationale, rejected approaches, important events, file pointers, verification, open questions). Validated coverage advances only over delivered source entries; failures never silently advance the cursor.
+- **Canonical rolling state** — checkpoints are immutable branch custom entries (`om.checkpoint.recorded`). The latest `[Session State]` is canonical; earlier completed milestones and constraints are carry-forward merged so a forgetful observer pass cannot erase them. Older deltas collapse deterministically to recall-pointing skeletons under budget — never LLM-summarized summaries.
+- **`self_compact`** — the main agent receives a preparation notice near 68% of the threshold and can call `self_compact` (eligible from 50%) to submit its own forward-looking handoff/delta patches. The harness validates eligibility, stores an idempotent pending intent, and compacts at the next safe `turn_end` through the non-aborting inline path so the run continues. A hard-threshold backstop still compacts without the tool.
 
 ```
-[Conversation turn] ──> (accumulated tokens >= observeAfterTokens)
+[Conversation turn] ──> checkpoint due (28% / 52% / observer budget)
                             │
                             v
-                    1. OBSERVER   (extracts timestamped observations)
+                  checkpoint observer
+                  (single structured record_checkpoint call)
                             │
                             v
-                    2. REFLECTOR  (synthesizes durable reflections)
+             om.checkpoint.recorded branch entry
+             (canonical state + delta + verified source coverage)
                             │
-                            v
-                    3. DROPPER    (prunes low-value observations)
+compaction ──> render: Compaction #N + [Session State] + bounded
+               [Checkpoint History] + [Deterministic State] + fallback
 ```
 
-Each worker uses an `agentLoop` with tool-calling capabilities — they don't just make a single LLM call. The observer, for example, can call `record_observations` multiple times per run to work through a chunk incrementally.
+The model for the checkpoint observer uses the same `observerModel` / `observerFallbackModels` / base/session fallback chain with persisted cooldowns and budgeted chunk fitting as before. `idleCompaction` is an opt-in timer (default off) that compacts deterministically after a settled run once the model's prompt-cache TTL elapses near the threshold, without an extra LLM call.
 
-Optional `observeOnShutdown` (default `false`) makes at most one observer request on an eligible persisted session's unobserved tail before quit, new, resume or fork. The minimum is 200 raw tokens; one shared 20-second deadline covers waiting for in-flight consolidation and the request. No new reflector, dropper, retry or multi-chunk drain is launched. Reload is skipped. Forced exits and hosts with shorter shutdown deadlines may prevent completion. See [shutdown observation](docs/observational-memory.md#session-shutdown-observation).
+The legacy Observer → Reflector → Dropper worker modules remain in the tree for now for historical ledger/recall compatibility and tests, but are not registered by the extension factory. See [`docs/observational-memory.md`](docs/observational-memory.md) for the full checkpoint architecture and [`docs/CONFIG.md`](docs/CONFIG.md) for settings.
 
 Subagent sessions are detected automatically and run **no OM workers or OM injection** by default (`subagentMemory: "off"`); compaction is unaffected. Set `subagentMemory: "inherit"` (or `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit`) to let children follow the main session's `memory` value. Detection is best-effort and fails open to "main session"; a manually resumed session is treated as main unless a known child signal is present, and unsupported runners can add env markers via `PI_BLACKHOLE_SUBAGENT_MARKERS`. See [`docs/CONFIG.md` → subagentMemory](docs/CONFIG.md#subagentmemory).
 
-If any stage fails (model error, rate limit, timeout), remaining stages are skipped and the full pipeline retries on the next `agent_start` or `turn_end`. A 30-second retry gate prevents hammering failing APIs. Within each stage, the runtime tries all configured fallback models before giving up — each failed model is cooled down and skipped in subsequent attempts.
+If an observer attempt fails (model error, rate limit, timeout), the retry loop tries the next configured fallback model and records cooldowns; a failed pass never appends a checkpoint or advances coverage. A 30-second retry gate prevents hammering failing APIs across cycles. If no checkpoint exists at compaction time, VCC `compile()` remains the deterministic fallback; uncovered tail entries alongside checkpoints append a `[Fallback Summary]`.
 
 ---
 
@@ -305,9 +309,10 @@ Use `recall` with an id to retrieve original context.
 | Algorithmic compaction (no LLM cost)        | ✓            | ✓      | —             | —          |
 | Deterministic output                        | ✓            | ✓      | —             | —          |
 | Structured summary sections                 | ✓            | ✓      | —             | —          |
-| Observations + reflections                  | ✓            | —      | ✓             | —          |
+| Checkpointed canonical state                | ✓            | —      | —             | —          |
 | Context survives across compactions         | ✓            | —      | ✓             | —          |
-| Background memory workers                   | ✓            | —      | ✓             | —          |
+| Structured checkpoint observer              | ✓            | —      | —             | —          |
+| Agent `self_compact` handoff                | ✓            | —      | —             | —          |
 | Searchable history after compaction         | ✓            | ✓      | partial       | —          |
 | Per-worker model config                     | ✓            | —      | —             | —          |
 | Fallback model chains + persisted cooldowns | ✓            | —      | —             | —          |

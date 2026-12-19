@@ -32,6 +32,7 @@ vi.mock("../src/commands/blackhole-export", () => ({
 vi.mock("../src/om/consolidation", () => ({ registerConsolidationTrigger: vi.fn() }));
 vi.mock("../src/om/checkpoint/trigger", () => ({ registerCheckpointTrigger: vi.fn() }));
 vi.mock("../src/om/checkpoint/self-compact", () => ({ registerSelfCompactTool: vi.fn() }));
+vi.mock("../src/om/checkpoint/idle", () => ({ registerIdleCompactionTrigger: vi.fn() }));
 vi.mock("../src/tools/recall", () => ({ registerRecallTool: vi.fn() }));
 vi.mock("../src/om/provider-stream", () => ({ captureRegisteredProviderStreams: vi.fn() }));
 vi.mock("../src/om/inline-compaction", () => ({

@@ -1,0 +1,327 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { __setTestConfigDir, loadUnifiedConfig } from "../src/core/unified-config.js";
+import { Runtime } from "../src/om/runtime.js";
+import {
+  DEFAULT_IDLE_COMPACTION_MIN_FRACTION,
+  evaluateIdleCompaction,
+  registerIdleCompactionTrigger,
+  resolveIdleCompactionDelayMs,
+  resolveSessionCacheTtlMs,
+} from "../src/om/checkpoint/idle.js";
+import type { Entry } from "../src/om/ledger/types.js";
+
+function messageEntry(id: string, text: string): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: { role: "user", content: [{ type: "text", text }] },
+  };
+}
+
+const baseConfig = {
+  idleCompaction: true,
+  idleCompactionMinFraction: DEFAULT_IDLE_COMPACTION_MIN_FRACTION,
+};
+
+describe("idle compaction configuration", () => {
+  const dir = join(tmpdir(), `pi-blackhole-idle-config-${process.pid}`);
+  const write = (data: unknown) => {
+    mkdirSync(join(dir, "pi-blackhole"), { recursive: true });
+    writeFileSync(
+      join(dir, "pi-blackhole", "pi-blackhole-config.json"),
+      JSON.stringify(data, null, 2),
+    );
+  };
+  beforeEach(() => {
+    __setTestConfigDir(dir);
+    mkdirSync(dir, { recursive: true });
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION;
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION;
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS;
+  });
+  afterEach(() => {
+    __setTestConfigDir(undefined);
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION;
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION;
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("defaults off with an 0.85 minimum fraction and no explicit delay", () => {
+    const config = loadUnifiedConfig(dir);
+    expect(config.idleCompaction).toBe(false);
+    expect(config.idleCompactionMinFraction).toBe(0.85);
+    expect(config.idleCompactionAfterMs).toBeUndefined();
+  });
+
+  it("parses file values, invalid values, and env overrides", () => {
+    write({ idleCompaction: true, idleCompactionMinFraction: 0.9, idleCompactionAfterMs: 60000 });
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      idleCompaction: true,
+      idleCompactionMinFraction: 0.9,
+      idleCompactionAfterMs: 60000,
+    });
+    write({ idleCompactionMinFraction: 1.5, idleCompactionAfterMs: -1 });
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      idleCompaction: false,
+      idleCompactionMinFraction: 0.85,
+      idleCompactionAfterMs: undefined,
+    });
+    process.env.PI_BLACKHOLE_IDLE_COMPACTION = "true";
+    process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION = "0.75";
+    process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS = "120000";
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      idleCompaction: true,
+      idleCompactionMinFraction: 0.75,
+      idleCompactionAfterMs: 120000,
+    });
+  });
+});
+
+describe("idle compaction policy", () => {
+  it("resolves cache TTLs by retention tier and disables on none/unknown", () => {
+    const model = { promptCache: { short: 300, long: 3600 } };
+    expect(resolveSessionCacheTtlMs(model, {})).toBe(300_000);
+    expect(resolveSessionCacheTtlMs(model, { PI_CACHE_RETENTION: "long" })).toBe(3_600_000);
+    expect(resolveSessionCacheTtlMs(model, { PI_CACHE_RETENTION: "none" })).toBeUndefined();
+    expect(resolveSessionCacheTtlMs({}, {})).toBeUndefined();
+    expect(resolveSessionCacheTtlMs({ promptCache: { short: 0 } }, {})).toBeUndefined();
+  });
+
+  it("prefers an explicit delay over the model cache TTL", () => {
+    expect(
+      resolveIdleCompactionDelayMs(
+        { idleCompactionAfterMs: 5000 },
+        { promptCache: { short: 10 } },
+        {},
+      ),
+    ).toEqual({ requiredIdleMs: 5000, source: "configured" });
+    expect(resolveIdleCompactionDelayMs({}, { promptCache: { short: 10 } }, {})).toEqual({
+      requiredIdleMs: 10_000,
+      source: "cache-ttl",
+      cacheTtlMs: 10_000,
+    });
+    expect(resolveIdleCompactionDelayMs({}, {}, {})).toEqual({ reason: "unknown_cache_ttl" });
+  });
+
+  it("evaluates disabled, below-fraction, unknown-ttl, and idle-gap branches", () => {
+    const measurement = { tokens: 900, threshold: 1000 };
+    expect(
+      evaluateIdleCompaction({
+        config: { ...baseConfig, idleCompaction: false },
+        measurement,
+        model: { promptCache: { short: 10 } },
+        lastActivityAt: 0,
+        now: 999_999,
+      }),
+    ).toMatchObject({ eligible: false, reason: "disabled" });
+
+    expect(
+      evaluateIdleCompaction({
+        config: baseConfig,
+        measurement: { tokens: 500, threshold: 1000 },
+        model: { promptCache: { short: 10 } },
+        lastActivityAt: 0,
+        now: 999_999,
+      }),
+    ).toMatchObject({ eligible: false, reason: "below_fraction" });
+
+    expect(
+      evaluateIdleCompaction({
+        config: baseConfig,
+        measurement,
+        model: {},
+        lastActivityAt: 0,
+        now: 999_999,
+      }),
+    ).toMatchObject({ eligible: false, reason: "unknown_cache_ttl" });
+
+    const tooEarly = evaluateIdleCompaction({
+      config: baseConfig,
+      measurement,
+      model: { promptCache: { short: 10 } },
+      lastActivityAt: 1000,
+      now: 10_999,
+    });
+    expect(tooEarly).toMatchObject({
+      eligible: false,
+      reason: "not_idle_long_enough",
+      requiredIdleMs: 10_000,
+      idleMs: 9_999,
+    });
+
+    const ready = evaluateIdleCompaction({
+      config: baseConfig,
+      measurement,
+      model: { promptCache: { short: 10 } },
+      lastActivityAt: 1000,
+      now: 11_000,
+    });
+    expect(ready).toMatchObject({
+      eligible: true,
+      requiredIdleMs: 10_000,
+      idleMs: 10_000,
+      source: "cache-ttl",
+      cacheTtlMs: 10_000,
+    });
+  });
+});
+
+function setupTrigger(
+  configOverrides: Record<string, unknown> = {},
+  entries: Entry[] = [messageEntry("big", "x".repeat(5000))],
+) {
+  const handlers = new Map<string, any>();
+  const pi: any = {
+    on: (event: string, handler: any) => {
+      handlers.set(event, handler);
+      return () => {};
+    },
+  };
+  const runtime = new Runtime();
+  runtime.configLoaded = true;
+  runtime.config.compaction = "auto";
+  runtime.config.compactionEngine = "blackhole";
+  runtime.config.compactAfterTokens = 1000;
+  runtime.config.compactAfterPreset = "default";
+  runtime.config.memory = true;
+  runtime.config.idleCompaction = true;
+  runtime.config.idleCompactionMinFraction = DEFAULT_IDLE_COMPACTION_MIN_FRACTION;
+  runtime.config.idleCompactionAfterMs = undefined;
+  runtime.config.skipForProviders = [];
+  runtime.config.debugLog = false;
+  Object.assign(runtime.config, configOverrides);
+  registerIdleCompactionTrigger(pi, runtime);
+  let currentEntries = entries;
+  const ctx: any = {
+    cwd: "/tmp/project",
+    hasUI: false,
+    ui: { notify: vi.fn() },
+    model: { provider: "test", id: "model", contextWindow: 100_000, promptCache: { short: 10 } },
+    isIdle: () => true,
+    compact: vi.fn((options?: any) => options?.onComplete?.()),
+    sessionManager: {
+      getBranch: () => currentEntries,
+      getSessionId: () => "session-1",
+      isPersisted: () => true,
+    },
+  };
+  return {
+    handlers,
+    runtime,
+    ctx,
+    setEntries: (next: Entry[]) => {
+      currentEntries = next;
+    },
+  };
+}
+
+describe("idle compaction trigger", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T00:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("arms on agent_settled and compacts only after the cache TTL elapses", () => {
+    const { handlers, runtime, ctx } = setupTrigger();
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    expect(ctx.compact).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(9_999);
+    expect(ctx.compact).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(ctx.compact).toHaveBeenCalledOnce();
+    expect(runtime.compactInFlight).toBe(false);
+  });
+
+  it("uses an explicit idle delay even without model cache metadata", () => {
+    const { handlers, ctx } = setupTrigger({ idleCompactionAfterMs: 5000 });
+    ctx.model.promptCache = undefined;
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(4_999);
+    expect(ctx.compact).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(ctx.compact).toHaveBeenCalledOnce();
+  });
+
+  it("does not arm when disabled, below fraction, unknown TTL, or aborted", () => {
+    const disabled = setupTrigger({ idleCompaction: false });
+    disabled.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, disabled.ctx);
+    vi.advanceTimersByTime(60_000);
+    expect(disabled.ctx.compact).not.toHaveBeenCalled();
+
+    const below = setupTrigger();
+    below.setEntries([messageEntry("small", "x")]);
+    below.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, below.ctx);
+    vi.advanceTimersByTime(60_000);
+    expect(below.ctx.compact).not.toHaveBeenCalled();
+
+    const unknown = setupTrigger();
+    unknown.ctx.model.promptCache = undefined;
+    unknown.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, unknown.ctx);
+    vi.advanceTimersByTime(60_000);
+    expect(unknown.ctx.compact).not.toHaveBeenCalled();
+
+    const aborted = setupTrigger();
+    aborted.handlers.get("agent_settled")({ type: "agent_settled", aborted: true }, aborted.ctx);
+    vi.advanceTimersByTime(60_000);
+    expect(aborted.ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it("cancels the idle timer on agent_start before it fires", () => {
+    const { handlers, ctx } = setupTrigger();
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(5_000);
+    handlers.get("agent_start")({ type: "agent_start" }, ctx);
+    vi.advanceTimersByTime(20_000);
+    expect(ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it("re-evaluates context on fire and skips if pressure dropped", () => {
+    const { handlers, ctx, setEntries } = setupTrigger();
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    setEntries([messageEntry("small", "x")]);
+    vi.advanceTimersByTime(10_000);
+    expect(ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it("skips non-persisted sessions and pending self_compact intents", () => {
+    const nonPersisted = setupTrigger();
+    nonPersisted.ctx.sessionManager.isPersisted = () => false;
+    nonPersisted.handlers.get("agent_settled")(
+      { type: "agent_settled", aborted: false },
+      nonPersisted.ctx,
+    );
+    vi.advanceTimersByTime(20_000);
+    expect(nonPersisted.ctx.compact).not.toHaveBeenCalled();
+
+    const pending = setupTrigger();
+    pending.runtime.pendingSelfCompact = {
+      id: "sc-1",
+      sessionId: "session-1",
+      createdAt: Date.now(),
+      summary: "handoff",
+    };
+    pending.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, pending.ctx);
+    vi.advanceTimersByTime(20_000);
+    expect(pending.ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it("respects compaction mode and skipped-provider guards", () => {
+    const manual = setupTrigger({ compaction: "manual" });
+    manual.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, manual.ctx);
+    vi.advanceTimersByTime(20_000);
+    expect(manual.ctx.compact).not.toHaveBeenCalled();
+
+    const skipped = setupTrigger({ skipForProviders: ["test"] });
+    skipped.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, skipped.ctx);
+    vi.advanceTimersByTime(20_000);
+    expect(skipped.ctx.compact).not.toHaveBeenCalled();
+  });
+});

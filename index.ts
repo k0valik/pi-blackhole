@@ -20,6 +20,7 @@ import {
   registerBlackholeExportFlag,
 } from "./src/commands/blackhole-export";
 import { registerCheckpointTrigger } from "./src/om/checkpoint/trigger.js";
+import { registerIdleCompactionTrigger } from "./src/om/checkpoint/idle.js";
 import { registerSelfCompactTool } from "./src/om/checkpoint/self-compact.js";
 import { registerCompactionTrigger } from "./src/om/compaction-trigger.js";
 import { registerStatusBar } from "./src/om/status-bar.js";
@@ -86,6 +87,7 @@ export default async (pi: ExtensionAPI) => {
   // Checkpointed observational memory: background checkpoint observer + self-compact tool
   registerCheckpointTrigger(pi, omRuntime); // agent_start + turn_end → checkpoint observer/notices
   registerCompactionTrigger(pi, omRuntime); // turn_end + agent_end → auto-compaction + self_compact execution
+  registerIdleCompactionTrigger(pi, omRuntime); // agent_settled timer → opt-in idle/cache-aware compaction
   registerStatusBar(pi, omRuntime); // footer gauges (O/P/X) + worker events (config.statusBar)
 
   // Pi-vcc: compaction + om injection

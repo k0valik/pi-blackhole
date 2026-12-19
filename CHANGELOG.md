@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+### Added
+
+- **Checkpointed compaction architecture (experimental branch).** Replaces the active Observer → Reflector → Dropper pipeline with a structured `record_checkpoint` observer that maintains a rolling canonical `[Session State]` (objective/current state, ordered next actions, blockers, constraints, milestones) plus bounded historical deltas in `om.checkpoint.recorded` branch entries. Coverage only advances over validated cited source entries; failed passes never append or advance. Added forward-looking handoff rendering (`Compaction: #N in session (M prior)` indicator, canonical state ordering, supersession note, deterministic collapse of old history to recall pointers, `[Fallback Summary]` for uncovered tails, VCC fallback when no checkpoints exist), and `compactionSummaryMode: "append"` as the default.
+- **`self_compact` tool + preparation notice + hard backstop.** Always-registered tool accepting a forward-looking handoff plus optional state/delta patches, harness-side eligibility gate (50% of effective threshold; manual `/blackhole` bypass), idempotent pending intent, validation of aborted runs/sibling tool calls/no-new-content/unavailable adapter, safe turn-boundary execution via the non-aborting inline path, one-shot synthetic continuation only when a run settles immediately after compaction, retry/backoff/cancellation handling, and a preparation notice at 68% of threshold. Hard-threshold compaction still runs without tool use.
+- **Composable context accounting + observer budgeting.** Effective threshold is `min(cap, ratio × window, window − reserve)` with explicit `compactAfterRatio` replacing the preset ratio; trusted provider usage is used only for the active model and invalidates across model switches, with transcript-estimator fallback. Added shared `prompt-budget.ts` measurement for the checkpoint observer prompt/schema, `checkpoint/budget.ts` usable chunk budget, observer-budget-aware checkpoint spacing, and salvaged `source-chunking.ts` prefix cap/fit helpers from the legacy consolidation pipeline.
+- **Opt-in idle/cache-aware compaction.** `idleCompaction` (default `false`), `idleCompactionMinFraction` (default `0.85`), and optional `idleCompactionAfterMs`; arms on `agent_settled` near the threshold using an explicit delay or the active model's prompt-cache TTL (`PI_CACHE_RETENTION` tier), cancels on turn/session/abort/compaction activity, and compacts deterministically without extra LLM calls. Unknown TTLs stay off; env overrides `PI_BLACKHOLE_IDLE_COMPACTION*` added.
+- **Multi-cycle evaluation harness + recall compatibility tests.** Added fixture probe scoring and `runEvalChain` metrics (observer runs, provider calls/failures, tokens, latency, cost rates) over a five-cycle planted-fact fixture, gated live-provider arm with deterministic VCC baseline comparison, and regression tests that new checkpoint source anchors resolve through recall while legacy `om.folded` details/aliases and VCC previous-summary merging stay compatible.
+- **Compaction-history extraction helper.** `scripts/extract-compactions.mjs` extracts session compaction entries to numbered markdown files for comparing handoffs across compaction cycles.
+
+### Changed
+
+- **Docs/config refreshed for checkpointed compaction.** Added `idleCompaction*` documentation/env tables/example config, rewrote `docs/architecture.md` and `docs/observational-memory.md` around checkpointed session-state reconstruction, and documented the active legacy/deferred-cleanup inventory in the rework plan.
+
 ---
 
 ## [0.6.0] - 2026-12-15

@@ -131,6 +131,20 @@ export interface UnifiedConfig {
    *  "off"    — only evaluate the threshold when the agent finishes a run (default) */
   midRunCompaction: "resume" | "pause" | "off";
 
+  /** Opt-in idle/cache-aware compaction (default false). When a run settles
+   *  with context at or above idleCompactionMinFraction of the effective
+   *  threshold, arm a timer for idleCompactionAfterMs (or the active model's
+   *  prompt-cache TTL when unset). If the session stays idle that long, compact
+   *  using existing checkpoints/VCC fallback without extra LLM calls. Unknown
+   *  cache TTLs leave the feature disabled unless an explicit delay is set. */
+  idleCompaction: boolean;
+  /** Fraction of the effective threshold that must be reached before an idle
+   *  timer may arm. Default 0.85; must be in (0, 1]. */
+  idleCompactionMinFraction: number;
+  /** Explicit idle delay in ms before idle compaction fires. Optional; when
+   *  unset the model.promptCache TTL for the effective retention tier is used. */
+  idleCompactionAfterMs?: number;
+
   /** How much recent transcript to keep visible after compaction.
    *  "pi-default" — use Pi's firstKeptEntryId (respects Pi's keepRecentTokens)
    *  "minimal"    — keep only last user message (current agressive pi-vcc behavior)
@@ -323,6 +337,9 @@ export const DEFAULTS: UnifiedConfig = {
   retainedToolOutputMaxTokens: 20_000,
   recallResponseMaxChars: 48_000,
   midRunCompaction: "off",
+  idleCompaction: false,
+  idleCompactionMinFraction: 0.85,
+  idleCompactionAfterMs: undefined,
 
   observeAfterTokens: 15_000,
   reflectAfterTokens: 25_000,
@@ -646,6 +663,15 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
   if (typeof raw.debug === "boolean") c.debug = raw.debug;
 
   // Booleans — om
+  if (typeof raw.idleCompaction === "boolean") c.idleCompaction = raw.idleCompaction;
+  if (
+    typeof raw.idleCompactionMinFraction === "number" &&
+    Number.isFinite(raw.idleCompactionMinFraction) &&
+    raw.idleCompactionMinFraction > 0 &&
+    raw.idleCompactionMinFraction <= 1
+  ) {
+    c.idleCompactionMinFraction = raw.idleCompactionMinFraction;
+  }
   if (typeof raw.sessionFallback === "boolean") c.sessionFallback = raw.sessionFallback;
   if (typeof raw.noAutoCompact === "boolean") c.noAutoCompact = raw.noAutoCompact;
   if (typeof raw.passive === "boolean") c.passive = raw.passive;
@@ -681,6 +707,7 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     "observerPreambleMaxTokens",
     "agentMaxTurns",
     "providerIdleTimeoutMs",
+    "idleCompactionAfterMs",
   ] as const;
 
   // dropperPressureThreshold: fractional, must be in (0, 1]

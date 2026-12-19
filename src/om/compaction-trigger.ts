@@ -7,6 +7,7 @@ import { debugLog } from "./debug-log.js";
 import { AUTO_RETRY_ERROR_RE } from "./retryable-error.js";
 import {
   compactInlineAtTurnBoundary,
+  hasPendingToolCall,
   InlineCompactionUnavailableError,
   isCompactionEligible,
   type InlineCompaction,
@@ -110,7 +111,7 @@ function notifySafely(
  * Shared config gating for auto-compaction (agent_end and turn_end paths).
  * Returns null when compaction may proceed, or a skip reason string.
  */
-function autoCompactionSkipReason(runtime: Runtime): string | null {
+export function autoCompactionSkipReason(runtime: Runtime): string | null {
   if (runtime.config.compaction === "off") return "compaction_off";
   if (runtime.config.compaction === "manual") return "compaction_manual";
   if (runtime.config.compactionEngine === "pi-default") return "compactionEngine_pi_default";
@@ -232,27 +233,71 @@ async function handleTurnEnd(
   // non-aborting inline path regardless of the midRunCompaction setting. Never
   // mutate session history inside the tool handler.
   const pendingSelfCompact = runtime.pendingSelfCompact;
+  const continuationSessionId = runtime.selfCompactContinuationSessionId;
   const sessionId =
-    pendingSelfCompact || runtime.selfCompactContinuationSessionId
-      ? ctx?.sessionManager?.getSessionId?.()
-      : undefined;
+    pendingSelfCompact || continuationSessionId ? ctx?.sessionManager?.getSessionId?.() : undefined;
+
+  // A later turn_end proves the original run continued after self_compact;
+  // clear the one-shot settled-continuation marker before agent_end fires.
+  if (
+    continuationSessionId &&
+    continuationSessionId === sessionId &&
+    !(pendingSelfCompact && pendingSelfCompact.sessionId === sessionId)
+  ) {
+    runtime.selfCompactContinuationSessionId = undefined;
+  }
+
   if (pendingSelfCompact && pendingSelfCompact.sessionId === sessionId) {
     const hasUI = ctx.hasUI;
     const ui = ctx.ui;
-    runtime.pendingSelfCompact = undefined;
+    if (ctx.signal?.aborted === true) {
+      runtime.pendingSelfCompact = undefined;
+      dbg("self_compact.cancelled", {
+        id: pendingSelfCompact.id,
+        reason: "active_run_aborted",
+      });
+      return;
+    }
+    if (runtime.compactInFlight) {
+      dbg("self_compact.skip", {
+        id: pendingSelfCompact.id,
+        reason: "compactInFlight",
+      });
+      return;
+    }
+    if (hasPendingToolCall(ctx.sessionManager)) {
+      dbg("self_compact.skip", {
+        id: pendingSelfCompact.id,
+        reason: "pending_tool_call",
+      });
+      return;
+    }
+    if (Date.now() < runtime.midRunCompactionRetry.retryAfter) {
+      dbg("self_compact.skip", {
+        id: pendingSelfCompact.id,
+        reason: "retry_backoff",
+        retryAfter: runtime.midRunCompactionRetry.retryAfter,
+      });
+      return;
+    }
     const entries = ctx.sessionManager.getBranch() as Entry[];
-    const checkpoint = buildAgentCheckpoint(entries, pendingSelfCompact);
-    if (checkpoint) {
+    if (!pendingSelfCompact.checkpointRecorded) {
+      const checkpoint = buildAgentCheckpoint(entries, pendingSelfCompact);
+      if (!checkpoint) {
+        runtime.pendingSelfCompact = undefined;
+        dbg("self_compact.skip", {
+          id: pendingSelfCompact.id,
+          reason: "no_new_content",
+        });
+        return;
+      }
       pi.appendEntry(OM_CHECKPOINT_RECORDED, checkpoint);
+      pendingSelfCompact.checkpointRecorded = true;
       dbg("self_compact.checkpoint_appended", {
         id: checkpoint.id,
         sequence: checkpoint.sequence,
         coversUpToId: checkpoint.coversUpToId,
       });
-    }
-    if (runtime.compactInFlight) {
-      dbg("self_compact.skip", { reason: "compactInFlight" });
-      return;
     }
     runtime.compactInFlight = true;
     runtime.tryEmitInfo(
@@ -263,7 +308,10 @@ async function handleTurnEnd(
     try {
       await inlineCompact(ctx.sessionManager);
       resetMidRunRetry(runtime);
-      runtime.selfCompactContinuationSessionId = sessionId;
+      if (sessionId) runtime.selfCompactContinuationSessionId = sessionId;
+      if (runtime.pendingSelfCompact?.id === pendingSelfCompact.id) {
+        runtime.pendingSelfCompact = undefined;
+      }
       dbg("self_compact.inline_complete", { id: pendingSelfCompact.id });
       runtime.tryEmitInfo(hasUI, ui, "Observational memory: self_compact complete");
     } catch (error) {
@@ -271,11 +319,19 @@ async function handleTurnEnd(
       const message = getErrorMessage(error);
       if (error instanceof InlineCompactionUnavailableError) {
         runtime.inlineCompactionAdapterStatus = { supported: false, reason: message };
+        if (runtime.pendingSelfCompact?.id === pendingSelfCompact.id) {
+          runtime.pendingSelfCompact = undefined;
+        }
         dbg("self_compact.inline_adapter_unavailable", { message });
         if (!runtime.inlineCompactionWarningEmitted) {
           runtime.inlineCompactionWarningEmitted = true;
           notifySafely(hasUI, ui, `Observational memory: ${message}`, "warning");
         }
+      } else if (message === "Compaction cancelled") {
+        if (runtime.pendingSelfCompact?.id === pendingSelfCompact.id) {
+          runtime.pendingSelfCompact = undefined;
+        }
+        dbg("self_compact.inline_cancelled", { id: pendingSelfCompact.id });
       } else {
         const delay = recordMidRunFailure(runtime);
         dbg("self_compact.inline_error", {
@@ -283,14 +339,12 @@ async function handleTurnEnd(
           failures: runtime.midRunCompactionRetry.failures,
           retryAfter: runtime.midRunCompactionRetry.retryAfter,
         });
-        if (message !== "Compaction cancelled") {
-          notifySafely(
-            hasUI,
-            ui,
-            `Observational memory: self_compact failed: ${message}${retryInSeconds(delay)}`,
-            "error",
-          );
-        }
+        notifySafely(
+          hasUI,
+          ui,
+          `Observational memory: self_compact failed: ${message}${retryInSeconds(delay)}`,
+          "error",
+        );
       }
     } finally {
       runtime.compactInFlight = false;

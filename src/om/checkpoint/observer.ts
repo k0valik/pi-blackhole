@@ -6,8 +6,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentLoop, type AgentLoopConfig, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { CacheRetention, Message, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
-import { Type } from "typebox";
-import type { Static } from "typebox";
 import { buildAgentContext } from "../agents/agent-context.js";
 import { agentCompletionError } from "../agents/completion.js";
 import { createTurnCap, type LegacyTurnCapOption } from "../agents/turn-cap.js";
@@ -22,13 +20,20 @@ import { workerCacheKey } from "../worker-cache-key.js";
 import { runWorkerAttempt } from "../worker-attempt.js";
 import { effectiveContextWindow } from "../model-budget.js";
 import { boundedMaxTokens, AGENT_LOOP_MAX_TOKENS } from "../model-budget.js";
-import { modelIdentity } from "../worker-usage.js";
+import {
+  captureStreamEventUsage,
+  modelIdentity,
+  type UsageCaptureState,
+  type WorkerCallUsage,
+  WorkerUsageTracker,
+} from "../worker-usage.js";
 import { checkpointObserverBudget } from "./budget.js";
-import { estimateStringTokens } from "../tokens.js";
+import { workerStaticPromptTokens } from "../prompt-budget.js";
+import { trimSerializedPrefix } from "../source-chunking.js";
 import { serializeSourceAddressedBranchEntries } from "../serialize.js";
 import { isStaleExtensionContextError, WorkerStreamError } from "../retryable-error.js";
 import { debugLog, withDebugLogContext } from "../debug-log.js";
-import type { Entry } from "../ledger/types.js";
+import type { Entry, WorkerUsage } from "../ledger/types.js";
 import type { Runtime, RuntimeGeneration } from "../runtime.js";
 import {
   buildCoverageRange,
@@ -49,101 +54,22 @@ import {
   type CheckpointState,
 } from "./types.js";
 import { renderObserverPreamble } from "./render.js";
+import {
+  CHECKPOINT_OBSERVER_SYSTEM,
+  RecordCheckpointSchema,
+  type RecordCheckpointArgs,
+} from "./prompt.js";
 
-export const CHECKPOINT_OBSERVER_SYSTEM = `You are the checkpoint summarizer for a coding assistant session.
+export {
+  CHECKPOINT_OBSERVER_SYSTEM,
+  CheckpointDeltaSchema,
+  CheckpointStateSchema,
+  CheckpointVerificationSchema,
+  RecordCheckpointSchema,
+  type RecordCheckpointArgs,
+} from "./prompt.js";
 
-Your output is a forward-looking handoff note to the assistant's future self after older conversation is compacted. It is not a changelog or implementation diary. The future assistant can rediscover code, diffs, commits, test commands, and changed files from the repository, git history, and recall over raw entries. Spend the handoff budget on what cannot be rediscovered: where things stand, what to do next, blockers, constraints, decisions and their rationale, rejected approaches, non-obvious discoveries, and useful pointers. Preserve facts accurately; never invent details, file paths, identifiers, decisions, or test results.
-
-You receive:
-1. The previous canonical session state and recent checkpoint deltas (if any).
-2. A new chunk of conversation with [Source entry id: <id>] labels.
-
-Update the canonical session state and emit a delta for what is new in this chunk:
-- state.objective: the user's overall goal for the current work.
-- state.currentState: concise orientation for a resuming assistant — where things stand and what matters now, not an inventory of edits already visible in code/git.
-- state.completed: only milestones that affect continuation or prevent redoing work; avoid routine implementation recaps.
-- state.inProgress: work currently underway.
-- state.blocked: blockers/unresolved problems.
-- state.nextActions: ordered concrete next steps for the resuming assistant (the heart of the handoff; include commands, checks, or pointers when non-obvious).
-- state.constraints: explicit user restrictions, preferences, corrections, and invariants that remain in force.
-- delta.decisions: new technical/product decisions with brief rationale, especially choices not obvious from the code.
-- delta.rejectedApproaches: approaches considered and rejected, with why, so the future self does not retry them.
-- delta.importantEvents: only non-obvious durable facts, discoveries, or state changes that cannot be recovered from code/git/recall.
-- delta.filesChanged: optional pointers to key files actually changed (verbatim); omit exhaustive lists that git can rediscover.
-- delta.verification: known test/check state or commands that passed, failed, or were not run.
-- delta.openQuestions: unresolved questions that need answers.
-
-Rules:
-- Write for a future self with no transcript: prioritize next steps, constraints, rationale, rejected approaches, and blockers over describing completed implementation details.
-- The updated state must include everything still relevant from the previous state; do not silently drop earlier constraints, decisions, or useful next actions unless the chunk explicitly supersedes them.
-- Write new deltas only; do not restate unchanged history.
-- Preserve exact identifiers, error strings, commit SHAs, config keys, and user wording when they matter; use repository paths/commands as compact pointers rather than prose descriptions.
-- Cite the smallest exact set of source entry ids from the chunk that support the checkpoint in sourceEntryIds. Never invent ids. If nothing new is worth recording, produce the same previous state with an empty delta and cite at least the chunk's first/last source id.
-- Call record_checkpoint once with complete=true. Keep output compact, actionable, and information-dense.`;
-
-export const CheckpointStateSchema = Type.Object({
-  objective: Type.String({ description: "Overall user goal for the current work." }),
-  currentState: Type.String({
-    description: "Concise orientation for a resuming assistant, not an edit inventory.",
-  }),
-  completed: Type.Array(Type.String(), {
-    description: "Only milestones affecting continuation or preventing repeated work.",
-  }),
-  inProgress: Type.Array(Type.String()),
-  blocked: Type.Array(Type.String()),
-  nextActions: Type.Array(Type.String(), {
-    description: "Ordered concrete next steps; the heart of the handoff.",
-  }),
-  constraints: Type.Array(Type.String()),
-});
-
-export const CheckpointVerificationSchema = Type.Object({
-  testsPassed: Type.Array(Type.String()),
-  testsFailed: Type.Array(Type.String()),
-  testsNotRun: Type.Array(Type.String()),
-});
-
-export const CheckpointDeltaSchema = Type.Object({
-  decisions: Type.Array(Type.String(), {
-    description: "New decisions with brief rationale, especially non-obvious ones.",
-  }),
-  rejectedApproaches: Type.Array(Type.String(), {
-    description: "Rejected approaches and why, so they are not retried.",
-  }),
-  importantEvents: Type.Array(Type.String(), {
-    description: "Only non-obvious durable facts not recoverable from code/git/recall.",
-  }),
-  filesChanged: Type.Array(Type.String(), {
-    description: "Optional pointers to key changed files; omit exhaustive lists.",
-  }),
-  verification: CheckpointVerificationSchema,
-  openQuestions: Type.Array(Type.String()),
-});
-
-export const RecordCheckpointSchema = Type.Object({
-  state: CheckpointStateSchema,
-  delta: CheckpointDeltaSchema,
-  sourceEntryIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
-  complete: Type.Optional(Type.Boolean()),
-});
-
-export type RecordCheckpointArgs = Static<typeof RecordCheckpointSchema>;
-
-function schemaStaticJson(schema: unknown): string {
-  if (schema == null) return "";
-  try {
-    const toJson = (schema as { toJsonSchema?: () => unknown }).toJsonSchema;
-    if (typeof toJson === "function") return JSON.stringify(toJson.call(schema)) ?? "";
-    return JSON.stringify(schema) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export const CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS =
-  estimateStringTokens(CHECKPOINT_OBSERVER_SYSTEM) +
-  estimateStringTokens(schemaStaticJson(RecordCheckpointSchema)) +
-  256;
+export const CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS = workerStaticPromptTokens("checkpoint");
 
 function stageThinking(
   runtime: Runtime,
@@ -155,23 +81,6 @@ function stageThinking(
     runtime.config.model?.thinking ??
     "low"
   );
-}
-
-function fitDeliveredEntries(entries: Entry[], maxTokens: number): Entry[] {
-  if (entries.length === 0) return entries;
-  const fits = (count: number): boolean => {
-    const serialized = serializeSourceAddressedBranchEntries(entries.slice(0, count));
-    return estimateStringTokens(serialized.text) <= maxTokens;
-  };
-  if (fits(entries.length)) return entries;
-  let lo = 1;
-  let hi = entries.length;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (fits(mid)) lo = mid;
-    else hi = mid - 1;
-  }
-  return entries.slice(0, lo);
 }
 
 export interface CheckpointObserverAgentArgs {
@@ -193,6 +102,8 @@ export interface CheckpointObserverAgentArgs {
   sessionId?: string;
   cacheKey?: string;
   cacheRetention?: CacheRetention;
+  /** Provider usage callback for each assistant call in this run. Diagnostics only. */
+  onUsage?: (usage: WorkerCallUsage) => void;
 }
 
 export interface CheckpointObserverAgentResult {
@@ -200,6 +111,7 @@ export interface CheckpointObserverAgentResult {
   delta: CheckpointDelta;
   sourceEntryIds: string[];
   complete: boolean;
+  usage?: WorkerUsage;
 }
 
 export async function runCheckpointObserverAgent(
@@ -300,8 +212,14 @@ Write a forward-looking handoff for the resuming future assistant: prioritize ne
   const streamFn = neverThrow(args.streamFn ?? bridgeStreamFn);
   const stream = loop(prompts, context, config, args.signal, streamFn);
   let agentError: string | undefined;
+  const usageState: UsageCaptureState = { sawTurnEndUsage: false };
+  const usageTracker = new WorkerUsageTracker();
   try {
     for await (const event of stream) {
+      captureStreamEventUsage(event, usageState, (usage) => {
+        usageTracker.recordCall(usage);
+        args.onUsage?.(usage);
+      });
       if (event.type === "agent_end") {
         const msgs = ((event as any).messages || []) as Array<{
           stopReason?: string;
@@ -326,11 +244,13 @@ Write a forward-looking handoff for the resuming future assistant: prioritize ne
     );
   }
   const params = captured.params;
+  const usage = usageTracker.snapshot();
   return {
     state: normalizeCheckpointState(params.state),
     delta: normalizeCheckpointDelta(params.delta),
     sourceEntryIds: captured.sourceEntryIds,
     complete: params.complete !== false,
+    ...(usage.calls > 0 ? { usage } : {}),
   };
 }
 
@@ -436,7 +356,7 @@ export async function runCheckpointObserverPass(
         if (budget.usableChunkTokens <= 0) {
           return { ok: false, reason: "observer_input_budget_exhausted" };
         }
-        const delivered = fitDeliveredEntries(uncovered, budget.usableChunkTokens);
+        const delivered = trimSerializedPrefix(uncovered, budget.usableChunkTokens);
         const serialized = serializeSourceAddressedBranchEntries(delivered);
         if (serialized.sourceEntryIds.length === 0) {
           return { ok: false, reason: "no_serializable_source_entries" };
@@ -498,6 +418,7 @@ export async function runCheckpointObserverPass(
             coverage,
             model: modelId,
             thinking,
+            ...(result.usage ? { usage: result.usage } : {}),
           });
           pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
           sendCheckpointBoundaryNote(pi, record);

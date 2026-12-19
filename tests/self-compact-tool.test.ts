@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  hasSiblingToolCalls,
   registerSelfCompactTool,
   SelfCompactSchema,
   type SelfCompactParams,
 } from "../src/om/checkpoint/self-compact.js";
+import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
+import {
+  emptyCheckpointDelta,
+  emptyCheckpointState,
+  OM_CHECKPOINT_RECORDED,
+} from "../src/om/checkpoint/types.js";
 import type { Entry } from "../src/om/ledger/types.js";
 
 function messageEntry(id: string, chars = 10): Entry {
@@ -147,6 +154,67 @@ describe("self_compact tool", () => {
     const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
     const result = await call(tool, { summary: "   " }, ctx);
     expect(result.details).toMatchObject({ accepted: false, reason: "empty_summary" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+  it("rejects calls made while the active run is being aborted", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await tool.execute(
+      "call-1",
+      { summary: "handoff" },
+      { aborted: true },
+      undefined,
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: false, reason: "run_aborted" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("rejects sibling tool calls in the same assistant batch", async () => {
+    const assistantWithTwoCalls: Entry = {
+      type: "message",
+      id: "assistant",
+      timestamp: "2026-12-19T10:00:00.000Z",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "tc1", name: "self_compact", arguments: {} },
+          { type: "toolCall", id: "tc2", name: "read", arguments: {} },
+        ],
+      },
+    };
+    const { tool, ctx, runtime } = setup([assistantWithTwoCalls]);
+    expect(hasSiblingToolCalls([assistantWithTwoCalls])).toBe(true);
+    const result = await call(tool, { summary: "handoff" }, ctx);
+    expect(result.details).toMatchObject({ accepted: false, reason: "pending_tool_calls" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("rejects when inline compaction is unavailable on the host", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    runtime.inlineCompactionAdapterStatus = { supported: false, reason: "host too old" };
+    const result = await call(tool, { summary: "handoff" }, ctx);
+    expect(result.details).toMatchObject({
+      accepted: false,
+      reason: "inline_compaction_unavailable",
+    });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("rejects when no new source content exists since the latest checkpoint", async () => {
+    const a = messageEntry("a", 4000);
+    const record = makeObserverCheckpoint({
+      entries: [a],
+      coverage: { coversFromId: "a", coversUpToId: "a", sourceEntryIds: ["a"] },
+      state: emptyCheckpointState(),
+      delta: emptyCheckpointDelta(),
+    });
+    const entries: Entry[] = [
+      a,
+      { type: "custom", id: "cp-1", customType: OM_CHECKPOINT_RECORDED, data: record },
+    ];
+    const { tool, ctx, runtime } = setup(entries);
+    const result = await call(tool, { summary: "handoff" }, ctx);
+    expect(result.details).toMatchObject({ accepted: false, reason: "no_new_content" });
     expect(runtime.pendingSelfCompact).toBeUndefined();
   });
 });

@@ -5,6 +5,8 @@ import {
   observerOutputAllowance,
   observerSpacingTokens,
 } from "../src/om/checkpoint/budget.js";
+import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS } from "../src/om/checkpoint/observer.js";
+import { workerStaticPromptTokens } from "../src/om/prompt-budget.js";
 
 const largeModel = { maxTokens: 32_000 } as any;
 
@@ -17,6 +19,11 @@ describe("checkpoint observer budget", () => {
   it("floors output allowance for tiny windows while respecting a smaller model reserve", () => {
     expect(observerOutputAllowance(4_000, largeModel)).toBe(1024);
     expect(observerOutputAllowance(2_000, { maxTokens: 500 } as any)).toBe(500);
+  });
+
+  it("prices the checkpoint observer prompt through the shared prompt-budget helper", () => {
+    expect(CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS).toBeGreaterThan(0);
+    expect(workerStaticPromptTokens("checkpoint")).toBe(CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS);
   });
 
   it("subtracts output allowance and safety margin from the input budget", () => {
