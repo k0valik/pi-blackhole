@@ -25,6 +25,7 @@ import {
   isDeterministicError,
   isRetryableError,
   isStaleExtensionContextError,
+  isWorkerInputOverflow,
   WorkerStreamError,
   workerStreamErrorMessage,
   type ConsolidationWorker,
@@ -34,7 +35,9 @@ import { maxDropCountForPool, selectDropCandidates } from "./agents/dropper/sele
 import {
   coverageTierForObservation,
   observationToDropperLine,
+  projectDropperReflectionContext,
   reflectionCoverageMap,
+  supportingReflections,
 } from "./agents/dropper/coverage.js";
 import {
   WORKER_TURN_HEADROOM_TOKENS,
@@ -2752,7 +2755,11 @@ function computeDropperInput(
         ),
       ]
     : folded.reflections;
-  const reflectionsForDropper = mergeReflections(pendingReflections, sameRunReflections);
+  // Unrelated historical reflections contribute neither evidence nor coverage.
+  const reflectionsForDropper = supportingReflections(
+    newObservations,
+    mergeReflections(pendingReflections, sameRunReflections),
+  );
   const coverageById = reflectionCoverageMap(newObservations, reflectionsForDropper);
   const dropperNewObsTokens = newObservations.reduce(
     // Rendered dropper lines, not bare content: the agent sends
@@ -2766,11 +2773,6 @@ function computeDropperInput(
     0,
   );
   const dropperSummaryBudget = Math.floor(runtime.config.dropperInputMaxTokens * 0.2);
-  // Deliberately uncapped: the prompt carries every candidate observation, so
-  // this has to be the size that will actually be sent — capping it at
-  // dropperInputMaxTokens would hide an oversized pressure prompt from the
-  // context-window check below and hand it to a model that cannot hold it.
-  const dropperInputTokens = dropperNewObsTokens + dropperSummaryBudget;
   // Adjust accumulated for pending coverage in manual mode
   let effectiveDropTokens = dropTokens;
   if (isManualMode(runtime.config)) {
@@ -2787,7 +2789,7 @@ function computeDropperInput(
     : folded.activeObservations;
   const existingObservationsSummary = buildExistingObservationsSummary(
     sourceObsForDropper.filter((o: any) => !newObservations.some((no: any) => no.id === o.id)),
-    Math.floor(runtime.config.dropperInputMaxTokens * 0.2),
+    dropperSummaryBudget,
   );
   const summaryTokens = estimateStringTokens(existingObservationsSummary);
   return {
@@ -2795,7 +2797,7 @@ function computeDropperInput(
     pending,
     newObservations,
     dropperNewObsTokens,
-    dropperInputTokens,
+    dropperSummaryBudget,
     effectiveDropTokens,
     existingObservationsSummary,
     summaryTokens,
@@ -2936,14 +2938,14 @@ async function runDropperStageBody(
   );
   const renderReflection = makeReflectionRenderer(renderOptionsFromConfig(runtime.config));
   const dropperStaticTokens = workerStaticPromptTokens("dropper");
-  // Reflections travel whole in every prompt (normal and batched), so they
-  // ride in the estimated input alongside the candidates — mirroring the
-  // reflector's newItemsTokens, which prices both. All terms price the
-  // dispatched rendering with the same CJK-aware estimator as the static side.
-  const dropperReflectionsTokens = input.reflectionsForDropper.reduce(
-    (s: number, r: any) => s + estimateStringTokens(renderReflection(r)),
+  // Bound model-visible evidence independently of local coverage and ranking,
+  // which still use every linked reflection.
+  const linkedReflectionTokens = input.reflectionsForDropper.reduce(
+    (sum, reflection) => sum + estimateStringTokens(renderReflection(reflection)) + 1,
     0,
   );
+  const reflectionBudget = (inputBudget: number) =>
+    Math.min(linkedReflectionTokens, input.dropperSummaryBudget, Math.floor(inputBudget * 0.2));
 
   // Shared commit tail: normal and batched runs both advance the cursor at
   // most once, after all work for this invocation is done.
@@ -3010,6 +3012,7 @@ async function runDropperStageBody(
   const runShrunkBatches = async (best: {
     resolved: ResolvedModel;
     ctx: number;
+    inputRejected?: boolean;
   }): Promise<StageOutcome> => {
     const bestModel = best.resolved.model as any;
     const stageModelForBatch =
@@ -3039,12 +3042,13 @@ async function runDropperStageBody(
     // from a window, so a later larger model cannot change it — only a pool
     // change (new signature) re-arms the run.
     if (globalMaxDrops <= 0) return commitDropperResult(undefined, best.resolved, batchUsage);
+    const batchBudget = workerInputBudget(best.ctx, bestModel);
+    const batchReflectionBudget = reflectionBudget(batchBudget);
     const batchFixedOverhead =
       input.summaryTokens +
-      dropperReflectionsTokens +
+      batchReflectionBudget +
       dropperStaticTokens +
       WORKER_TURN_HEADROOM_TOKENS;
-    const batchBudget = workerInputBudget(best.ctx, bestModel);
     const itemBudget = batchBudget - batchFixedOverhead;
     if (itemBudget <= 0) return "abort";
     // Priced as dispatched dropper lines against the pool-wide coverage map
@@ -3059,6 +3063,13 @@ async function runDropperStageBody(
         observationToDropperLine(o, coverageTierForObservation(o, batchCoverageById)),
       );
     const batches = planPrefixBatches(input.newObservations, batchItemTokens, itemBudget);
+    // Do not reissue a rejected full request just because the estimate says it fits.
+    if (best.inputRejected && batches.length === 1) {
+      const batch = batches[0];
+      if (batch.length < 2) return "abort";
+      const mid = Math.floor(batch.length / 2);
+      batches.splice(0, 1, batch.slice(0, mid), batch.slice(mid));
+    }
     if (input.newObservations.length > 0) {
       // Every batch must fit: a single huge candidate anywhere in the pool
       // would otherwise send an over-window batch, fail at runtime, and void
@@ -3121,9 +3132,11 @@ async function runDropperStageBody(
       const candidateConfig = stageModelForBatch;
       if (error instanceof WorkerStreamError && error.turnCapExhausted) {
         runtime.skipFailedForCycle(candidateConfig ?? bestModel, "turn_cap");
-      } else if (error instanceof WorkerStreamError && error.lengthCut) {
-        // The smallest batch still exceeded the output allowance. Like the
-        // normal catch, this is an input-size skip, not model unavailability.
+      } else if (
+        (error instanceof WorkerStreamError && error.lengthCut) ||
+        isWorkerInputOverflow(error)
+      ) {
+        // A singleton still does not fit. This is a size skip, not model unavailability.
         runtime.skipOversizedForCycle(candidateConfig ?? bestModel);
       } else {
         runtime.recordRetryableError(candidateConfig, error, "dropper");
@@ -3159,10 +3172,17 @@ async function runDropperStageBody(
         });
         return "abort";
       }
+      const batchReflections = supportingReflections(batch, input.reflectionsForDropper);
+      const reflectionContext = projectDropperReflectionContext(
+        batchReflections,
+        batchReflectionBudget,
+        renderReflection,
+      );
       debugLog("dropper.batch_start", {
         batchIndex: batchRuns,
         batchCount: planned.length,
         batchCandidateCount: batch.length,
+        reflectionsTokens: estimateStringTokens(reflectionContext),
         model: `${bestModel.provider}/${bestModel.id}`,
         thinking: batchThinking,
       });
@@ -3181,7 +3201,8 @@ async function runDropperStageBody(
               apiKey: best.resolved.apiKey,
               headers: withProviderAttributionHeaders(bestModel, best.resolved.headers, sessionId),
               env: best.resolved.env,
-              reflections: input.reflectionsForDropper,
+              reflections: batchReflections,
+              reflectionContext,
               observations: batch,
               existingObservationsSummary: input.existingObservationsSummary || undefined,
               budgetTokens: runtime.config.observationsPoolMaxTokens,
@@ -3216,21 +3237,21 @@ async function runDropperStageBody(
           debugLog("dropper.stale_ctx", { error: String(error) });
           return "abort";
         }
-        // A turn/output-budget cut is input-size-dependent: bisect the batch
-        // and queue both halves (the union still merges everything before
-        // the single global selection). Provider errors, a single candidate
-        // even the smallest batch cannot emit, and a session model that must
-        // not spin all void the run with the cursor unmoved.
+        // The provider tokenizer is more authoritative than our estimate.
+        // Evaluate both halves before committing anything.
+        const inputOverflow = isWorkerInputOverflow(error);
         if (
-          !isSessionBest &&
-          error instanceof WorkerStreamError &&
-          (error.lengthCut || error.turnCapExhausted) &&
-          batch.length > 1
+          batch.length > 1 &&
+          (inputOverflow ||
+            (!isSessionBest &&
+              error instanceof WorkerStreamError &&
+              (error.lengthCut || error.turnCapExhausted)))
         ) {
           const mid = Math.max(1, Math.floor(batch.length / 2));
           queue.unshift(batch.slice(0, mid), batch.slice(mid));
           debugLog("dropper.batch_split", {
             batchCandidateCount: batch.length,
+            ...(inputOverflow ? { reason: "provider_input_overflow" } : {}),
             model: `${bestModel.provider}/${bestModel.id}`,
           });
           continue;
@@ -3251,10 +3272,8 @@ async function runDropperStageBody(
     );
   };
 
-  // Largest-window model resolved so far (shrink target) and whether any
-  // attempt ran a model and failed (which keeps error semantics owning the
-  // outcome — the shrink pass only triggers on a pure size-mismatch record).
-  let bestFit: { resolved: ResolvedModel; ctx: number } | undefined;
+  // Largest-window model and whether a failure cannot be addressed by batching.
+  let bestFit: { resolved: ResolvedModel; ctx: number; inputRejected?: boolean } | undefined;
   let sawAttemptError = false;
 
   // Runs (model calls) are bounded by MAX_STAGE_ATTEMPTS; size-skips are
@@ -3284,9 +3303,20 @@ async function runDropperStageBody(
       source: resolved.source,
       thinking,
     });
+    const effectiveDropCtx = effectiveContextWindow(resolved.model as any, stageModelForThinking);
+    const dropperInputBudget = workerInputBudget(effectiveDropCtx, resolved.model as any);
+    const reflectionContext = projectDropperReflectionContext(
+      input.reflectionsForDropper,
+      reflectionBudget(dropperInputBudget),
+      renderReflection,
+    );
+    const dropperReflectionsTokens = estimateStringTokens(reflectionContext);
+    const dropperInputTokens =
+      input.dropperNewObsTokens + input.summaryTokens + dropperReflectionsTokens;
     debugLog("dropper.start", {
       tokens: input.effectiveDropTokens,
-      inputTokens: input.dropperInputTokens,
+      inputTokens: dropperInputTokens,
+      reflectionsTokens: dropperReflectionsTokens,
       candidateCount: input.newObservations.length,
       model: modelIdentity(resolved.model as any),
       thinking,
@@ -3294,7 +3324,7 @@ async function runDropperStageBody(
     runtime.tryEmitWorkerInfo(
       ctx.hasUI,
       ctx.ui,
-      `Observational memory: dropper running (~${input.effectiveDropTokens.toLocaleString()} tokens accumulated, ~${input.dropperInputTokens.toLocaleString()}-token input)`,
+      `Observational memory: dropper running (~${input.effectiveDropTokens.toLocaleString()} tokens accumulated, ~${dropperInputTokens.toLocaleString()}-token input)`,
     );
 
     // Check if the full estimated prompt fits in the model's context window:
@@ -3302,15 +3332,9 @@ async function runDropperStageBody(
     // overhead (system, the one tool schema, framing) + headroom for later
     // tool turns, against the window minus the output allowance and a safety
     // margin.
-    const effectiveDropCtx = effectiveContextWindow(resolved.model as any, stageModelForThinking);
     if (!bestFit || effectiveDropCtx > bestFit.ctx) bestFit = { resolved, ctx: effectiveDropCtx };
     const dropperEstimatedInput =
-      input.dropperNewObsTokens +
-      dropperReflectionsTokens +
-      input.summaryTokens +
-      dropperStaticTokens +
-      WORKER_TURN_HEADROOM_TOKENS;
-    const dropperInputBudget = workerInputBudget(effectiveDropCtx, resolved.model as any);
+      dropperInputTokens + dropperStaticTokens + WORKER_TURN_HEADROOM_TOKENS;
     if (dropperEstimatedInput > dropperInputBudget) {
       debugLog("dropper.context_window_exceeded", {
         estimatedInput: dropperEstimatedInput,
@@ -3365,6 +3389,7 @@ async function runDropperStageBody(
             env: resolved.env,
             maxOutputTokens: workerOutputAllowance(effectiveDropCtx, resolved.model as any),
             reflections: input.reflectionsForDropper,
+            reflectionContext,
             observations: input.newObservations,
             existingObservationsSummary: input.existingObservationsSummary || undefined,
             budgetTokens: runtime.config.observationsPoolMaxTokens,
@@ -3390,6 +3415,17 @@ async function runDropperStageBody(
       if (isStaleExtensionContextError(error)) {
         debugLog("dropper.stale_ctx", { error: String(error) });
         return "abort";
+      }
+      if (isWorkerInputOverflow(error)) {
+        if (bestFit?.resolved === resolved) bestFit.inputRejected = true;
+        runtime.skipOversizedForCycle(oversizedIdentityForSkip(resolved));
+        debugLog("dropper.provider_input_overflow", {
+          model: modelIdentity(resolved.model as any),
+          candidateCount: input.newObservations.length,
+          estimatedInput: dropperEstimatedInput,
+          error: String(error),
+        });
+        continue;
       }
       // Output-length cut on an input the preflight accepted: the output
       // allowance — not the model — is at fault, so this is a size miss, not

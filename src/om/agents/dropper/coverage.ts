@@ -1,4 +1,33 @@
 import type { Observation, Reflection } from "../../ledger/index.js";
+import { estimateStringTokens } from "../../tokens.js";
+
+export function supportingReflections(
+  observations: readonly Observation[],
+  reflections: readonly Reflection[],
+): Reflection[] {
+  const ids = new Set(observations.map((observation) => observation.id));
+  return reflections.filter((reflection) =>
+    reflection.supportingObservationIds.some((id) => ids.has(id)),
+  );
+}
+
+/** Budget whole, newest-first evidence lines, including their separators. */
+export function projectDropperReflectionContext(
+  reflections: readonly Reflection[],
+  maxTokens: number,
+  render: (reflection: Reflection) => string,
+): string {
+  const lines: string[] = [];
+  let remaining = maxTokens;
+  for (let i = reflections.length - 1; i >= 0 && remaining > 0; i--) {
+    const line = render(reflections[i]);
+    const tokens = estimateStringTokens(line) + 1;
+    if (tokens > remaining) continue;
+    lines.push(line);
+    remaining -= tokens;
+  }
+  return lines.join("\n");
+}
 
 export const REFLECTION_COVERAGE_TIERS = ["none", "partial", "strong"] as const;
 export type ReflectionCoverageTier = (typeof REFLECTION_COVERAGE_TIERS)[number];

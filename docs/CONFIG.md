@@ -60,7 +60,7 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "reflectionsPoolMaxTokens": 8000, // Rendered reflection-line cap
   "observationsPoolTargetTokens": 10000, // Target after dropper prune (no-op)
   "reflectorInputMaxTokens": 80000, // Reflector prompt token cap
-  "dropperInputMaxTokens": 80000,  // Dropper prompt token cap
+  "dropperInputMaxTokens": 80000,  // Basis for dropper context budgets
   "observerChunkMaxTokens": 40000, // Max source tokens per observer chunk
   "observerPreambleMaxTokens": 0,  // Preamble budget (0 = auto 30% of chunk)
   "dropperPressureThreshold": 0.70, // Pool-pressure relief valve
@@ -513,7 +513,7 @@ Rolling window cap for reflector prompt tokens. The reflector only sees **new** 
 
 ### `dropperInputMaxTokens`
 
-Rolling window cap for dropper prompt tokens.
+Budget basis for the dropper's supplementary context. The existing observation summary targets 20% of this value. Reflection evidence is capped at 20% of both this value and the model's estimated input budget, and scoped to the candidates in the request. This setting does not truncate the candidate pool; the dropper batches candidates when the estimated request does not fit the model's window.
 
 | Type | Default |
 |------|---------|

@@ -189,6 +189,34 @@ function providerErrorText(error: unknown): string {
   return errorText(error).replace(WORKER_FRAMING_RE, "");
 }
 
+function hasContextOverflowMessage(text: string): boolean {
+  return isContextOverflow({
+    role: "assistant",
+    content: [],
+    api: "openai-completions",
+    provider: "unknown",
+    model: "unknown",
+    stopReason: "error",
+    errorMessage: text,
+    timestamp: 0,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  });
+}
+
+/** Positive evidence that changing request size can fix a provider rejection. */
+export function isWorkerInputOverflow(error: unknown): boolean {
+  if (!(error instanceof WorkerStreamError) || !isRequestLocalError(error)) return false;
+  const text = providerErrorText(error);
+  return /^(?:HTTP(?:\/[\d.]+)?\s+)?413\b/i.test(text) || hasContextOverflowMessage(text);
+}
+
 /** Transport codes can live on the error or its `cause` (undici fetch failures). */
 function transportCodeText(error: unknown): string {
   if (error === null || typeof error !== "object") return "";
@@ -529,27 +557,7 @@ export function isRequestLocalError(error: unknown): boolean {
     return true;
   // Reuse pi-ai's maintained provider overflow patterns without treating a
   // bare 400 as overflow. Only the error-message arm is used (no usage inference).
-  if (
-    isContextOverflow({
-      role: "assistant",
-      content: [],
-      api: "openai-completions",
-      provider: "unknown",
-      model: "unknown",
-      stopReason: "error",
-      errorMessage: text,
-      timestamp: 0,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    })
-  )
-    return true;
+  if (hasContextOverflowMessage(text)) return true;
   // OpenAI provider text: openai/openai-python#2112. Responses uses the
   // reasoning.effort param spelling (openai/codex#45955). Match the rejected
   // parameter plus error code, not an arbitrary unsupported-value message.

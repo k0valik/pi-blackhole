@@ -17,7 +17,7 @@ What to drop, in priority order:
 
 Age-gradient rule. Recent observations carry working context the assistant may still need; older observations have usually been summarized elsewhere or are no longer load-bearing. Prefer older safe drops before newer working context, but age alone is not enough to drop important or uniquely load-bearing observations.
 
-Reflection coverage guidance. Each observation line includes [coverage: none|partial|strong]. Coverage is evidence, not an automatic decision:
+Reflection coverage guidance. Each observation line includes [coverage: none|partial|strong], computed locally from all stored support links. The prompt shows only selected evidence. Coverage is evidence, not an automatic decision. Do not drop on the basis of a coverage label alone if no shown evidence preserves the observation's meaning:
 - none: no current reflection cites this observation id. Be cautious, especially for high or critical observations.
 - partial: one current reflection cites this observation id. Compare the observation to the reflection before dropping.
 - strong: two or more current reflections cite this observation id. This is stronger evidence that the durable meaning is preserved, but you must still keep uniquely load-bearing or uncertain observations.

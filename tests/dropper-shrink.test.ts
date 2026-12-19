@@ -47,12 +47,17 @@ import {
   observation,
   observationsRecordedEntry,
   rawMessage,
+  reflection,
+  reflectionsRecordedEntry,
+  type TestReflection,
   type TestEntry,
   type TestObservation,
 } from "./fixtures/session.js";
 
 interface DropperCall {
   observations: TestObservation[];
+  reflections: TestReflection[];
+  reflectionContext?: string;
 }
 
 const runDropperSpy = vi.hoisted(() =>
@@ -163,6 +168,167 @@ async function runStage(
   );
   return { outcome, appendEntry };
 }
+
+const inputOverflow = () =>
+  new WorkerStreamError(
+    `Dropper API error: 400: ${JSON.stringify({
+      message: "Provider returned error",
+      code: 400,
+      metadata: {
+        provider_name: "BaseTen",
+        raw: JSON.stringify({
+          error: {
+            code: "400",
+            message:
+              "Input length 1083839 exceeds the maximum allowed input length of 1048544 tokens.",
+          },
+        }),
+      },
+    })}`,
+  );
+
+function dropperRuntime() {
+  const runtime = makeRuntime();
+  runtime.config.observationsPoolMaxTokens = 2_000;
+  runtime.config.dropperModel = { provider: "test-shr", id: "dropper-context" };
+  return runtime;
+}
+
+describe("dropper reflection context", () => {
+  test("omits the unrelated historical ledger without losing supporting reflections", async () => {
+    const { entries, ids } = poolBranch(10, 400, 400);
+    const linked = reflection("feed12340000", [ids[0]], { content: "Relevant evidence" });
+    const history = Array.from({ length: 100 }, (_, i) =>
+      reflection(`deadbeef${i.toString(16).padStart(4, "0")}`, ["deadbeefbeef"], {
+        content: `Historical evidence ${i} ${"x".repeat(4_000)}`,
+      }),
+    );
+    entries.push(
+      reflectionsRecordedEntry("r1", { reflections: [...history, linked], coversUpToId: "m0" }),
+    );
+
+    const { outcome } = await runStage(dropperRuntime(), entries, fakeRegistry(20_000, 2_000));
+
+    expect(outcome).toBe("continue");
+    expect(runDropperSpy).toHaveBeenCalledOnce();
+    const [call] = runDropperSpy.mock.calls[0];
+    expect(call.reflections.map((r) => r.id)).toEqual([linked.id]);
+    expect(call.reflectionContext).toBe(`[${linked.id}] Relevant evidence`);
+  });
+
+  test("bounds rendered evidence without losing the links used for coverage and ranking", async () => {
+    const { entries, ids } = poolBranch(10, 400, 400);
+    const large = reflection("feed12340000", [ids[0]], { content: "x".repeat(5_000) });
+    const small = reflection("feed12340001", [ids[0]], { content: "Relevant evidence" });
+    entries.push(
+      reflectionsRecordedEntry("r1", { reflections: [small, large], coversUpToId: "m0" }),
+    );
+    const runtime = dropperRuntime();
+    runtime.config.dropperInputMaxTokens = 1_000;
+
+    await runStage(runtime, entries, fakeRegistry(20_000, 2_000));
+
+    const [call] = runDropperSpy.mock.calls[0];
+    expect(call.reflections.map((r) => r.id)).toEqual([small.id, large.id]);
+    expect(call.reflectionContext).toBe(`[${small.id}] Relevant evidence`);
+  });
+
+  test("projects reflection text for the candidates in each batch", async () => {
+    const { entries, ids } = poolBranch(10, 4_000, 4_000);
+    const refs = ids.map((id, i) => reflection(`feed1234${String(i).padStart(4, "0")}`, [id]));
+    entries.push(reflectionsRecordedEntry("r1", { reflections: refs, coversUpToId: "m0" }));
+
+    const { outcome } = await runStage(dropperRuntime(), entries, fakeRegistry(20_000, 2_000));
+
+    expect(outcome).toBe("continue");
+    expect(runDropperSpy.mock.calls.length).toBeGreaterThan(1);
+    for (const [call] of runDropperSpy.mock.calls) {
+      const idsInBatch = new Set(call.observations.map((o) => o.id));
+      expect(call.reflectionContext?.match(/\[feed1234[\da-f]{4}\]/g)?.sort()).toEqual(
+        refs
+          .filter((r) => r.supportingObservationIds.some((id) => idsInBatch.has(id)))
+          .map((r) => `[${r.id}]`)
+          .sort(),
+      );
+    }
+  });
+});
+
+describe("dropper provider input overflow", () => {
+  test("does not split a rejected request for an unsupported reasoning option", async () => {
+    const { entries } = poolBranch(10, 400, 400);
+    runDropperSpy.mockRejectedValue(
+      new WorkerStreamError(
+        'Dropper API error: 400: Unsupported value: "reasoning_effort" does not support "off" with this model.',
+      ),
+    );
+
+    const { outcome, appendEntry } = await runStage(
+      dropperRuntime(),
+      entries,
+      fakeRegistry(20_000, 2_000),
+    );
+
+    expect(outcome).toBe("abort");
+    expect(runDropperSpy).toHaveBeenCalledOnce();
+    expect(appendEntry).not.toHaveBeenCalled();
+  });
+
+  test("splits a rejected full request instead of sending it again and commits once", async () => {
+    const { entries, ids } = poolBranch(10, 400, 400);
+    const runtime = dropperRuntime();
+    runDropperSpy.mockRejectedValueOnce(inputOverflow());
+
+    const { outcome, appendEntry } = await runStage(runtime, entries, fakeRegistry(20_000, 2_000));
+
+    expect(outcome).toBe("continue");
+    const sizes = runDropperSpy.mock.calls.map(([call]) => call.observations.length);
+    expect(sizes).toEqual([10, 5, 5]);
+    expect(
+      runDropperSpy.mock.calls.slice(1).flatMap(([call]) => call.observations.map((o) => o.id)),
+    ).toEqual(ids);
+    expect(appendEntry).toHaveBeenCalledOnce();
+    expect(recordCooldownSpy).not.toHaveBeenCalled();
+  });
+
+  test("splits a provider-rejected preflight batch and commits once", async () => {
+    const { entries, ids } = poolBranch(10, 4_000, 4_000);
+    runDropperSpy.mockRejectedValueOnce(inputOverflow());
+
+    const { outcome, appendEntry } = await runStage(
+      dropperRuntime(),
+      entries,
+      fakeRegistry(20_000, 2_000),
+    );
+
+    expect(outcome).toBe("continue");
+    expect(
+      runDropperSpy.mock.calls.slice(1).flatMap(([call]) => call.observations.map((o) => o.id)),
+    ).toEqual(ids);
+    expect(appendEntry).toHaveBeenCalledOnce();
+    expect(recordCooldownSpy).not.toHaveBeenCalled();
+  });
+
+  test("does not commit a partial evaluation when a singleton still overflows", async () => {
+    const { entries } = poolBranch(4, 1_000, 1_000);
+    const runtime = dropperRuntime();
+    const advance = vi.spyOn(runtime, "advanceCursor");
+    runDropperSpy
+      .mockRejectedValueOnce(inputOverflow())
+      .mockResolvedValueOnce(["abcdabcd0000"])
+      .mockRejectedValue(inputOverflow());
+
+    const { outcome, appendEntry } = await runStage(runtime, entries, fakeRegistry(20_000, 2_000));
+
+    expect(outcome).toBe("abort");
+    expect(runDropperSpy.mock.calls.map(([call]) => call.observations.length)).toEqual([
+      4, 2, 2, 1,
+    ]);
+    expect(appendEntry).not.toHaveBeenCalled();
+    expect(advance).not.toHaveBeenCalled();
+    expect(recordCooldownSpy).not.toHaveBeenCalled();
+  });
+});
 
 describe("dropper shrink-to-fit batching", () => {
   test("thinking-only cooldownHours: 0 handles a session-model failure in the batch path", async () => {
