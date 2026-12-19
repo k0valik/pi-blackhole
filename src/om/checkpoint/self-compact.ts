@@ -1,0 +1,247 @@
+/**
+ * Agent-facing `self_compact` tool.
+ *
+ * The tool handler never mutates session history directly: it validates
+ * harness-side eligibility, stores an idempotent pending intent on the runtime,
+ * and returns an ack. The compaction trigger executes the intent at a safe turn
+ * boundary via the non-aborting inline path.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import type { Static } from "typebox";
+import { autoCompactThreshold } from "../model-budget.js";
+import { debugLog } from "../debug-log.js";
+import { matchesSkippedProvider } from "../../core/provider-skip.js";
+import type { Entry } from "../ledger/types.js";
+import type { Runtime } from "../runtime.js";
+import {
+  normalizeStringArray,
+  type CheckpointDeltaPatch,
+  type CheckpointStatePatch,
+  type PendingSelfCompact,
+} from "./types.js";
+import { cycleProgressTokens, SELF_COMPACT_ELIGIBLE_FRACTION } from "./store.js";
+
+export const SELF_COMPACT_TOOL_NAME = "self_compact";
+
+const OptionalStringArray = Type.Optional(Type.Array(Type.String()));
+const OptionalString = Type.Optional(Type.String());
+
+export const SelfCompactSchema = Type.Object({
+  summary: Type.String({
+    minLength: 1,
+    description:
+      "Concise narrative summary of work, findings, decisions, and remaining work since the last checkpoint.",
+  }),
+  reason: OptionalString,
+  state: Type.Optional(
+    Type.Object({
+      objective: OptionalString,
+      currentState: OptionalString,
+      completed: OptionalStringArray,
+      inProgress: OptionalStringArray,
+      blocked: OptionalStringArray,
+      nextActions: OptionalStringArray,
+      constraints: OptionalStringArray,
+    }),
+  ),
+  delta: Type.Optional(
+    Type.Object({
+      decisions: OptionalStringArray,
+      rejectedApproaches: OptionalStringArray,
+      importantEvents: OptionalStringArray,
+      filesChanged: OptionalStringArray,
+      verification: Type.Optional(
+        Type.Object({
+          testsPassed: OptionalStringArray,
+          testsFailed: OptionalStringArray,
+          testsNotRun: OptionalStringArray,
+        }),
+      ),
+      openQuestions: OptionalStringArray,
+    }),
+  ),
+});
+
+export type SelfCompactParams = Static<typeof SelfCompactSchema>;
+
+function normalizeStatePatch(value: SelfCompactParams["state"]): CheckpointStatePatch | undefined {
+  if (!value) return undefined;
+  const patch: CheckpointStatePatch = {};
+  if (typeof value.objective === "string" && value.objective.trim()) {
+    patch.objective = value.objective.trim();
+  }
+  if (typeof value.currentState === "string" && value.currentState.trim()) {
+    patch.currentState = value.currentState.trim();
+  }
+  if (value.completed !== undefined) patch.completed = normalizeStringArray(value.completed);
+  if (value.inProgress !== undefined) patch.inProgress = normalizeStringArray(value.inProgress);
+  if (value.blocked !== undefined) patch.blocked = normalizeStringArray(value.blocked);
+  if (value.nextActions !== undefined) patch.nextActions = normalizeStringArray(value.nextActions);
+  if (value.constraints !== undefined) patch.constraints = normalizeStringArray(value.constraints);
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+function normalizeDeltaPatch(value: SelfCompactParams["delta"]): CheckpointDeltaPatch | undefined {
+  if (!value) return undefined;
+  const patch: CheckpointDeltaPatch = {};
+  if (value.decisions !== undefined) patch.decisions = normalizeStringArray(value.decisions);
+  if (value.rejectedApproaches !== undefined) {
+    patch.rejectedApproaches = normalizeStringArray(value.rejectedApproaches);
+  }
+  if (value.importantEvents !== undefined) {
+    patch.importantEvents = normalizeStringArray(value.importantEvents);
+  }
+  if (value.filesChanged !== undefined) {
+    patch.filesChanged = normalizeStringArray(value.filesChanged);
+  }
+  if (value.openQuestions !== undefined) {
+    patch.openQuestions = normalizeStringArray(value.openQuestions);
+  }
+  if (value.verification) {
+    patch.verification = {
+      ...(value.verification.testsPassed !== undefined
+        ? { testsPassed: normalizeStringArray(value.verification.testsPassed) }
+        : {}),
+      ...(value.verification.testsFailed !== undefined
+        ? { testsFailed: normalizeStringArray(value.verification.testsFailed) }
+        : {}),
+      ...(value.verification.testsNotRun !== undefined
+        ? { testsNotRun: normalizeStringArray(value.verification.testsNotRun) }
+        : {}),
+    };
+  }
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): void {
+  pi.registerTool({
+    name: SELF_COMPACT_TOOL_NAME,
+    label: "Self compact",
+    description:
+      "Propose compaction of the current context using the assistant's own summary. " +
+      "Call after substantial work or when compaction is near. The harness validates eligibility " +
+      "and compacts at the next safe turn boundary. Arguments may include delta state fields; " +
+      "submit only work since the last checkpoint boundary note.",
+    promptSnippet:
+      "Call self_compact to hand off a forward-looking summary and compact at a safe boundary",
+    promptGuidelines: [
+      "Use self_compact when the context is well past halfway to compaction or a checkpoint boundary note asks you to prepare; include completed work, constraints, decisions, blockers, and next actions.",
+      "Do not call self_compact in parallel with other unfinished tool calls.",
+    ],
+    parameters: SelfCompactSchema,
+    async execute(_toolCallId, params: SelfCompactParams, _signal, _onUpdate, ctx) {
+      try {
+        runtime.ensureConfig(ctx.cwd ?? process.cwd(), (msg) => ctx.ui?.notify?.(msg, "warning"));
+        if (runtime.config.compactionEngine === "pi-default") {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "self_compact rejected: blackhole does not own compaction in pi-default engine mode.",
+              },
+            ],
+            details: { accepted: false, reason: "compactionEngine_pi_default" },
+          };
+        }
+        if (matchesSkippedProvider(runtime.config, ctx.model)) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "self_compact rejected: another compaction engine owns this provider.",
+              },
+            ],
+            details: { accepted: false, reason: "provider_skipped" },
+          };
+        }
+        const sessionId = ctx.sessionManager.getSessionId();
+        const entries = ctx.sessionManager.getBranch() as Entry[];
+        const threshold = autoCompactThreshold(runtime.config, ctx.model);
+        const tokens = cycleProgressTokens(entries);
+        const eligibleAt = Math.max(1, Math.floor(threshold * SELF_COMPACT_ELIGIBLE_FRACTION));
+        const manual = runtime.manualCompactionRequest?.sessionId === sessionId;
+        if (!manual && tokens < eligibleAt) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text:
+                  `self_compact not eligible yet: current context ~${tokens.toLocaleString()} tokens; ` +
+                  `eligible at ~${eligibleAt.toLocaleString()} tokens. Continue working and call again later.`,
+              },
+            ],
+            details: { accepted: false, reason: "threshold_not_reached", eligibleAt, tokens },
+          };
+        }
+        if (runtime.pendingSelfCompact?.sessionId === sessionId) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `self_compact already scheduled (request ${runtime.pendingSelfCompact.id}); compaction will run at the next safe turn boundary.`,
+              },
+            ],
+            details: { accepted: true, idempotent: true, id: runtime.pendingSelfCompact.id },
+          };
+        }
+        const summary = params.summary.trim();
+        if (!summary) {
+          return {
+            content: [
+              { type: "text" as const, text: "self_compact rejected: summary must be non-empty." },
+            ],
+            details: { accepted: false, reason: "empty_summary" },
+          };
+        }
+        const pending: PendingSelfCompact = {
+          id: `sc-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`,
+          sessionId,
+          createdAt: Date.now(),
+          summary,
+          ...(typeof params.reason === "string" && params.reason.trim()
+            ? { reason: params.reason.trim() }
+            : {}),
+          ...(normalizeStatePatch(params.state)
+            ? { state: normalizeStatePatch(params.state) }
+            : {}),
+          ...(normalizeDeltaPatch(params.delta)
+            ? { delta: normalizeDeltaPatch(params.delta) }
+            : {}),
+          ...(manual ? { manual: true } : {}),
+        };
+        runtime.pendingSelfCompact = pending;
+        if (manual) runtime.manualCompactionRequest = undefined;
+        debugLog(
+          "self_compact.accepted",
+          {
+            id: pending.id,
+            tokens,
+            threshold,
+            eligibleAt,
+            manual,
+          },
+          runtime.config.debugLog === true,
+        );
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `self_compact accepted (${pending.id}). Compaction will run at the next safe turn boundary; ` +
+                `the summary and delta are queued and the run will continue after compaction.`,
+            },
+          ],
+          details: { accepted: true, id: pending.id, eligibleAt, tokens },
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        debugLog("self_compact.error", { message }, runtime.config.debugLog === true);
+        return {
+          content: [{ type: "text" as const, text: `self_compact failed: ${message}` }],
+          details: { accepted: false, reason: "error" },
+        };
+      }
+    },
+  });
+}

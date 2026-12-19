@@ -4,14 +4,14 @@
 
 ```json
 {
-  "compactionSummaryMode": "default"
+  "compactionSummaryMode": "append"
 }
 ```
 
 Values:
 
-- `default` keeps the existing behavior. Each compaction exposes one complete replacement summary.
-- `append` stores an immutable VCC segment for each automatic or mid-run Blackhole compaction. The `context` hook exposes the active chain as separate provider messages.
+- `default` keeps the rewrite behavior. Each compaction exposes one complete replacement summary.
+- `append` (default) stores an immutable VCC segment for each automatic or mid-run Blackhole compaction. The `context` hook exposes the active chain as separate provider messages.
 
 In append mode, explicit `/blackhole` is a manual rebase. It folds the active chain and newly covered context into one clean segment and starts a new chain. Historical session entries remain on disk.
 

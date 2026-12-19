@@ -51,6 +51,8 @@ import { isToolSafeCut } from "../core/tool-safe-cut.js";
 import { observedPrefixIndex } from "../core/observation-boundary.js";
 import { selectPressureTail } from "../core/context-pressure.js";
 import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
+import { renderCheckpointCompactionSummary } from "../om/checkpoint/render.js";
+import { uncoveredSourceEntries } from "../om/checkpoint/store.js";
 
 /**
  * Entries that belong to the provider-visible conversation tail. Distinct from
@@ -980,7 +982,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     // Git working-tree tags for fresh-window annotations; empty (no
     // annotations) outside a repo or if git fails.
     const gitTags = loadGitFileTags(ctx.cwd ?? process.cwd());
-    const summary = compile({
+    const vccSummary = compile({
       messages,
       previousSummary: preparation.previousSummary,
       fileOps,
@@ -989,16 +991,37 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       cwd: ctx.cwd ?? process.cwd(),
       gitTags,
     });
+    let checkpointSummary = omRuntime.isMemoryEnabled(ctx)
+      ? renderCheckpointCompactionSummary({
+          entries: branchEntries as Entry[],
+          indexByEntryId: globalIndexById,
+          lineageEntryIds: memoryRenderEnvironment.lineageEntryIds,
+          vccSummary,
+          cwd: ctx.cwd ?? process.cwd(),
+        })
+      : undefined;
+    if (
+      checkpointSummary &&
+      omRuntime.isMemoryEnabled(ctx) &&
+      uncoveredSourceEntries(branchEntries as Entry[]).length > 0
+    ) {
+      const vccFallback = stripRecallNotes(stripOMContent(vccSummary)).trim() || vccSummary.trim();
+      if (vccFallback) {
+        checkpointSummary += `\n\n[Fallback Summary]\n${vccFallback}`;
+      }
+    }
+    const summary = checkpointSummary ?? vccSummary;
     const freshSegmentSummary =
       omRuntime.config.compactionSummaryMode === "append"
-        ? compileSegment({
+        ? (checkpointSummary ??
+          compileSegment({
             messages,
             fileOps,
             sourceIndices,
             touchMessages: agentMessages,
             cwd: ctx.cwd ?? process.cwd(),
             gitTags,
-          })
+          }))
         : "";
 
     const branchIds = branchEntries.map((e: any) => e.id);

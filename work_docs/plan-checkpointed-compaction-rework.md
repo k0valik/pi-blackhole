@@ -1,0 +1,264 @@
+# Checkpointed compaction rework — implementation plan
+
+**Status:** planning draft (2026-12-19). No runtime changes yet.  
+**Input:** `.pi/preplan-rework.md` plus review of blackhole docs/source and `pi-prefix-cache-compaction` (cloned to `/tmp/pi-prefix-cache-compaction`).  
+**Related prior art:** `work_docs/plan-agent-cooperative-compaction.md` covers Pi host constraints for tool-triggered mid-run compaction (inline continuation, tool-result pairing, session/branch keying) and should be consulted during Phase 0 and Phase 4, even though this plan replaces the surrounding pipeline.
+
+## Goal
+
+Replace the current observational-memory pipeline (Observer -> Reflector -> Dropper) with checkpointed session-state reconstruction:
+
+- **Drop** the Reflector and Dropper.
+- **Rework** the Observer into a checkpoint summarizer that runs at progress checkpoints.
+- Give the main agent a `self_compact` tool, a preparation notification, and a harness-controlled compaction path.
+- Build compacted context from a canonical current-state snapshot, bounded historical checkpoint deltas, a deterministic runtime appendix, and the retained raw tail.
+- Solve degradation across multiple compactions (4-5+): earlier decisions, constraints, rejected approaches, and completed work must survive without being muddled or overwritten by newer summaries.
+
+### Clean-cut rules
+
+This is a clean cut, not a migration project.
+
+- No backward compatibility for old OM config keys, ledger shapes, pending files, or worker internals.
+- Deprecation shims, legacy readers, and old-user migration paths are out of scope unless a phase explicitly says otherwise.
+- **Hard compatibility constraint:** existing `recall` parsing must not regress — earlier compaction outputs already written to sessions must still parse and resolve correctly. New compaction output should also remain parseable (either in the existing dialect or via an additive parser extension).
+- Existing deterministic file/commit/git extraction is still useful. VCC header sections are not a design constraint and may be dropped or reduced to a fallback.
+
+## Iteration 1 status (2026-12-20)
+
+Landed groundwork for Phases 0-4:
+
+- New `src/om/checkpoint/` modules: structured branch checkpoint types/store, rolling canonical-state renderer with bounded deterministic history collapse, deterministic git/files/commits appendix, single-pass structured checkpoint observer with model fallback/cooldowns, lifecycle trigger + preparation notice, and the always-registered `self_compact` tool.
+- Branch custom entry `om.checkpoint.recorded`; observer checkpoints at 28%/52% of the effective threshold; `self_compact` at 50%; notice at 68%.
+- Agent handoff is a delta/state patch plus a small `blackhole-checkpoint` suffix boundary note; self_compact executes at `turn_end` via the non-aborting inline path with idempotent pending intent and a one-shot synthetic continuation on settle.
+- Compaction summary prefers checkpointed state/history/appendix; VCC `compile()` remains the fallback, with a `[Fallback Summary]` when uncovered source entries remain. `compactionSummaryMode` now defaults to `append`.
+- `/blackhole` in manual mode runs the observer when due, otherwise emits the prefix-compaction steering message and waits for the agent/settle fallback. Old pending-flush code is still present for now.
+- Offline fixture harness skeleton (`tests/fixtures/checkpoint-eval-chain.json`, `tests/checkpoint-live-eval.test.ts`) with a gated real-provider arm.
+- New unit/integration tests cover store/merge, rendering/collapse, observer agent/pass/fallback, trigger/notice, self-compact tool/trigger, manual flow, and before-compact integration.
+
+Still to do in later iterations: delete retired Reflector/Dropper/consolidation runtime and old config surface/docs; implement provider-usage-based composable threshold formula; add multi-cycle live fixture runner with probe scoring; tune observer/checkpoint heuristics from real transcripts; idle-aware compaction (Phase 5); user-assisted live Pi host/rewind validation.
+
+## Architectural invariants
+
+These are the constraints every phase must preserve. Modules, names, schemas, and internal shapes may change freely as long as these hold.
+
+1. **Append-only history, canonical current state.** Each checkpoint records new deltas and an updated current-state snapshot. The latest snapshot is canonical for the current situation; historical blocks preserve rationale and provenance and must make supersession explicit rather than presenting equal-weight contradictions.
+2. **Verified coverage before deletion.** Raw transcript may leave the active context only when it is covered by a validated checkpoint, a validated agent summary, or an explicit final-observer/harness fallback. Coverage cursors advance only over entries actually seen and validated, and remain branch/fork safe.
+3. **Independent budgets.** Session model window (`C_s`), observer model window (`C_o`), and observer usable input are separate quantities. Compaction threshold composes cap, window ratio, and reserve (not competing precedence modes) and is re-derived on model switch. Checkpoint spacing respects the observer's real input budget, not only threshold percentages.
+4. **Bounded carried memory.** Summary material carried across compaction cycles has a token budget. When exceeded, collapse the oldest blocks to a deterministic skeleton (goal, decisions, files, commits, entry-range pointers usable by `recall`). Never LLM-summarize summaries.
+5. **Deterministic runtime appendix.** Files touched, commits, git state, timestamps, and environment details are derived deterministically at compaction time, bounded in size, and keep actual git state separate from transcript-reported activity.
+6. **Safe compaction boundary.** A tool handler never mutates session history mid-call. `self_compact` validates eligibility, records an idempotent pending intent, returns an ack, and compacts at a safe turn boundary with paired tool calls. Mid-run requests continue the same run (inline path) unless Phase 0 rejects that.
+7. **Fallback chain and hard backstop.** Missing/invalid agent summary falls back to an observer pass over the uncovered delta, then the deterministic/remaining fallback, then Pi's default. The hard threshold always compacts even if the agent never calls `self_compact`.
+8. **Fast unit tests, separate live probe harness.** `pnpm test` stays network-free with synthetic entries/fake loops. A fixture-driven live harness with real API calls lives outside CI and is used to evaluate summary quality, cost, and multi-cycle behavior.
+9. **Recall compatibility.** Do not break parsing of historical compaction outputs. Provenance/source anchors in new output must remain resolvable by recall.
+
+## Phase map
+
+Phases are sequential dependencies, but each is allowed to reshape later-phase assumptions when implementation findings demand it. A phase should leave the repo shippable or clearly behind an opt-in path until the new path owns behavior.
+
+| Phase                                                  | Depends on                       | Behavior change                        | Main outcome                                                                                                                                |
+| ------------------------------------------------------ | -------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **0 — Framing, host spike, fixture harness**           | —                                | None                                   | Decisions locked; Pi host semantics verified; live eval/probe harness skeleton runs baseline and candidate on fixture sessions              |
+| **1 — Threshold and context accounting foundation**    | 0                                | Diagnostics only                       | Composable threshold, usage/estimator measurement, model-switch recomputation, observer budget math                                         |
+| **2 — Checkpoint Observer and structured persistence** | 0, 1                             | New pipeline path                      | Reworked observer emits validated structured checkpoints with branch-safe coverage; Reflector/Dropper path retired                          |
+| **3 — Compaction assembly and integration**            | 2                                | Compaction output changes              | Canonical state + bounded deltas + deterministic appendix rendered into compaction; fallback chain and recall/resolution compatibility      |
+| **4 — `self_compact`, notice, and hard backstop**      | 3                                | Agent-facing tool + mid-run compaction | Always-registered tool, eligibility gate, preparation notice, pending intent/idempotency, turn-boundary compaction, hard-threshold backstop |
+| **5 — Idle/cache-aware compaction**                    | 4                                | Opt-in optimization                    | Cache-retention metadata and idle-gap policy, evaluated last and off by default                                                             |
+| **6 — Evaluation, cleanup, release readiness**         | Continuous; final gate after 4/5 | Cleanup                                | Multi-cycle quality comparison, dead code/config removal, docs, soak, release gate                                                          |
+
+---
+
+## Phase 0 — Framing, host spike, fixture harness
+
+**Purpose:** Turn the design discussion into verified host behavior and a repeatable evaluation loop before the pipeline is rewritten.
+
+**Work:**
+
+- Resolve the open architectural questions in this document (or record the chosen answer here).
+- Verify on the installed Pi host how a tool-initiated compaction behaves:
+  - can `self_compact` run via the existing non-aborting inline adapter at a turn boundary and continue the same run;
+  - how tool calls/results in the same assistant message interact with a pending compaction;
+  - model switch, session replacement, non-persisted sessions, cancellation, and stale context behavior.
+- Define the checkpoint contract at a behavioral level: state snapshot, deltas, coverage range, provenance, supersession, carry/collapse rules, and the cycle model across compactions.
+- Define threshold and observer-budget formulas with worked examples for 128k, 256k, and 1M session windows and 128k/256k observer windows.
+- Build the fixture/live evaluation harness skeleton:
+  - fixture session JSONL/transcripts with planted facts requiring exact recall (decisions + rationale, rejected approaches, constraints, files/identifiers, errors, completed/remaining work);
+  - a probe runner that exercises the compaction path with real provider calls (separate from `pnpm test`), or directly invokes pipeline modules depending on the chosen harness layer;
+  - metrics for recall correctness, token/cost/latency, and multi-compaction chains (3-5 compactions);
+  - baseline arm against the current pipeline/Pi behavior.
+- Record the resolved architecture decisions above: rolling canonical state, branch entries, delta+suffix agent handoff, VCC fallback, `/blackhole` manual flow, self-compact inline continuation, and the deferred host validation.
+
+**Exit criteria:**
+
+- Host spike answers are recorded with evidence and any Pi-version caveats.
+- Harness can run at least one fixture through the baseline and report metrics reproducibly.
+- The phase's chosen contracts are written down clearly enough for Phase 1-2 to start; cheap naming/schema details may remain open.
+
+**Freedom:** Harness implementation shape (direct module invocation vs full Pi SDK/RPC run, or both) is open; prefer the simplest layer that faithfully exercises what is being evaluated, adding a host-level mode only where lifecycle semantics matter.
+
+---
+
+## Phase 1 — Threshold and context accounting foundation
+
+**Purpose:** Establish one truthful, model-aware notion of “how full is the context” and “when should compaction/checkpointing fire,” independent of the pipeline rewrite.
+
+**Work:**
+
+- Replace threshold precedence modes with a composable effective threshold (cap + ratio + reserve, re-derived from the active session model on every evaluation, including mid-session switches).
+- Measure current context from provider usage where available, with a conservative estimator fallback; keep diagnostics that expose window, effective threshold, current usage, usage source, and self-compact eligibility.
+- Provide the observer input-budget calculation used by checkpoint scheduling and chunking (static prompt/tool overhead, previous state summary, output allowance, safety margin).
+- Wire eligibility/progress helpers that later phases can use without duplicating math; remove or replace old threshold/worker accounting once nothing depends on it.
+- Define the new clean-cut config surface needed by the rework, if not already finalized in Phase 0.
+
+**Exit criteria:**
+
+- Unit tests cover model windows, config combinations, model switching, usage-present/absent, and boundary cases (tiny windows, 128k/256k/1M).
+- Diagnostics show the resolved values; existing compaction behavior remains unchanged except for any Phase 0-approved threshold changes.
+- No pipeline worker or observer code has to re-implement token-budget math.
+
+**Freedom:** Keep helper boundaries small and testable; it is fine to retire old threshold helpers rather than preserving wrappers.
+
+---
+
+## Phase 2 — Checkpoint Observer and structured persistence
+
+**Purpose:** Replace Observer/Reflector/Dropper with a checkpoint summarizer that produces validated structured records and honest coverage.
+
+**Work:**
+
+- Rework the observer into a checkpoint worker: input is the uncovered transcript slice (plus previous state/delta context as decided), output is a validated structured checkpoint (state snapshot, deltas, provenance/coverage metadata).
+- Prefer a constrained single-pass structured-output call with sequential chunking when the input exceeds observer budget; retain multi-turn/retry/fallback mechanics only where they add value. Treat the thinking-off/single-pass quality claim as something the harness measures.
+- Introduce the clean-cut branch persistence/custom entry format for checkpoints and coverage markers, with fork/resume/branch-switch behavior and pending/manual handling according to Phase 0 decisions.
+- Implement coverage validation: only seen and validated ranges advance; failures, malformed output, timeouts, and fallbacks leave coverage untouched and are retryable.
+- Integrate the observer budget with checkpoint scheduling (more checkpoints/chained batches for smaller observer windows).
+- Remove Reflector/Dropper stages and observation-pool logic from the active pipeline once the new path owns behavior; keep only what the new design actually uses.
+- Ensure checkpoints can cite entry ranges/source IDs for later `recall` provenance.
+
+**Exit criteria:**
+
+- Unit tests cover structured validation, empty/no-op chunks, malformed output, observer model fallback/cooldown, oversized slices, small observer windows, fork/resume/branch change, and manual mode if retained.
+- A checkpoint commits only with verified coverage; failures never silently advance a cursor.
+- The old 3-worker pipeline is no longer required at runtime (baseline evaluation may compare against a pinned commit or recorded fixtures).
+
+**Freedom:** Checkpoint schema field names and storage layout may evolve; what matters is the behavioral contract and validator honesty.
+
+---
+
+## Phase 3 — Compaction assembly and integration
+
+**Purpose:** Produce the final compacted context from checkpoints and deterministic state, and make it survive multiple compaction cycles without drift.
+
+**Work:**
+
+- Implement the assembler/renderer:
+  - canonical current-state snapshot;
+  - bounded historical checkpoint deltas/decisions with explicit supersession;
+  - deterministic appendix: touched files, commits, actual git state, timestamp/environment details, bounded and timeout-safe;
+  - retained raw tail according to the existing cut policy (or its clean-cut replacement).
+- Implement carried-memory budgeting and collapse to deterministic skeletons plus `recall` pointers when old history exceeds budget.
+- Define the multi-compaction cycle model: how the compacted summary seeds the next cycle, how observer checkpoints update the canonical state across cycles, and how older history is bounded without LLM re-summarization.
+- Wire the new summary into `session_before_compact`, with `compactionSummaryMode: "append"` as the default (reusing append-compaction immutable segment/mutable trailing state concepts).
+- Implement the `/blackhole` manual flow: observer when near threshold, otherwise prefix-compaction steering message, wait for agent settle/summary, then compact.
+- Implement the fallback chain for missing/invalid summaries and preserve recall parsing/anchoring compatibility for both historical and new compaction output.
+- Preserve existing branch/lineage safety for summaries and source anchors.
+
+**Exit criteria:**
+
+- Unit/integration tests cover summary rendering, contradiction/supersession behavior, bounded carry collapse, deterministic appendix size limits, fallback chain, recall parsing of historical outputs, and branch/lineage behavior.
+- A multi-compaction fixture chain demonstrates that early decisions/constraints survive several compactions without being overwritten.
+- Summary size and tail policy do not exceed context capacity in tested scenarios.
+
+**Freedom:** How the summary is formatted and how much of the existing VCC/append machinery is retained is open as long as recall compatibility, deterministic extraction quality, and fallbacks hold.
+
+---
+
+## Phase 4 — `self_compact`, notice, and hard backstop
+
+**Purpose:** Let the working agent deliberately hand off a summary and compact at a safe boundary, while the harness remains authoritative.
+
+**Work:**
+
+- Register the always-available compaction tool with a static schema/description (cache-safe). Harness—not model-supplied arguments—enforces eligibility (initially ~50% of effective threshold).
+- Add the preparation notification at the chosen progress point (~60-75% of threshold or Phase 0 equivalent), instructing forward-looking work focus without mutating cached prefixes unnecessarily.
+- Persist a pending compaction intent keyed by session/branch/cycle, return an ack from the handler, execute compaction at a turn boundary, and make duplicate/interrupted calls idempotent.
+- Validate and reject unsafe calls (ineligible, other pending tool calls, too little new content, malformed summary), then fall back through the defined chain.
+- Define how the agent's submitted summary merges with observer checkpoints (delta-only vs full snapshot as decided) and how its coverage watermark is established.
+- Ensure mid-run continuation uses the safe inline path (or the Phase 0-approved equivalent) and preserves tool-call/result pairing.
+- Keep the hard-threshold backstop: agents that never self-compact are still compacted, with an observer pass over uncovered delta if needed.
+- When the run settles after a compaction instead of continuing, emit a synthetic continuation message (reuse existing resume/steering tooling) so the agent resumes the work.
+- Consider the optional text-marker compatibility path only if still desired; the tool path remains primary.
+
+**Exit criteria:**
+
+- Harness tests cover ineligible/duplicate calls, tool-pairing rejection, cancellation/failure recovery, model switch, pending-intent cleanup, observer+agent summary merge, and same-run continuation.
+- Live probe harness exercises at least one self-compact fixture end-to-end.
+- Hard-threshold path works without any tool call.
+
+**Freedom:** Tool parameter structure and exact summary fields may change; do not weaken harness-side validation, idempotency, or safe-boundary guarantees.
+
+---
+
+## Phase 5 — Idle/cache-aware compaction (deferred to the end)
+
+**Purpose:** Optionally compact while a provider prefix cache is still warm, to avoid a cold full-context prefill later. This is an economic/timing optimization, not cache preservation (compaction replaces the prefix).
+
+**Work:**
+
+- Add provider/model cache-retention metadata and idle-gap tracking; leave disabled when unknown.
+- Choose timer vs on-resume policy (or both) based on collected idle-gap data; keep threshold high so compaction is likely needed soon anyway.
+- If replaying a captured request is required for warm summary generation, follow the safety properties of `pi-prefix-cache-compaction`: model/branch/freshness checks, prefix-preservation assertion, stale-capture fallback, bounded size, no credentials persisted.
+- Log costs/idle gaps so the benefit can be measured; treat any provider-specific wire handling as optional/fallback-safe.
+- Keep it opt-in/off by default until data supports enabling it.
+
+**Exit criteria:**
+
+- Safe fallback on missing/stale/mismatched captures and provider errors.
+- Unit tests for TTL/idle/threshold decisions; no network-dependent tests.
+- Economics/measurement data recorded from fixture or real usage.
+
+---
+
+## Phase 6 — Evaluation, cleanup, release readiness
+
+**Purpose:** Prove the rework solves multi-compaction quality without unacceptable cost, then remove the dead old architecture.
+
+**Work:**
+
+- Run the fixture/live harness across 3-5 compaction chains comparing:
+  - prior blackhole pipeline / baseline behavior;
+  - checkpoint-only observer assembly;
+  - checkpoint + `self_compact`;
+  - optionally idle compaction once Phase 5 exists.
+- Probe exact recall and state accuracy: decisions with rationale, rejected approaches, user constraints, file paths/identifiers, error strings, what was completed, what remains, next action.
+- Measure tokens, calls, latency, cost, and failure/fallback rates.
+- Decide defaults from data; tune checkpoint percentages/notification point/carry budget with evidence rather than assumption.
+- Remove dead code, old config keys, old pending formats, and unused worker modules; update docs (`architecture.md`, `observational-memory.md`, `CONFIG.md`, README/llms.txt defaults where applicable), `CHANGELOG.md`, and config UI.
+- Verify historical compaction outputs still parse via recall; verify new outputs parse and resolve source anchors/aliases.
+- Full Pi host/SDK live validation is the final, user-assisted step (manual session rewind, real tokens); do not automate/pretend to reproduce it earlier. Soak-test on real sessions/subagents where host lifecycle behavior changed; record any Pi-version constraints.
+
+**Exit criteria:**
+
+- Evaluation report shows multi-compaction continuity meets agreed quality/cost bar.
+- `pnpm check`, full `pnpm test`, and docs consistency pass.
+- Recall compatibility regression tests over historical compaction outputs pass.
+- No dead Reflector/Dropper/old-pipeline paths remain unless deliberately documented.
+
+---
+
+## Working protocol for implementing agents
+
+- Read this plan's goal and invariants before touching code. The phase objective is the contract; module layout, function names, and exact schemas are implementation choices unless a phase says otherwise.
+- Phases may expose findings that invalidate later-phase assumptions. Update this document with the decision and keep moving; do not preserve a bad assumption merely because it is written here.
+- Keep `pnpm test` offline and fast. Live fixture/API experiments belong in the separate harness, never in CI tests.
+- Preserve recall compatibility for old compaction outputs as a regression test, not just an assumption.
+- When changing defaults or config, cross-check README/docs/`llms.txt` against `src/core/unified-config.ts` per project conventions.
+- Prefer deleting superseded architecture cleanly over maintaining compatibility layers; this rework is explicitly a clean cut.
+
+## Resolved architectural decisions (2026-12-19)
+
+1. **Rolling canonical state.** One canonical state snapshot rolls forward across the entire session, updated by checkpoints each cycle. Historical deltas are bounded/collapsed deterministically. Reuse the append-compaction document's concepts where they fit (immutable segments + mutable trailing state, prefix-preserving behavior, fallback summaries).
+2. **Branch custom entries.** Structured checkpoints and the rolling state live in new branch custom entries (persisted across resume/fork/branch switches, provenance-capable). In-memory-only checkpoint state is not acceptable. Compaction details may still carry a pointer/projection for recall and `/blackhole`.
+3. **Agent handoff.** `self_compact` submits a delta state update since the last verified checkpoint; the harness merges it using the covered entry watermark. After a checkpoint commits, append a small suffix boundary note so the agent knows what the observer already covered.
+4. **VCC fallback.** Keep VCC `compile()` as an emergency fallback. If extra observer runs are still available in the fallback case, append their output into the compaction output while retaining deterministic sections. Deterministic files/commits/git extraction remains. Primary summary generation is checkpointed state reconstruction.
+5. **Modes and `/blackhole`.** Adapt the command rather than removing it. `compactionSummaryMode: "append"` becomes the default. Manual compaction via `/blackhole` performs a real compaction flow: fire the observer if near a threshold; otherwise emit a prefix-compaction steering/environment message telling the agent it is compacting now, to stop/drop other work and provide the compaction/summary text; then wait for the agent to settle (presumably with its summary) and compact.
+6. **Self-compact continuation.** Accepted mid-run `self_compact` works with `midRunCompaction` and never aborts the run; use the non-aborting inline path and continue the same run. If the agent settles unexpectedly (e.g. misreads the work as finished), emit a synthetic continuation message such as "continue the work started" so the run resumes. Reuse existing resume/steering tooling where possible.
+7. **Fixture harness / host validation.** Direct-module fixture evaluation is built during Phase 0 and used throughout. Full Pi host/SDK validation is deferred to the very end and requires user interaction (manual session rewind to avoid burning tokens); do not try to reproduce that live host loop autonomously in early phases.

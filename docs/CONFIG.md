@@ -25,7 +25,7 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "contextPressureFallback": "off", // "off" | "vcc"
   "showPreCompactionMessage": true, // Copy the latest assistant output only if dropped (max 16 KiB)
   "midRunCompaction": "off",    // "resume" | "pause" | "off" (default: off)
-  "compactionSummaryMode": "default", // "default" | "append" (default: "default")
+  "compactionSummaryMode": "append", // "default" | "append" (default: "append")
   "compactAfterTokens": 0,        // Explicit fixed threshold. 0 = not set (a ratio, reserve, or preset curve governs). Never exactly 81000 (legacy residue — dropped)
   "compactAfterRatio": 0,         // OPT-IN: compact at this fraction of the active model's context window (0 = not set)
   "compactReserveTokens": 0,      // OPT-IN: compact when this many tokens of window headroom remain (0 = not set)
@@ -898,8 +898,8 @@ Controls how auto-compaction summaries are stored and presented to the model. On
 
 | Value | Behavior |
 |-------|----------|
-| `"default"` | Each auto-compaction replaces the previous summary with a fresh one (rewrite — existing behavior, default). |
-| `"append"` | Each auto-compaction appends one immutable provider-visible segment (`S1 \| S2 \| …`). The model sees all prior compaction segments alongside the current conversation. Every stored summary remains a complete fallback. |
+| `"default"` | Each auto-compaction replaces the previous summary with a fresh one (rewrite). |
+| `"append"` | Each auto-compaction appends one immutable provider-visible segment (`S1 \| S2 \| …`). The model sees all prior compaction segments alongside the current conversation. Every stored summary remains a complete fallback. Default. |
 
 **In `append` mode:**
 - Auto-compactions append a new segment to the chain; earlier segments stay visible to the model.
@@ -915,10 +915,10 @@ Controls how auto-compaction summaries are stored and presented to the model. On
 **Example:**
 
 ```jsonc
-// Default: each compaction rewrites the summary (existing behavior)
+// Rewrite: each compaction replaces the summary
 { "compactionSummaryMode": "default" }
 
-// Append: freeze auto-compaction segments for the model
+// Default: freeze auto-compaction segments for the model
 { "compactionSummaryMode": "append" }
 ```
 

@@ -26,6 +26,7 @@ import type { PendingOMState } from "./pending.js";
 import type { ModelRegistry, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import type { AuthResult } from "@earendil-works/pi-ai";
 import { debugLog } from "./debug-log.js";
+import type { PendingSelfCompact } from "./checkpoint/types.js";
 import {
   detectSubagentSession,
   isSubagentMemoryDisabled,
@@ -204,6 +205,16 @@ export class Runtime {
   sizeSkippedInCycle: Set<string> = new Set();
   compactInFlight = false;
   compactHookInFlight = false;
+  /** Pending `self_compact` intent (idempotent, session-scoped). */
+  pendingSelfCompact?: PendingSelfCompact;
+  /** Manual `/blackhole` steering request waiting for an agent summary. */
+  manualCompactionRequest?: {
+    sessionId: string;
+    followUpPrompt?: string;
+    requestedAt: number;
+  };
+  /** Session whose run just completed a self_compact and may need one synthetic continuation. */
+  selfCompactContinuationSessionId?: string;
   /** AbortController for the pending auto-compaction wait loop, or null if none.
    * Set when handleAgentEnd schedules a wait; cleared on abort, success, or terminal bail.
    * agent_start handlers read this to abort the pending wait when a new turn starts. */
@@ -361,7 +372,12 @@ export class Runtime {
     // A new session gets a fresh notice collection so the previous session's
     // dedupe cannot suppress the new session's first announcements. Same-id
     // repeats keep the collection (per-run reset stays on agent_start).
-    if (this.sessionIdentity !== sessionIdentity) this.resetNoticeGate();
+    if (this.sessionIdentity !== sessionIdentity) {
+      this.resetNoticeGate();
+      this.pendingSelfCompact = undefined;
+      this.manualCompactionRequest = undefined;
+      this.selfCompactContinuationSessionId = undefined;
+    }
     if (this.sessionIdentity !== undefined && this.sessionIdentity !== sessionIdentity) {
       this.lifecycleController.abort();
       this.lifecycleController = new AbortController();
@@ -538,6 +554,9 @@ export class Runtime {
     this.pendingConsolidationRecheck = null;
     this.clearCompactionTimer();
     this.compactInFlight = false;
+    this.pendingSelfCompact = undefined;
+    this.manualCompactionRequest = undefined;
+    this.selfCompactContinuationSessionId = undefined;
   }
 
   /**

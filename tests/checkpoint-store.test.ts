@@ -1,0 +1,221 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildAgentCheckpoint,
+  buildCoverageRange,
+  canonicalCheckpointState,
+  collectCheckpoints,
+  latestCheckpoint,
+  makeObserverCheckpoint,
+  nextCheckpointDue,
+  uncoveredSourceEntries,
+  CHECKPOINT_FRACTIONS,
+} from "../src/om/checkpoint/store.js";
+import {
+  OM_CHECKPOINT_RECORDED,
+  applyStatePatch,
+  isCheckpointRecord,
+  normalizeCheckpointDelta,
+  normalizeCheckpointState,
+  type CheckpointRecord,
+} from "../src/om/checkpoint/types.js";
+import type { Entry } from "../src/om/ledger/types.js";
+
+function messageEntry(id: string, text = `message ${id}`): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: { role: "user", content: [{ type: "text", text }] },
+  };
+}
+
+function compactionEntry(id: string, firstKeptEntryId?: string): Entry {
+  return {
+    type: "compaction",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    summary: "compacted",
+    firstKeptEntryId,
+  };
+}
+
+function checkpointEntry(record: CheckpointRecord): Entry {
+  return {
+    type: "custom",
+    id: `entry-${record.id}`,
+    customType: OM_CHECKPOINT_RECORDED,
+    data: record,
+  };
+}
+
+function observerRecord(entries: Entry[], coversUpToId: string, seq: number): CheckpointRecord {
+  return makeObserverCheckpoint({
+    entries,
+    coverage: {
+      coversFromId: entries[0]?.id ?? "entry-a",
+      coversUpToId,
+      sourceEntryIds: entries.map((entry) => entry.id),
+    },
+    state: {
+      objective: `objective ${seq}`,
+      currentState: `state ${seq}`,
+      completed: [`done ${seq}`],
+      inProgress: [],
+      blocked: [],
+      nextActions: [`next ${seq}`],
+      constraints: ["keep tests green"],
+    },
+    delta: normalizeCheckpointDelta({
+      decisions: [`decision ${seq}`],
+      rejectedApproaches: [],
+      importantEvents: [],
+      filesChanged: [`src/file-${seq}.ts`],
+      verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },
+      openQuestions: [],
+    }),
+    model: "test/observer",
+  });
+}
+
+describe("checkpoint store", () => {
+  it("collects only valid checkpoint custom entries in branch order", () => {
+    const a = messageEntry("a");
+    const record = observerRecord([a], "a", 1);
+    const entries: Entry[] = [
+      a,
+      checkpointEntry(record),
+      { type: "custom", id: "bad", customType: OM_CHECKPOINT_RECORDED, data: { version: 2 } },
+    ];
+    const collected = collectCheckpoints(entries);
+    expect(collected).toHaveLength(1);
+    expect(collected[0]!.record.id).toBe(record.id);
+    expect(latestCheckpoint(entries)?.record.id).toBe(record.id);
+  });
+
+  it("keeps the latest checkpoint state as canonical", () => {
+    const a = messageEntry("a");
+    const b = messageEntry("b");
+    const first = observerRecord([a], "a", 1);
+    const second = observerRecord([a, b], "b", 2);
+    const entries: Entry[] = [a, checkpointEntry(first), b, checkpointEntry(second)];
+    expect(canonicalCheckpointState(entries).objective).toBe("objective 2");
+    expect(canonicalCheckpointState(entries).completed).toEqual(["done 2"]);
+  });
+
+  it("computes uncovered source entries only after the latest checkpoint in the cycle", () => {
+    const a = messageEntry("a");
+    const b = messageEntry("b");
+    const c = messageEntry("c");
+    const customMessage: Entry = {
+      type: "custom_message",
+      id: "injected",
+      content: "ignore me",
+      customType: "extension",
+    };
+    const record = observerRecord([a], "a", 1);
+    const entries: Entry[] = [a, b, c, customMessage, checkpointEntry(record)];
+    expect(uncoveredSourceEntries(entries).map((entry) => entry.id)).toEqual(["b", "c"]);
+  });
+
+  it("resets the coverage window after a compaction entry", () => {
+    const a = messageEntry("a");
+    const b = messageEntry("b");
+    const record = observerRecord([a], "a", 1);
+    const entries: Entry[] = [a, checkpointEntry(record), compactionEntry("comp-1", "b"), b];
+    expect(uncoveredSourceEntries(entries).map((entry) => entry.id)).toEqual(["b"]);
+  });
+
+  it("advances through CHECKPOINT_FRACTIONS only while due", () => {
+    const a = messageEntry("a");
+    const entries: Entry[] = [a];
+    const config = {
+      compactAfterTokens: 100_000,
+      compactAfterPreset: "default",
+    };
+    const model = { provider: "test", id: "m", contextWindow: 100_000 };
+    expect(CHECKPOINT_FRACTIONS[0]).toBe(0.28);
+    expect(nextCheckpointDue(entries, config, model).due).toBe(false);
+    // Build a synthetic branch whose raw text is large enough to cross 28k.
+    const bigText = "x".repeat(120_000);
+    const big = [messageEntry("big", bigText)];
+    expect(nextCheckpointDue(big, config, model).due).toBe(true);
+    const due = nextCheckpointDue(big, config, model);
+    expect(due.fraction).toBe(0.28);
+  });
+
+  it("builds a head-anchored coverage range from delivered entries", () => {
+    const entries = [messageEntry("a"), messageEntry("b"), messageEntry("c")];
+    const full = buildCoverageRange(entries, ["a", "b", "c"], { fullChunk: true });
+    expect(full).toMatchObject({
+      coversFromId: "a",
+      coversUpToId: "c",
+      sourceEntryIds: ["a", "b", "c"],
+    });
+    const partial = buildCoverageRange(entries, ["a", "b", "c"], {
+      fullChunk: false,
+      citedIds: ["a", "c"],
+    });
+    expect(partial?.coversUpToId).toBe("a");
+    expect(partial?.sourceEntryIds).toEqual(["a"]);
+  });
+
+  it("merges agent state patches without erasing completed work or constraints", () => {
+    const base = normalizeCheckpointState({
+      objective: "old",
+      currentState: "old state",
+      completed: ["task 1"],
+      inProgress: ["task 2"],
+      blocked: [],
+      nextActions: ["finish task 2"],
+      constraints: ["no network"],
+    });
+    const merged = applyStatePatch(base, {
+      objective: "new goal",
+      completed: ["task 3", "task 1"],
+      nextActions: ["ship"],
+      constraints: ["deterministic only"],
+    });
+    expect(merged.objective).toBe("new goal");
+    expect(merged.currentState).toBe("old state");
+    expect(merged.completed).toEqual(["task 1", "task 3"]);
+    expect(merged.nextActions).toEqual(["ship"]);
+    expect(merged.constraints).toEqual(["no network", "deterministic only"]);
+  });
+
+  it("builds a persisted agent checkpoint from pending self_compact", () => {
+    const a = messageEntry("a");
+    const prior = observerRecord([a], "a", 1);
+    const b = messageEntry("b");
+    const entries: Entry[] = [a, checkpointEntry(prior), b];
+    const record = buildAgentCheckpoint(entries, {
+      id: "sc-1",
+      sessionId: "s",
+      createdAt: Date.now(),
+      summary: "finished the parser work",
+      state: { currentState: "parser tests passing", completed: ["parser fix"] },
+      delta: { decisions: ["keep oracle deterministic"] },
+    });
+    expect(record).toBeDefined();
+    expect(record?.source).toBe("agent");
+    expect(record?.coversFromId).toBe("b");
+    expect(record?.coversUpToId).toBe("b");
+    expect(record?.state.currentState).toBe("parser tests passing");
+    expect(record?.state.completed).toEqual(["done 1", "parser fix"]);
+    expect(record?.delta.decisions).toEqual(["keep oracle deterministic"]);
+    expect(record?.delta.importantEvents).toContain("finished the parser work");
+    expect(isCheckpointRecord(record)).toBe(true);
+  });
+
+  it("rejects malformed checkpoint records fail-closed", () => {
+    const valid = observerRecord([messageEntry("a")], "a", 1);
+    expect(isCheckpointRecord(valid)).toBe(true);
+    expect(isCheckpointRecord({ ...valid, version: 2 })).toBe(false);
+    expect(isCheckpointRecord({ ...valid, source: "other" })).toBe(false);
+    expect(isCheckpointRecord({ ...valid, coversUpToId: "" })).toBe(false);
+    expect(isCheckpointRecord({ ...valid, state: { ...valid.state, completed: "nope" } })).toBe(
+      false,
+    );
+    expect(isCheckpointRecord({ ...valid, delta: { ...valid.delta, decisions: [1] } })).toBe(false);
+    expect(isCheckpointRecord(null)).toBe(false);
+  });
+});

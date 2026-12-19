@@ -1,0 +1,203 @@
+/**
+ * Checkpoint branch storage, folding, and coverage helpers.
+ */
+import { findLastCompactionIndex, isSourceEntry } from "../ledger/progress.js";
+import type { Entry } from "../ledger/types.js";
+import { rawTokensSinceLastCompaction } from "../ledger/progress.js";
+import { autoCompactThreshold } from "../model-budget.js";
+import { hashId } from "../ids.js";
+import {
+  OM_CHECKPOINT_RECORDED,
+  applyDeltaPatch,
+  applyStatePatch,
+  emptyCheckpointState,
+  isCheckpointRecord,
+  type CheckpointRecord,
+  type PendingSelfCompact,
+} from "./types.js";
+
+export interface StoredCheckpoint {
+  entry: Entry;
+  record: CheckpointRecord;
+  index: number;
+}
+
+/** Scheduling fractions of the effective compaction threshold. */
+export const CHECKPOINT_FRACTIONS = [0.28, 0.52] as const;
+/** Preparation notice fraction of the effective compaction threshold. */
+export const COMPACTION_NOTICE_FRACTION = 0.68;
+/** `self_compact` eligibility fraction of the effective compaction threshold. */
+export const SELF_COMPACT_ELIGIBLE_FRACTION = 0.5;
+
+function isCustomEntry(entry: Entry, customType: string): boolean {
+  return entry.type === "custom" && entry.customType === customType;
+}
+
+export function collectCheckpoints(entries: Entry[]): StoredCheckpoint[] {
+  const result: StoredCheckpoint[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (!entry || !isCustomEntry(entry, OM_CHECKPOINT_RECORDED)) continue;
+    if (!isCheckpointRecord(entry.data)) continue;
+    result.push({ entry, record: entry.data, index });
+  }
+  return result;
+}
+
+export function latestCheckpoint(entries: Entry[]): StoredCheckpoint | undefined {
+  const all = collectCheckpoints(entries);
+  return all.length > 0 ? all[all.length - 1] : undefined;
+}
+
+export function checkpointsSinceLastCompaction(entries: Entry[]): StoredCheckpoint[] {
+  const compactionIndex = findLastCompactionIndex(entries);
+  return collectCheckpoints(entries).filter((item) => item.index > compactionIndex);
+}
+
+export function canonicalCheckpointState(
+  entries: Entry[],
+): ReturnType<typeof emptyCheckpointState> {
+  return latestCheckpoint(entries)?.record.state ?? emptyCheckpointState();
+}
+
+export function compactionCycleNumber(entries: Entry[]): number {
+  let count = 0;
+  for (const entry of entries) if (entry?.type === "compaction") count++;
+  return count;
+}
+
+/**
+ * Source entries not yet covered by a checkpoint in the current compaction
+ * cycle. The first cycle starts at the branch root; later cycles start after
+ * the latest compaction entry. Within a cycle the lower bound advances past
+ * the latest checkpoint's `coversUpToId`.
+ */
+export function uncoveredSourceEntries(entries: Entry[]): Entry[] {
+  const compactionIndex = findLastCompactionIndex(entries);
+  let start = compactionIndex + 1;
+  const checkpoints = collectCheckpoints(entries).filter((item) => item.index > compactionIndex);
+  const latest = checkpoints.at(-1);
+  if (latest) {
+    const coveredIndex = entries.findIndex((entry) => entry.id === latest.record.coversUpToId);
+    if (coveredIndex >= start) start = coveredIndex + 1;
+  }
+  return entries.slice(start).filter((entry) => isSourceEntry(entry));
+}
+
+export function cycleProgressTokens(entries: Entry[]): number {
+  return rawTokensSinceLastCompaction(entries);
+}
+
+export function nextCheckpointDue(
+  entries: Entry[],
+  config: Parameters<typeof autoCompactThreshold>[0],
+  model: unknown,
+): { due: boolean; fraction: number; tokens: number; threshold: number } {
+  const threshold = autoCompactThreshold(config, model as any);
+  const tokens = cycleProgressTokens(entries);
+  const inCycle = checkpointsSinceLastCompaction(entries).length;
+  const fraction = CHECKPOINT_FRACTIONS[inCycle];
+  if (fraction === undefined) return { due: false, fraction: 1, tokens, threshold };
+  return {
+    due: tokens >= Math.floor(threshold * fraction),
+    fraction,
+    tokens,
+    threshold,
+  };
+}
+
+export interface CoverageRange {
+  coversFromId: string;
+  coversUpToId: string;
+  sourceEntryIds: string[];
+}
+
+/**
+ * Compute the coverage range for a checkpoint over the currently uncovered
+ * source entries. `deliveredSampleIds` is the ordered sample actually sent to
+ * the worker; the advance point never exceeds what the worker saw.
+ */
+export function buildCoverageRange(
+  uncovered: Entry[],
+  deliveredSourceEntryIds: string[],
+  options: { fullChunk?: boolean; citedIds?: string[] } = {},
+): CoverageRange | undefined {
+  if (uncovered.length === 0 || deliveredSourceEntryIds.length === 0) return undefined;
+  const uncoveredById = new Map(uncovered.map((entry) => [entry.id, entry]));
+  const delivered = deliveredSourceEntryIds.filter((id) => uncoveredById.has(id));
+  if (delivered.length === 0) return undefined;
+
+  let endId: string | undefined;
+  if (options.fullChunk !== false) {
+    endId = delivered[delivered.length - 1];
+  } else {
+    const cited = new Set((options.citedIds ?? []).filter((id) => uncoveredById.has(id)));
+    for (const id of delivered) {
+      if (!cited.has(id)) break;
+      endId = id;
+    }
+    if (!endId) endId = delivered[0];
+  }
+  if (!endId) return undefined;
+  const startId = delivered[0];
+  const startIndex = delivered.indexOf(startId);
+  const endIndex = delivered.indexOf(endId);
+  const sourceEntryIds = delivered.slice(startIndex, endIndex + 1);
+  return { coversFromId: startId, coversUpToId: endId, sourceEntryIds };
+}
+
+/** Create the persisted agent checkpoint from a pending `self_compact` call. */
+export function buildAgentCheckpoint(
+  entries: Entry[],
+  pending: PendingSelfCompact,
+): CheckpointRecord | undefined {
+  const previous = latestCheckpoint(entries);
+  const uncovered = uncoveredSourceEntries(entries);
+  if (uncovered.length === 0) return undefined;
+  const sourceEntryIds = uncovered.map((entry) => entry.id);
+  const state = applyStatePatch(previous?.record.state ?? emptyCheckpointState(), pending.state);
+  const delta = applyDeltaPatch(pending.delta, pending.summary);
+  const createdAt = new Date().toISOString();
+  const base = {
+    version: 1 as const,
+    source: "agent" as const,
+    createdAt,
+    sequence: (previous?.record.sequence ?? 0) + 1,
+    cycle: compactionCycleNumber(entries),
+    coversFromId: sourceEntryIds[0]!,
+    coversUpToId: sourceEntryIds[sourceEntryIds.length - 1]!,
+    sourceEntryIds,
+    state,
+    delta,
+    narrative: pending.summary,
+  };
+  const id = hashId(JSON.stringify({ ...base, id: pending.id }));
+  return { ...base, id };
+}
+
+export function makeObserverCheckpoint(args: {
+  entries: Entry[];
+  state: ReturnType<typeof emptyCheckpointState>;
+  delta: ReturnType<typeof applyDeltaPatch>;
+  coverage: CoverageRange;
+  model?: string;
+  thinking?: CheckpointRecord["thinking"];
+}): CheckpointRecord {
+  const previous = latestCheckpoint(args.entries);
+  const createdAt = new Date().toISOString();
+  const base = {
+    version: 1 as const,
+    source: "observer" as const,
+    createdAt,
+    sequence: (previous?.record.sequence ?? 0) + 1,
+    cycle: compactionCycleNumber(args.entries),
+    coversFromId: args.coverage.coversFromId,
+    coversUpToId: args.coverage.coversUpToId,
+    sourceEntryIds: args.coverage.sourceEntryIds,
+    state: args.state,
+    delta: args.delta,
+    ...(args.model ? { model: args.model } : {}),
+    ...(args.thinking ? { thinking: args.thinking } : {}),
+  };
+  return { ...base, id: hashId(JSON.stringify(base)) };
+}

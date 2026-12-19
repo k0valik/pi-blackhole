@@ -1,0 +1,192 @@
+/**
+ * Rendering of checkpointed compaction summaries.
+ *
+ * The output has the latest canonical state first, bounded historical deltas
+ * second, and the deterministic runtime appendix last. Bounded history is
+ * collapsed deterministically to recall-pointing skeletons — never re-summarized
+ * by an LLM.
+ */
+import { formatSourceAnchors } from "../../core/source-anchors.js";
+import { estimateStringTokens } from "../tokens.js";
+import type { Entry } from "../ledger/types.js";
+import { buildDeterministicAppendix } from "./deterministic.js";
+import { collectCheckpoints, type StoredCheckpoint } from "./store.js";
+import type { CheckpointRecord } from "./types.js";
+
+export const DEFAULT_HISTORY_BUDGET_TOKENS = 6_000;
+
+export interface CheckpointRenderContext {
+  indexByEntryId?: ReadonlyMap<string, number>;
+  lineageEntryIds?: ReadonlySet<string>;
+}
+
+function anchorFor(record: CheckpointRecord, context?: CheckpointRenderContext): string {
+  if (!context?.indexByEntryId || !context.lineageEntryIds) return "";
+  return (
+    formatSourceAnchors(record.sourceEntryIds, {
+      indexByEntryId: context.indexByEntryId,
+      lineageEntryIds: context.lineageEntryIds,
+    }) ?? ""
+  );
+}
+
+function bulletLines(label: string, values: readonly string[]): string[] {
+  if (values.length === 0) return [];
+  return [`- ${label}:`, ...values.map((value) => `  - ${value}`)];
+}
+
+function renderListField(label: string, values: readonly string[]): string[] {
+  return values.length > 0 ? [`${label}:`, ...values.map((value) => `- ${value}`)] : [];
+}
+
+export function renderCanonicalState(records: readonly StoredCheckpoint[]): string {
+  const latest = records.at(-1);
+  if (!latest) return "";
+  const state = latest.record.state;
+  const lines: string[] = ["[Session State]"];
+  if (state.objective) lines.push(`Objective: ${state.objective}`);
+  if (state.currentState) lines.push(`Current state: ${state.currentState}`);
+  lines.push(...renderListField("Completed", state.completed));
+  lines.push(...renderListField("In progress", state.inProgress));
+  lines.push(...renderListField("Blocked", state.blocked));
+  lines.push(...renderListField("Next actions", state.nextActions));
+  lines.push(...renderListField("Constraints", state.constraints));
+  if (lines.length === 1) lines.push("No state recorded yet.");
+  return lines.join("\n");
+}
+
+/** Compact state+deltas block for the checkpoint observer prompt. */
+export function renderObserverPreamble(entries: Entry[]): string {
+  const records = collectCheckpoints(entries);
+  if (records.length === 0) return "No previous checkpoint state exists.";
+  const latest = records.at(-1)!;
+  const stateLines = renderCanonicalState([latest]);
+  const recent = records.slice(-3);
+  const history: string[] = [];
+  for (const item of recent) {
+    const delta = renderDeltaLines(item.record);
+    if (delta.length > 0) {
+      history.push(`Checkpoint ${item.record.sequence} (${item.record.source}):`, ...delta);
+    }
+  }
+  return [stateLines, ...(history.length > 0 ? ["", "Recent checkpoint deltas:", ...history] : [])]
+    .join("\n")
+    .trim();
+}
+
+function renderDeltaLines(record: CheckpointRecord): string[] {
+  const delta = record.delta;
+  const lines: string[] = [];
+  if (record.narrative?.trim()) lines.push(`- Narrative: ${record.narrative.trim()}`);
+  lines.push(...bulletLines("Decisions", delta.decisions));
+  lines.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
+  lines.push(...bulletLines("Important events", delta.importantEvents));
+  lines.push(...bulletLines("Files changed", delta.filesChanged));
+  const v = delta.verification;
+  if (v.testsPassed.length > 0) lines.push(`- Tests passed: ${v.testsPassed.join("; ")}`);
+  if (v.testsFailed.length > 0) lines.push(`- Tests failed: ${v.testsFailed.join("; ")}`);
+  if (v.testsNotRun.length > 0) lines.push(`- Tests not run: ${v.testsNotRun.join("; ")}`);
+  lines.push(...bulletLines("Open questions", delta.openQuestions));
+  return lines;
+}
+
+function renderHistoryBlock(
+  item: StoredCheckpoint,
+  context: CheckpointRenderContext | undefined,
+): string {
+  const anchor = anchorFor(item.record, context);
+  const anchorSuffix = anchor ? ` @ ${anchor}` : "";
+  const head = `### Checkpoint ${item.record.sequence} (${item.record.source})${anchorSuffix}`;
+  const lines = renderDeltaLines(item.record);
+  return [head, ...(lines.length > 0 ? lines : ["- (no delta recorded)"])].join("\n");
+}
+
+function renderCollapsedHistory(
+  items: readonly StoredCheckpoint[],
+  context: CheckpointRenderContext | undefined,
+): string {
+  if (items.length === 0) return "";
+  const lines = [
+    "[Checkpoint History — collapsed]",
+    "Older checkpoints were collapsed to deterministic skeletons; use `recall` with the entry ids/anchors to inspect raw history.",
+  ];
+  for (const item of items) {
+    const record = item.record;
+    const anchor = anchorFor(record, context);
+    const refs = anchor
+      ? ` @ ${anchor}`
+      : ` (entries ${record.coversFromId}..${record.coversUpToId})`;
+    const highlights = [
+      ...record.delta.decisions.slice(0, 3),
+      ...record.delta.filesChanged.slice(0, 3),
+    ];
+    const suffix = highlights.length > 0 ? ` — ${highlights.join("; ")}` : "";
+    lines.push(
+      `- Checkpoint ${record.sequence} (${record.source}, ${record.coversFromId}..${record.coversUpToId})${refs}${suffix}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/** Render the bounded checkpoint history with deterministic collapse. */
+export function renderCheckpointHistory(
+  records: readonly StoredCheckpoint[],
+  context?: CheckpointRenderContext,
+  historyBudgetTokens: number = DEFAULT_HISTORY_BUDGET_TOKENS,
+): string {
+  if (records.length === 0) return "";
+  const blocks = records.map((item) => renderHistoryBlock(item, context));
+  const collapsed: StoredCheckpoint[] = [];
+  let text = ["[Checkpoint History]", blocks.join("\n\n")].join("\n");
+  while (
+    blocks.length > 1 &&
+    estimateStringTokens(text) > historyBudgetTokens &&
+    collapsed.length < records.length - 1
+  ) {
+    const removedRecord = records[collapsed.length]!;
+    collapsed.push(removedRecord);
+    blocks.shift();
+    text = [
+      renderCollapsedHistory(collapsed, context),
+      "",
+      "[Checkpoint History]",
+      blocks.join("\n\n"),
+    ].join("\n");
+  }
+  return text;
+}
+
+export interface RenderCompactionSummaryInput {
+  entries: Entry[];
+  indexByEntryId?: ReadonlyMap<string, number>;
+  lineageEntryIds?: ReadonlySet<string>;
+  vccSummary?: string;
+  cwd?: string;
+  gitSnapshot?: string;
+  historyBudgetTokens?: number;
+}
+
+/**
+ * Build the checkpointed replacement summary. Returns undefined when the
+ * branch has no checkpoint records; the caller then uses the VCC fallback.
+ */
+export function renderCheckpointCompactionSummary(
+  input: RenderCompactionSummaryInput,
+): string | undefined {
+  const records = collectCheckpoints(input.entries);
+  if (records.length === 0) return undefined;
+  const context: CheckpointRenderContext = {
+    indexByEntryId: input.indexByEntryId,
+    lineageEntryIds: input.lineageEntryIds,
+  };
+  const sections = [
+    renderCanonicalState(records),
+    renderCheckpointHistory(records, context, input.historyBudgetTokens),
+    buildDeterministicAppendix({
+      cwd: input.cwd,
+      vccSummary: input.vccSummary,
+      gitSnapshot: input.gitSnapshot,
+    }),
+  ].filter((section) => section.trim().length > 0);
+  return sections.join("\n\n");
+}

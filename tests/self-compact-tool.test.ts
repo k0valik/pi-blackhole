@@ -1,0 +1,145 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  registerSelfCompactTool,
+  SelfCompactSchema,
+  type SelfCompactParams,
+} from "../src/om/checkpoint/self-compact.js";
+import type { Entry } from "../src/om/ledger/types.js";
+
+function messageEntry(id: string, chars = 10): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: { role: "user", content: [{ type: "text", text: "x".repeat(chars) }] },
+  };
+}
+
+interface MockEnv {
+  runtime: any;
+  ctx: any;
+  tool: any;
+}
+
+function setup(entries: Entry[], configOverrides: Record<string, unknown> = {}): MockEnv {
+  const runtime: any = {
+    config: {
+      compactionEngine: "blackhole",
+      compaction: "auto",
+      skipForProviders: [],
+      compactAfterTokens: 1000,
+      compactAfterPreset: "default",
+      debugLog: false,
+      ...configOverrides,
+    },
+    ensureConfig: vi.fn(),
+    pendingSelfCompact: undefined,
+    manualCompactionRequest: undefined,
+  };
+  let tool: any;
+  const pi: any = {
+    registerTool: vi.fn((definition: any) => {
+      tool = definition;
+    }),
+  };
+  registerSelfCompactTool(pi, runtime);
+  const ctx: any = {
+    cwd: "/tmp/project",
+    model: { provider: "test", id: "model", contextWindow: 100_000 },
+    ui: { notify: vi.fn() },
+    sessionManager: {
+      getSessionId: () => "session-1",
+      getBranch: () => entries,
+    },
+  };
+  return { runtime, ctx, tool };
+}
+
+function call(tool: any, params: SelfCompactParams, ctx: any) {
+  return tool.execute("call-1", params, undefined, undefined, ctx);
+}
+
+describe("self_compact tool", () => {
+  it("registers an always-available tool with a summary parameter", () => {
+    const { tool } = setup([messageEntry("a")]);
+    expect(tool.name).toBe("self_compact");
+    expect(tool.parameters).toBe(SelfCompactSchema);
+    expect(tool.description).toContain("harness validates eligibility");
+  });
+
+  it("rejects below the 50% eligibility gate without changing pending state", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("small", 10)]);
+    const result = await call(tool, { summary: "done" }, ctx);
+    expect(result.details).toMatchObject({ accepted: false, reason: "threshold_not_reached" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("accepts at/above 50% and stores an idempotent pending intent", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const first = await call(tool, { summary: "finished parser fix", reason: "context" }, ctx);
+    expect(first.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact).toMatchObject({
+      sessionId: "session-1",
+      summary: "finished parser fix",
+      reason: "context",
+    });
+    const pendingId = runtime.pendingSelfCompact.id;
+    const second = await call(tool, { summary: "different summary" }, ctx);
+    expect(second.details).toMatchObject({ accepted: true, idempotent: true, id: pendingId });
+    expect(runtime.pendingSelfCompact.summary).toBe("finished parser fix");
+  });
+
+  it("normalizes structured state and delta patches", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    await call(
+      tool,
+      {
+        summary: "progress",
+        state: {
+          objective: "  goal distance  ",
+          completed: ["a", " a ", ""],
+        },
+        delta: {
+          decisions: ["d1", "d1"],
+          verification: { testsPassed: ["passed"], testsNotRun: ["lint"] },
+        },
+      },
+      ctx,
+    );
+    expect(runtime.pendingSelfCompact.state.objective).toBe("goal distance");
+    expect(runtime.pendingSelfCompact.state.completed).toEqual(["a"]);
+    expect(runtime.pendingSelfCompact.delta.decisions).toEqual(["d1"]);
+    expect(runtime.pendingSelfCompact.delta.verification).toEqual({
+      testsPassed: ["passed"],
+      testsNotRun: ["lint"],
+    });
+  });
+
+  it("allows manual /blackhole requests below threshold and consumes the request", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("small", 10)]);
+    runtime.manualCompactionRequest = { sessionId: "session-1", requestedAt: Date.now() };
+    const result = await call(tool, { summary: "manual summary" }, ctx);
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact.manual).toBe(true);
+    expect(runtime.manualCompactionRequest).toBeUndefined();
+  });
+
+  it("rejects in pi-default engine mode", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)], {
+      compactionEngine: "pi-default",
+    });
+    const result = await call(tool, { summary: "x" }, ctx);
+    expect(result.details).toMatchObject({
+      accepted: false,
+      reason: "compactionEngine_pi_default",
+    });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("rejects an empty summary", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await call(tool, { summary: "   " }, ctx);
+    expect(result.details).toMatchObject({ accepted: false, reason: "empty_summary" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+});

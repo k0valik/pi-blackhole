@@ -14,6 +14,9 @@ import {
   formatCompactionStats,
 } from "../hooks/before-compact";
 import { readPendingState, clearPendingState, hasPendingData } from "../om/pending.js";
+import { nextCheckpointDue } from "../om/checkpoint/store.js";
+import { runCheckpointObserverPass } from "../om/checkpoint/observer.js";
+import type { Entry } from "../om/ledger/types.js";
 import {
   getCompactionIneligibility,
   type CompactionIneligibility,
@@ -178,6 +181,40 @@ export const registerPiVccCommand = (pi: ExtensionAPI, runtime: Runtime) => {
       if (ineligibility) {
         ctx.ui.notify(manualRefusalMessage(ineligibility), "info");
         return;
+      }
+
+      // Manual `/blackhole` flow: when an observer checkpoint is due, run it
+      // now and compact; otherwise emit a prefix-compaction steering message
+      // telling the agent to stop other work and submit its summary through
+      // `self_compact`, then let the compaction trigger compact when it settles.
+      if (
+        runtime.config.compaction === "manual" &&
+        typeof pi.sendMessage === "function" &&
+        typeof ctx.sessionManager?.getBranch === "function"
+      ) {
+        const entries = ctx.sessionManager.getBranch() as Entry[];
+        const due = nextCheckpointDue(entries, runtime.config, ctx.model);
+        if (due.due && typeof (runtime as any).resolveModel === "function") {
+          await runCheckpointObserverPass(pi, runtime, ctx as any);
+        } else if (!due.due) {
+          runtime.manualCompactionRequest = {
+            sessionId,
+            ...(followUpPrompt ? { followUpPrompt } : {}),
+            requestedAt: Date.now(),
+          };
+          pi.sendMessage(
+            {
+              customType: "blackhole-prefix-compaction",
+              content:
+                "blackhole prefix-compaction started. Stop other work and produce the compaction summary now: " +
+                "call self_compact with a concise summary of completed work, constraints, decisions, blockers, and next actions. " +
+                "The harness will wait for your summary, compact at a safe boundary, and continue.",
+              display: true,
+            },
+            { triggerTurn: true, deliverAs: "steer" },
+          );
+          return;
+        }
       }
 
       // If compaction is manual (or legacy noAutoCompact): flush pending OM entries

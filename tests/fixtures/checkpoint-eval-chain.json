@@ -1,0 +1,84 @@
+{
+  "name": "checkpoint-eval-chain",
+  "description": "Multi-compaction continuity probe fixture. Planted facts are checked after several checkpoint/compaction cycles.",
+  "entries": [
+    {
+      "id": "e1",
+      "type": "message",
+      "timestamp": "2026-12-19T09:00:00.000Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Rework the compaction pipeline. Hard constraint: keep recall parsing of earlier compaction outputs working. Do not use an LLM to re-summarize summaries."
+          }
+        ]
+      }
+    },
+    {
+      "id": "e2",
+      "type": "message",
+      "timestamp": "2026-12-19T09:02:00.000Z",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Implemented checkpoint store at src/om/checkpoint/store.ts. Decided on a rolling canonical state snapshot plus bounded historical deltas. Rejected LLM-based dropper re-summarization because it erodes detail."
+          }
+        ]
+      }
+    },
+    {
+      "id": "e3",
+      "type": "message",
+      "timestamp": "2026-12-19T09:05:00.000Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Also make self_compact use the non-aborting inline path and never abort a run."
+          }
+        ]
+      }
+    },
+    {
+      "id": "e4",
+      "type": "message",
+      "timestamp": "2026-12-19T09:07:00.000Z",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Added self_compact eligibility at 50% of the effective threshold. Tests currently failing: none. Next action: run pnpm check and commit."
+          }
+        ]
+      }
+    }
+  ],
+  "probes": [
+    {
+      "id": "recall-constraint",
+      "question": "What compatibility constraint must be preserved?",
+      "mustInclude": ["recall parsing"]
+    },
+    {
+      "id": "decision-rationale",
+      "question": "What was rejected and why?",
+      "mustInclude": ["LLM", "re-summarize", "detail"]
+    },
+    {
+      "id": "self-compact-mode",
+      "question": "How should self_compact compact mid-run?",
+      "mustInclude": ["inline", "never abort"]
+    },
+    {
+      "id": "next-action",
+      "question": "What is the next action?",
+      "mustInclude": ["pnpm check"]
+    }
+  ]
+}

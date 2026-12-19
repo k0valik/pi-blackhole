@@ -22,9 +22,9 @@ afterEach(() => {
 });
 
 describe("compactionSummaryMode configuration", () => {
-  it("defaults to default", async () => {
+  it("defaults to append", async () => {
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    expect(loadUnifiedConfig(testDir).compactionSummaryMode).toBe("default");
+    expect(loadUnifiedConfig(testDir).compactionSummaryMode).toBe("append");
   });
 
   it("accepts append from the unified config", async () => {
@@ -36,7 +36,7 @@ describe("compactionSummaryMode configuration", () => {
   it("ignores an invalid file value and keeps the default", async () => {
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
     writeConfig({ compactionSummaryMode: "unsafe" });
-    expect(loadUnifiedConfig(testDir).compactionSummaryMode).toBe("default");
+    expect(loadUnifiedConfig(testDir).compactionSummaryMode).toBe("append");
   });
 
   it("lets the environment override the file", async () => {

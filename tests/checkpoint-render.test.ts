@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import {
+  renderCheckpointCompactionSummary,
+  renderObserverPreamble,
+} from "../src/om/checkpoint/render.js";
+import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
+import {
+  OM_CHECKPOINT_RECORDED,
+  normalizeCheckpointDelta,
+  type CheckpointRecord,
+} from "../src/om/checkpoint/types.js";
+import type { Entry } from "../src/om/ledger/types.js";
+
+function messageEntry(id: string, text = `text ${id}`): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: { role: "user", content: [{ type: "text", text }] },
+  };
+}
+
+function checkpointEntry(record: CheckpointRecord): Entry {
+  return {
+    type: "custom",
+    id: `cp-${record.sequence}`,
+    customType: OM_CHECKPOINT_RECORDED,
+    data: record,
+  };
+}
+
+function makeRecord(entries: Entry[], seq: number, coversUpTo: string): CheckpointRecord {
+  return makeObserverCheckpoint({
+    entries,
+    coverage: {
+      coversFromId: entries[0]!.id,
+      coversUpToId: coversUpTo,
+      sourceEntryIds: entries.slice(0, seq).map((entry) => entry.id),
+    },
+    state: {
+      objective: `ship feature ${seq}`,
+      currentState: `step ${seq} complete`,
+      completed: [`completed step ${seq}`],
+      inProgress: [],
+      blocked: seq === 1 ? ["waiting on review"] : [],
+      nextActions: [`continue step ${seq + 1}`],
+      constraints: ["preserve recall parsing"],
+    },
+    delta: normalizeCheckpointDelta({
+      decisions: [`decision ${seq} with rationale`],
+      rejectedApproaches: [`rejected approach ${seq}`],
+      importantEvents: [],
+      filesChanged: [`src/module-${seq}.ts`],
+      verification: {
+        testsPassed: [`test suite ${seq} passed`],
+        testsFailed: [],
+        testsNotRun: [],
+      },
+      openQuestions: seq === 1 ? ["should we keep legacy format?"] : [],
+    }),
+  });
+}
+
+const VCC = `[Session Goal]
+- summarize
+
+[Files And Changes]
+- Modified (1):
+  src/module-1.ts,
+
+[Commits]
+- abc1234 feat: deterministic section
+
+---
+
+The conversation before this point has been compacted.`;
+
+describe("checkpoint summary rendering", () => {
+  it("returns undefined when no checkpoint records exist so VCC fallback is used", () => {
+    expect(
+      renderCheckpointCompactionSummary({ entries: [messageEntry("a")], vccSummary: VCC }),
+    ).toBeUndefined();
+  });
+
+  it("renders canonical latest state, bounded history, and deterministic sections", () => {
+    const a = messageEntry("a");
+    const b = messageEntry("b");
+    const first = makeRecord([a], 1, "a");
+    const entriesBeforeSecond: Entry[] = [a, checkpointEntry(first), b];
+    const second = makeRecord(entriesBeforeSecond, 2, "b");
+    const entries: Entry[] = [...entriesBeforeSecond, checkpointEntry(second)];
+    const text = renderCheckpointCompactionSummary({
+      entries,
+      vccSummary: VCC,
+      cwd: "/tmp/demo",
+      gitSnapshot: "Branch: dev\nHEAD: abc1234\nWorking tree: clean",
+    })!;
+    expect(text).toContain("[Session State]");
+    expect(text).toContain("Objective: ship feature 2");
+    expect(text).toContain("Current state: step 2 complete");
+    expect(text).toContain("Constraints:\n- preserve recall parsing");
+    // latest state is canonical; older blocked state is not promoted
+    expect(text).not.toContain("waiting on review");
+    expect(text).toContain("[Checkpoint History]");
+    expect(text).toContain("Checkpoint 1 (observer)");
+    expect(text).toContain("Checkpoint 2 (observer)");
+    expect(text).toContain("Decisions");
+    expect(text).toContain("decision 1 with rationale");
+    expect(text).toContain("Files changed:\n  - src/module-1.ts");
+    expect(text).toContain("[Deterministic State]");
+    expect(text).toContain("Working directory: /tmp/demo");
+    expect(text).toContain("Branch: dev");
+    expect(text).toContain("[Files And Changes]");
+    expect(text).toContain("src/module-1.ts");
+    expect(text).toContain("[Commits]");
+    expect(text).toContain("abc1234");
+    // recall note from VCC must not leak into the deterministic sections
+    expect(text).not.toContain("The conversation before this point has been compacted");
+  });
+
+  it("collapses older history deterministically to recall pointers under the token budget", () => {
+    const records: CheckpointRecord[] = [];
+    const branch: Entry[] = [];
+    let lastId = "";
+    for (let i = 1; i <= 8; i++) {
+      const msg = messageEntry(`m${i}`, `payload ${i}`);
+      branch.push(msg);
+      lastId = `m${i}`;
+      records.push(makeRecord([...branch], i, lastId));
+      branch.push(checkpointEntry(records[records.length - 1]!));
+    }
+    const text = renderCheckpointCompactionSummary({
+      entries: branch,
+      historyBudgetTokens: 300,
+    })!;
+    expect(text).toContain("[Checkpoint History — collapsed]");
+    expect(text).toContain("use `recall`");
+    expect(text).toContain("Checkpoint 8 (observer)");
+    // old checkpoints are represented by collapsed skeletons, not full blocks
+    expect(text).not.toContain("### Checkpoint 1 (observer)");
+  });
+
+  it("renders observer preamble with latest state and recent deltas", () => {
+    const a = messageEntry("a");
+    const first = makeRecord([a], 1, "a");
+    const entries: Entry[] = [a, checkpointEntry(first)];
+    const preamble = renderObserverPreamble(entries);
+    expect(preamble).toContain("[Session State]");
+    expect(preamble).toContain("Objective: ship feature 1");
+    expect(preamble).toContain("Checkpoint 1 (observer):");
+    expect(renderObserverPreamble([a])).toBe("No previous checkpoint state exists.");
+  });
+});

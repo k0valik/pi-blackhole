@@ -19,7 +19,8 @@ import {
   registerBlackholeExportCommand,
   registerBlackholeExportFlag,
 } from "./src/commands/blackhole-export";
-import { registerConsolidationTrigger } from "./src/om/consolidation.js";
+import { registerCheckpointTrigger } from "./src/om/checkpoint/trigger.js";
+import { registerSelfCompactTool } from "./src/om/checkpoint/self-compact.js";
 import { registerCompactionTrigger } from "./src/om/compaction-trigger.js";
 import { registerStatusBar } from "./src/om/status-bar.js";
 import { registerRecallTool } from "./src/tools/recall";
@@ -82,9 +83,9 @@ export default async (pi: ExtensionAPI) => {
 
   scaffoldSettings();
 
-  // Observational memory: background consolidation pipeline
-  registerConsolidationTrigger(pi, omRuntime); // agent_start + turn_end → observer/reflector/dropper
-  registerCompactionTrigger(pi, omRuntime); // turn_end + agent_end → auto-compaction
+  // Checkpointed observational memory: background checkpoint observer + self-compact tool
+  registerCheckpointTrigger(pi, omRuntime); // agent_start + turn_end → checkpoint observer/notices
+  registerCompactionTrigger(pi, omRuntime); // turn_end + agent_end → auto-compaction + self_compact execution
   registerStatusBar(pi, omRuntime); // footer gauges (O/P/X) + worker events (config.statusBar)
 
   // Pi-vcc: compaction + om injection
@@ -102,4 +103,5 @@ export default async (pi: ExtensionAPI) => {
 
   // Tools
   registerRecallTool(pi, omRuntime); // unified recall service, budget-capped
+  registerSelfCompactTool(pi, omRuntime); // agent-requested compaction handoff
 };

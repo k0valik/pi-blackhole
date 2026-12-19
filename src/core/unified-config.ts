@@ -318,7 +318,7 @@ export const DEFAULTS: UnifiedConfig = {
   // New config surface
   compaction: "auto",
   compactionEngine: "blackhole",
-  compactionSummaryMode: "default",
+  compactionSummaryMode: "append",
 
   skipForProviders: [],
   tailBehavior: "minimal",
