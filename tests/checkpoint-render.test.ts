@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   renderCheckpointCompactionSummary,
+  renderCompactionIndicator,
   renderObserverPreamble,
 } from "../src/om/checkpoint/render.js";
 import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
@@ -95,6 +96,7 @@ describe("checkpoint summary rendering", () => {
       cwd: "/tmp/demo",
       gitSnapshot: "Branch: dev\nHEAD: abc1234\nWorking tree: clean",
     })!;
+    expect(text).toContain("Compaction: #1 in session (first)");
     expect(text).toContain("[Session State]");
     expect(text).toContain("Objective: ship feature 2");
     expect(text).toContain("Current state: step 2 complete");
@@ -118,6 +120,22 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("abc1234");
     // recall note from VCC must not leak into the deterministic sections
     expect(text).not.toContain("The conversation before this point has been compacted");
+  });
+
+  it("renders the session compaction ordinal from prior compaction entries", () => {
+    const a = messageEntry("a");
+    const cp = makeRecord([a], 1, "a");
+    const priorCompaction: Entry = {
+      type: "compaction",
+      id: "comp-old",
+      timestamp: "2026-12-19T09:00:00.000Z",
+      summary: "old",
+      firstKeptEntryId: "a",
+    };
+    const entries: Entry[] = [priorCompaction, a, checkpointEntry(cp)];
+    const text = renderCheckpointCompactionSummary({ entries })!;
+    expect(text).toContain("Compaction: #2 in session (1 prior)");
+    expect(renderCompactionIndicator(entries, 7)).toBe("Compaction: #7 in session (1 prior)");
   });
 
   it("renders forward-looking state fields before completed milestones", () => {

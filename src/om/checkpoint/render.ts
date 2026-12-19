@@ -181,6 +181,26 @@ export interface RenderCompactionSummaryInput {
   cwd?: string;
   gitSnapshot?: string;
   historyBudgetTokens?: number;
+  /** 1-based ordinal of the compaction being rendered; defaults to prior + 1. */
+  compactionNumber?: number;
+}
+
+/**
+ * Visible indicator telling the resuming assistant how many compactions this
+ * session has been through. Derived from prior compaction entries unless the
+ * caller supplies the current ordinal explicitly.
+ */
+export function renderCompactionIndicator(
+  entries: readonly Entry[],
+  explicitNumber?: number,
+): string {
+  const prior = entries.filter((entry) => entry?.type === "compaction").length;
+  const current =
+    explicitNumber !== undefined && Number.isFinite(explicitNumber) && explicitNumber > 0
+      ? Math.floor(explicitNumber)
+      : prior + 1;
+  const priorText = prior === 0 ? "first" : `${prior} prior`;
+  return `Compaction: #${current} in session (${priorText})`;
 }
 
 /**
@@ -197,6 +217,7 @@ export function renderCheckpointCompactionSummary(
     lineageEntryIds: input.lineageEntryIds,
   };
   const sections = [
+    renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records),
     renderCheckpointHistory(records, context, input.historyBudgetTokens),
     buildDeterministicAppendix({

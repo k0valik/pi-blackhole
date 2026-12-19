@@ -47,6 +47,16 @@ Landed groundwork for Phases 0-4:
 
 Still to do in later iterations: delete retired Reflector/Dropper/consolidation runtime and old config surface/docs; implement provider-usage-based composable threshold formula; add multi-cycle live fixture runner with probe scoring; tune observer/checkpoint heuristics from real transcripts; idle-aware compaction (Phase 5); user-assisted live Pi host/rewind validation.
 
+## Iteration 2 status (2026-12-20)
+
+- Forward-looking handoff lens baked into the plan, observer prompt/schema, `self_compact` tool wording, preparation notice, manual `/blackhole` steering, rendered canonical-state ordering (`Next actions` before `Completed`), collapsed-history highlights, boundary note, and tests. Observer pass now unions prior `completed`/`constraints` onto incoming state so a forgetful model cannot erase early constraints.
+- Composable threshold resolution (`min(cap, ratio × window, window − reserve)`) with diagnostics; ratio comes from explicit `compactAfterRatio` or the selected preset curve, while cap/reserve compose by minimum. Docs/config comments updated.
+- Added `src/om/context-accounting.ts`: provider-usage measurement for the active model (model-switch safe) plus conservative transcript estimator fallback, threshold candidates/fraction, self-compact eligibility, and debug payloads. Wired into triggers, `self_compact`, checkpoint scheduling, status bar, and `/blackhole-memory`.
+- Added `src/om/checkpoint/budget.ts`: shared observer input-budget math (output allowance, static prompt, turn headroom, prior state, safety margin) and observer-budget-aware checkpoint spacing in `nextCheckpointDue`/trigger using the last resolved observer budget or configured observer window.
+- Renderer now shows a session compaction ordinal (`Compaction: #N in session (M prior)`), a canonical-state supersession note, deterministic section caps, and keeps git/files/commits in the appendix.
+- Added multi-cycle chain, deterministic appendix, context-accounting, observer-budget, observer-pass budget-exhaustion/chunk-fitting, and state carry-forward tests. Added `scripts/extract-compactions.mjs` to extract session compaction summaries to numbered markdown files (current session's first compaction extracted to `/tmp/pi-blackhole-session-compactions/compaction-1.md` for later comparison against the next compaction).
+- Still to do: retire old Reflector/Dropper/consolidation runtime and old pending manual flush; decide/wire any remaining old config keys and docs (`observational-memory.md`, `architecture.md`, README/llms worker references, CHANGELOG); Phase 4 validation gaps (pending tool-call rejection/cancellation edge cases, hard-threshold backstop test); Phase 5 idle/cache-aware compaction; Phase 6 live multi-cycle eval and cleanup.
+
 ## Architectural invariants
 
 These are the constraints every phase must preserve. Modules, names, schemas, and internal shapes may change freely as long as these hold.
