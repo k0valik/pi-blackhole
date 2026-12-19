@@ -214,7 +214,7 @@ Three background workers (separate LLM calls) run automatically during the sessi
 
 - **Observer** — reads conversation since the last observation marker and extracts timestamped facts: events, decisions, preferences. Input is capped to `observerChunkMaxTokens` as an oldest-first prefix (overflow drains in bounded follow-up batches) to prevent context blowup on long sessions — the coverage cursor never advances past entries the model was not shown. Runs most frequently.
 - **Reflector** — distills new observations into durable reflections: stable facts, patterns, and constraints that survive future compactions. Runs less often.
-- **Dropper** — prunes low-value observations from active memory when the pool exceeds `observationsPoolMaxTokens`, while keeping reflections and other long-term elements safely in the session ledger.
+- **Dropper** — prunes low-value observations from active memory when the pool exceeds `observationsPoolMaxTokens`. It sends bounded reflection evidence for the candidates it is reviewing, while keeping the full reflection history in the session ledger.
 
 ```
 [Conversation turn] ──> (accumulated tokens >= observeAfterTokens)

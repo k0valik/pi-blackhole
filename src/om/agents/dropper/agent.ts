@@ -51,7 +51,10 @@ interface RunDropperArgs {
   apiKey: string;
   headers?: Record<string, string>;
   env?: Record<string, string>;
+  /** Source links for local coverage classification and ranking. */
   reflections: Reflection[];
+  /** Budgeted evidence to display. An empty string intentionally displays none. */
+  reflectionContext?: string;
   observations: Observation[];
   /** Compact summary of existing active observations for context. */
   existingObservationsSummary?: string;
@@ -314,7 +317,14 @@ export async function runDropper(args: RunDropperArgs): Promise<string[] | undef
     ? `EXISTING ACTIVE OBSERVATIONS (for context only — these are NOT candidates for dropping):\n${args.existingObservationsSummary}\n\n`
     : "";
 
-  const userText = `CURRENT REFLECTIONS:\n${joinOrEmpty(reflections.map((reflection) => (args.renderReflection ?? reflectionToSummaryLine)(reflection)))}\n\n${existingObservationsContext}NEW OBSERVATIONS TO EVALUATE FOR DROPPING:\n${joinOrEmpty(observations.map((observation) => observationToDropperLine(observation, coverageTierForObservation(observation, coverageById))))}\n\nObservation pool pressure: ~${observationTokens.toLocaleString()} tokens; target budget: ~${budgetTokens.toLocaleString()} tokens; fullness: ~${fullnessPercent.toLocaleString()}%.\nDrop urgency: ${urgency}.\nPool-wide maximum drops: ${maxDropsAllowed.toLocaleString()} observation${maxDropsAllowed === 1 ? "" : "s"} (advisory for this batch — the run may evaluate the pool in several batches and re-applies the cap globally over the merged proposals).\nThis maximum is a hard upper bound, not a target. Drop fewer or none if fewer observations are clearly safe.`;
+  const reflectionContext =
+    args.reflectionContext ??
+    joinOrEmpty(
+      reflections.map((reflection) =>
+        (args.renderReflection ?? reflectionToSummaryLine)(reflection),
+      ),
+    );
+  const userText = `CURRENT REFLECTIONS:\n${reflectionContext || "(none shown)"}\n\n${existingObservationsContext}NEW OBSERVATIONS TO EVALUATE FOR DROPPING:\n${joinOrEmpty(observations.map((observation) => observationToDropperLine(observation, coverageTierForObservation(observation, coverageById))))}\n\nObservation pool pressure: ~${observationTokens.toLocaleString()} tokens; target budget: ~${budgetTokens.toLocaleString()} tokens; fullness: ~${fullnessPercent.toLocaleString()}%.\nDrop urgency: ${urgency}.\nPool-wide maximum drops: ${maxDropsAllowed.toLocaleString()} observation${maxDropsAllowed === 1 ? "" : "s"} (advisory for this batch — the run may evaluate the pool in several batches and re-applies the cap globally over the merged proposals).\nThis maximum is a hard upper bound, not a target. Drop fewer or none if fewer observations are clearly safe.`;
   const prompts: Message[] = [
     {
       role: "user",
