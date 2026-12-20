@@ -42,6 +42,8 @@ lowers the effective compaction threshold to **256,000 tokens** and uses
 - `config.json` — project-local `.pi/pi-blackhole-config.json` used by the run.
 - `review-prompt.md`, `continue-check.md` — prompts used for iteration 1 and the
   short recovery check.
+- `review-response.md` — clean extracted first-cycle review response (the
+  actual stepfun review output: blockers, medium concerns, test gaps, verdict).
 - `transcript-review.md`, `transcript-continue.md`, `transcript-cycle2.md` —
   assistant transcripts from the driver runs.
 - `om-entries.md` / `om-entries.json` — output of
