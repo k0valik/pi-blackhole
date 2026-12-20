@@ -212,14 +212,14 @@ https://github.com/user-attachments/assets/a7dd804d-6aca-4bdb-8b6e-0dd779363a43
 
 ### Checkpointed session state
 
-With `memory: true` (the default), the checkpoint observer runs a constrained single-pass structured call (`record_checkpoint`) at progress checkpoints (28%/52% of the effective threshold, or earlier when uncovered content reaches the observer's usable input budget):
+With `memory: true` (the default), the checkpoint observer runs a constrained single-pass structured call (`record_checkpoint`) at progress checkpoints (30%/55% of the effective threshold, or earlier when uncovered content reaches the observer's usable input budget):
 
 - **Observer** — reads only uncovered conversation entries, updates the canonical state snapshot (objective, current state, ordered next actions, blockers, constraints, milestones), and emits a new delta (decisions/rationale, rejected approaches, important events, file pointers, verification, open questions). Validated coverage advances only over delivered source entries; failures never silently advance the cursor.
 - **Canonical rolling state** — checkpoints are immutable branch custom entries (`om.checkpoint.recorded`). The latest `[Session State]` is canonical; earlier completed milestones and constraints are carry-forward merged so a forgetful observer pass cannot erase them. Older deltas collapse deterministically to recall-pointing skeletons under budget — never LLM-summarized summaries.
 - **`self_compact`** — the main agent receives a preparation notice near 68% of the threshold and can call `self_compact` (eligible from 50%) to submit its own forward-looking handoff/delta patches. The harness validates eligibility, stores an idempotent pending intent, and compacts at the next safe `turn_end` through the non-aborting inline path so the run continues. A hard-threshold backstop still compacts without the tool.
 
 ```
-[Conversation turn] ──> checkpoint due (28% / 52% / observer budget)
+[Conversation turn] ──> checkpoint due (30% / 55% / observer budget)
                             │
                             v
                   checkpoint observer

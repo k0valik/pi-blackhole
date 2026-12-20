@@ -25,7 +25,7 @@ export interface StoredCheckpoint {
 }
 
 /** Scheduling fractions of the effective compaction threshold. */
-export const CHECKPOINT_FRACTIONS = [0.28, 0.52] as const;
+export const CHECKPOINT_FRACTIONS = [0.3, 0.55] as const;
 /** Preparation notice fraction of the effective compaction threshold. */
 export const COMPACTION_NOTICE_FRACTION = 0.68;
 /** `self_compact` eligibility fraction of the effective compaction threshold. */

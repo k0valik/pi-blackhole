@@ -1,0 +1,30 @@
+{
+  "compaction": "auto",
+  "compactionEngine": "blackhole",
+  "compactionSummaryMode": "append",
+  "memory": true,
+  "compactAfterTokens": 256000,
+  "compactAfterRatio": 0.9,
+  "compactReserveTokens": 1,
+  "compactAfterPreset": "default",
+  "model": {
+    "provider": "stepfun",
+    "id": "step-5",
+    "contextWindow": 512000
+  },
+  "observerModel": {
+    "provider": "stepfun",
+    "id": "step-5",
+    "thinking": "low",
+    "contextWindow": 512000
+  },
+  "observerFallbackModels": [],
+  "sessionFallback": false,
+  "agentMaxTurns": 4,
+  "debug": false,
+  "debugLog": false,
+  "idleCompaction": false,
+  "midRunCompaction": "off",
+  "statusBar": false,
+  "showPreCompactionMessage": false
+}

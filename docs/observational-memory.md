@@ -44,7 +44,7 @@ Each checkpoint is an immutable branch custom entry `om.checkpoint.recorded` (`O
 
 - `collectCheckpoints` / `latestCheckpoint` / `canonicalCheckpointState` fold branch order; the latest state is canonical.
 - `uncoveredSourceEntries` starts after the latest compaction entry and after the latest checkpoint's `coversUpToId`, so each compaction cycle re-covers only new source entries while the canonical state rolls forward.
-- **Observer scheduling** (`src/om/checkpoint/trigger.ts` / `store.ts`): checkpoints fire at fractions `0.28` and `0.52` of the effective compaction threshold, or earlier when uncovered tokens reach the observer's usable chunk budget (`observerSpacingTokens`). Auto scheduling is suppressed in `compaction: manual/off` and `compactionEngine: pi-default`; `/blackhole` drives the observer directly in manual flow.
+- **Observer scheduling** (`src/om/checkpoint/trigger.ts` / `store.ts`): checkpoints fire at fractions `0.3` and `0.55` of the effective compaction threshold, or earlier when uncovered tokens reach the observer's usable chunk budget (`observerSpacingTokens`). Auto scheduling is suppressed in `compaction: manual/off` and `compactionEngine: pi-default`; `/blackhole` drives the observer directly in manual flow.
 - **Preparation notice:** at `0.68` of the effective threshold, once per session/compaction cycle, a `blackhole-compaction-notice` message asks the agent to prepare a forward-looking handoff and call `self_compact` when ready. Notice/steering text does not mutate the cached system prompt.
 
 ## `self_compact` tool

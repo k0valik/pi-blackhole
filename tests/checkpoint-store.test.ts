@@ -133,14 +133,15 @@ describe("checkpoint store", () => {
       compactAfterPreset: "default",
     };
     const model = { provider: "test", id: "m", contextWindow: 100_000 };
-    expect(CHECKPOINT_FRACTIONS[0]).toBe(0.28);
+    expect(CHECKPOINT_FRACTIONS[0]).toBe(0.3);
+    expect(CHECKPOINT_FRACTIONS[1]).toBe(0.55);
     expect(nextCheckpointDue(entries, config, model).due).toBe(false);
-    // Build a synthetic branch whose raw text is large enough to cross 28k.
+    // Build a synthetic branch whose raw text is large enough to cross 30k.
     const bigText = "x".repeat(120_000);
     const big = [messageEntry("big", bigText)];
     expect(nextCheckpointDue(big, config, model).due).toBe(true);
     const due = nextCheckpointDue(big, config, model);
-    expect(due.fraction).toBe(0.28);
+    expect(due.fraction).toBe(0.3);
   });
 
   it("triggers on observer chunk spacing before the percentage threshold", () => {
@@ -148,12 +149,12 @@ describe("checkpoint store", () => {
     const config = { compactAfterTokens: 100_000, compactAfterPreset: "default" };
     const model = { provider: "test", id: "m", contextWindow: 1_000_000 };
     const due = nextCheckpointDue(entries, config, model, { observerSpacingTokens: 1000 });
-    expect(due.tokens).toBeLessThan(Math.floor(due.threshold * 0.28));
+    expect(due.tokens).toBeLessThan(Math.floor(due.threshold * 0.3));
     expect(due.uncoveredTokens).toBeGreaterThanOrEqual(1000);
     expect(due).toMatchObject({
       due: true,
       reason: "observer_budget",
-      fraction: 0.28,
+      fraction: 0.3,
       observerSpacingTokens: 1000,
     });
   });
