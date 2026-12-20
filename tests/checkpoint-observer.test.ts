@@ -45,7 +45,7 @@ function fullCheckpoint(overrides: Record<string, unknown> = {}) {
 const baseArgs: CheckpointObserverAgentArgs = {
   model: {} as any,
   apiKey: "test",
-  priorStateText: "No previous checkpoint state exists.",
+  priorStateText: "",
   chunk: "[Source entry id: entry-a]\nUser: rework compaction",
   allowedSourceEntryIds: ["entry-a"],
 };
@@ -149,6 +149,8 @@ describe("runCheckpointObserverAgent", () => {
     expect(userText).toContain("PROCESS ONLY THIS SLICE");
     expect(systemPrompt).toContain("background reference only");
     expect(systemPrompt).toContain("do not copy, restate, or re-summarize");
+    expect(systemPrompt).toContain("single snapshot");
+    expect(systemPrompt).toContain("Process only this new slice");
   });
 
   it("forwards cacheKey and prompt content to the loop", async () => {
@@ -170,11 +172,14 @@ describe("runCheckpointObserverAgent", () => {
       cacheKey: "om:observer:sess",
     });
     expect(userText).toContain("NEW CONVERSATION CHUNK:");
+    expect(userText).toContain("PROCESS ONLY THIS SLICE");
     expect(userText).toContain("forward-looking handoff");
-    expect(userText).toContain("No previous checkpoint state exists.");
-    expect(userText).toContain("PREVIOUS CHECKPOINTS:");
-    expect(userText).not.toContain("PREVIOUS CHECKPOINTS — BACKGROUND ONLY");
+    expect(userText).toContain("first checkpoint");
+    expect(userText).not.toContain("PREVIOUS CHECKPOINTS");
+    expect(userText).not.toContain("No previous checkpoint state exists.");
     expect(systemPrompt).toContain("Preserve facts accurately");
+    expect(systemPrompt).toContain("single snapshot");
+    expect(systemPrompt).toContain("first checkpoint");
     expect(systemPrompt).toContain("forward-looking handoff");
     expect(systemPrompt).toContain("not a changelog");
     expect(sessionId).toBe("om:observer:sess");

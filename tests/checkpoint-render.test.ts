@@ -271,7 +271,7 @@ describe("checkpoint summary rendering", () => {
     expect(preamble).toContain("Objective: ship feature 1");
     expect(preamble).toContain("[Previous Checkpoint Deltas — Background Only]");
     expect(preamble).toContain(`Past checkpoint 1 (observer, record ${first.id})`);
-    expect(renderObserverPreamble([a])).toBe("No previous checkpoint state exists.");
+    expect(renderObserverPreamble([a])).toBe("");
   });
 
   it("includes every previous checkpoint delta when the budget allows", () => {

@@ -113,7 +113,7 @@ export function renderObserverPreamble(
   options: { maxTokens?: number } = {},
 ): string {
   const records = collectCheckpoints(entries);
-  if (records.length === 0) return "No previous checkpoint state exists.";
+  if (records.length === 0) return "";
   const latest = records.at(-1)!;
   const stateText = renderCanonicalStateText(latest.record);
   const stateSection = [

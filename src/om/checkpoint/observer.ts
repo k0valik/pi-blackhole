@@ -183,23 +183,24 @@ export async function runCheckpointObserverAgent(
     },
   };
 
+  const priorText = args.priorStateText.trim();
   const hasPriorCheckpoints =
     args.hasPriorCheckpoints ??
-    args.priorStateText.trim() !== "No previous checkpoint state exists.";
-  const priorHeading = hasPriorCheckpoints
-    ? "PREVIOUS CHECKPOINTS — BACKGROUND ONLY (past context; do not copy, repeat, or re-summarize):"
-    : "PREVIOUS CHECKPOINTS:";
+    (priorText.length > 0 && priorText !== "No previous checkpoint state exists.");
+  const priorBlock = hasPriorCheckpoints
+    ? `PREVIOUS CHECKPOINTS — BACKGROUND ONLY (past context; do not copy, repeat, or re-summarize):\n${args.priorStateText}\n\n`
+    : "";
   const priorInstruction = hasPriorCheckpoints
     ? "The PREVIOUS CHECKPOINTS block is background reference only: do not copy, repeat, or re-summarize its content. "
     : "";
-  const userText = `${priorHeading}
-${args.priorStateText}
-
-NEW CONVERSATION CHUNK:
+  const stateInstruction = hasPriorCheckpoints
+    ? "The previous canonical state is the authoritative baseline; keep still-valid facts, revise changed facts, and list exact revoked prior constraints in state.supersededConstraints (never silently drop them or keep stale ones)."
+    : "This is the first checkpoint, so build the canonical state and delta from this new chunk alone.";
+  const userText = `${priorBlock}NEW CONVERSATION CHUNK:
 PROCESS ONLY THIS SLICE — record only what this new chunk adds or changes.
 ${args.chunk}
 
-${priorInstruction}Update ONLY what this new chunk changes. The previous canonical state is the authoritative baseline; keep still-valid facts, revise changed facts, and list exact revoked prior constraints in state.supersededConstraints (never silently drop them or keep stale ones). Ignore transient meta/preload instructions and obsolete instructions this chunk supersedes. Tool-result truncation/repetition markers mean omitted bytes exist in recall: do not invent their contents. Write a compact forward-looking handoff for the resuming future assistant: ordered next actions, blockers, active constraints, decisions with rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta (only new facts), and exact sourceEntryIds from the chunk. Set complete=true.`;
+${priorInstruction}Update ONLY what this new chunk changes. ${stateInstruction} Ignore transient meta/preload instructions and obsolete instructions this chunk supersedes. Tool-result truncation/repetition markers mean omitted bytes exist in recall: do not invent their contents. Write a compact forward-looking handoff for the resuming future assistant: ordered next actions, blockers, active constraints, decisions with rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta (only new facts), and exact sourceEntryIds from the chunk. Set complete=true.`;
 
   const prompts: Message[] = [
     {

@@ -117,13 +117,21 @@ describe("runCheckpointObserverPass", () => {
   it("appends a validated observer checkpoint and a boundary note", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
-    const runAgent = vi.fn(async (args: any) => ({
-      state,
-      delta,
-      sourceEntryIds: [args.allowedSourceEntryIds[0]],
-      complete: true,
-    }));
+    let seenPriorText: unknown = "unset";
+    let seenPriorFlag: unknown = "unset";
+    const runAgent = vi.fn(async (args: any) => {
+      seenPriorText = args.priorStateText;
+      seenPriorFlag = args.hasPriorCheckpoints;
+      return {
+        state,
+        delta,
+        sourceEntryIds: [args.allowedSourceEntryIds[0]],
+        complete: true,
+      };
+    });
     const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(seenPriorText).toBe("");
+    expect(seenPriorFlag).toBe(false);
     expect(result.ok).toBe(true);
     expect(appended).toHaveLength(1);
     expect(appended[0]!.type).toBe(OM_CHECKPOINT_RECORDED);
