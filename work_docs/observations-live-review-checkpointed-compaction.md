@@ -85,6 +85,13 @@ Checked current code while planning the next iteration:
 5. **Implement observer digest/truncation + threshold-relative summary budget** after comparing baseline output, then evaluate quality/latency/token usage against the preserved fixture.
 6. **Address live-confirmed structural issues before relying on multi-cycle quality:** writer serialization/observer grace timeout on self_compact, fail-closed partial coverage, and constraint supersession/session capacity caps.
 
+## Future plan: image blocks in observer/worker serialization
+
+Tracked in [#228](https://github.com/k0valik/pi-blackhole/issues/228) (applies to the checkpoint path and legacy Observer/Reflector/Dropper paths on `dev`/`main`).
+
+- Current checkpoint path behavior: `src/om/serialize.ts` `serializeConversation` uses `textOnly()` for user messages and tool results, so image blocks are dropped (bytes and path/mime info disappear); `textAndPlaceholders()` renders assistant/recall/custom-message images as `[non-text content omitted]`; `src/core/normalize.ts` renders user images as `[image: <mimeType>]`. Base64 bytes are therefore not replayed through those paths today, but the image context is lossy and the policy is implicit.
+- Desired: worker/observer/reflector/dropper serialization must never include base64 image bytes; replace images with a compact reference, preferring the source path when known (`[image: /path/file.png (image/png)]`), falling back to `[image: image/png]`. Pi's `read` image result currently has a text note plus an image block, while the path lives in the assistant tool-call arguments, so associate `read` result images with that path (or have Pi expose it in details). Keep main-agent conversation images unchanged.
+
 ## Saved reviewer output
 
 Yes — the actual review output is preserved in the fixture:
