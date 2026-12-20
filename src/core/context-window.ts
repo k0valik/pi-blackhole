@@ -17,6 +17,7 @@ import {
   isRetainedToolOutputProjection,
   replayRetainedToolOutputProjection,
 } from "./tool-output-budget.js";
+import { isRetainedTailProjection } from "./tail-retention.js";
 
 export interface ContextProjectionEntryLike {
   sourceEntry?: { id?: unknown; type?: unknown; targetId?: unknown };
@@ -69,29 +70,52 @@ function latestRetainedProjection(branch: unknown): unknown {
   return undefined;
 }
 
+function latestRetainedTailProjection(branch: unknown): unknown {
+  if (!Array.isArray(branch)) return undefined;
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    if (record.type !== "compaction") continue;
+    const details = record.details;
+    if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+    return (details as Record<string, unknown>).retainedTailProjection;
+  }
+  return undefined;
+}
+
 function omittedRetainedEntryIds(
   projectedEntries: ContextProjectionEntryLike[],
   branch: unknown,
 ): Set<string> {
   const omitted = new Set<string>();
+  if (!Array.isArray(branch)) return omitted;
   const persisted = latestRetainedProjection(branch);
-  if (!isRetainedToolOutputProjection(persisted) || !Array.isArray(branch)) return omitted;
-
-  const projectedMessages: unknown[] = [];
-  const owners: Array<string | undefined> = [];
-  for (const projected of projectedEntries) {
-    if (!Array.isArray(projected.messages)) continue;
-    const id = projected.sourceEntry?.id;
-    const owner = typeof id === "string" && id.length > 0 ? id : undefined;
-    for (const message of projected.messages) {
-      projectedMessages.push(message);
-      owners.push(owner);
+  if (isRetainedToolOutputProjection(persisted)) {
+    const projectedMessages: unknown[] = [];
+    const owners: Array<string | undefined> = [];
+    for (const projected of projectedEntries) {
+      if (!Array.isArray(projected.messages)) continue;
+      const id = projected.sourceEntry?.id;
+      const owner = typeof id === "string" && id.length > 0 ? id : undefined;
+      for (const message of projected.messages) {
+        projectedMessages.push(message);
+        owners.push(owner);
+      }
+    }
+    const replay = replayRetainedToolOutputProjection(projectedMessages, branch, persisted);
+    for (const index of replay.replacedIndices) {
+      const owner = owners[index];
+      if (owner) omitted.add(owner);
     }
   }
-  const replay = replayRetainedToolOutputProjection(projectedMessages, branch, persisted);
-  for (const index of replay.replacedIndices) {
-    const owner = owners[index];
-    if (owner) omitted.add(owner);
+  const persistedTail = latestRetainedTailProjection(branch);
+  if (isRetainedTailProjection(persistedTail)) {
+    for (const edit of persistedTail.edits) {
+      if (typeof edit.entryId === "string" && edit.entryId.length > 0) {
+        omitted.add(edit.entryId);
+      }
+    }
   }
   return omitted;
 }

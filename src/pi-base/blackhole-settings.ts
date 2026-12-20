@@ -143,7 +143,7 @@ export const config = new ConfigManager<UnifiedConfig>({
         "Absolute cap for auto-compaction; composed with the ratio curve and reserve by minimum. 0 = not set.",
       value: cfg.compactAfterTokens ?? 0,
       min: 0,
-      max: 500_000,
+      max: 2_000_000,
       step: 1_000,
     },
     {

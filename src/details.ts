@@ -5,6 +5,7 @@
  * append segment plus the current mutable recall/OM suffix.
  */
 import type { RetainedToolOutputProjection } from "./core/tool-output-budget.js";
+import type { RetainedTailProjection } from "./core/tail-retention.js";
 
 export interface PiVccCompactionDetailsV1 {
   compactor: "blackhole";
@@ -13,6 +14,7 @@ export interface PiVccCompactionDetailsV1 {
   sourceMessageCount: number;
   previousSummaryUsed: boolean;
   retainedToolOutputProjection?: RetainedToolOutputProjection;
+  retainedTailProjection?: RetainedTailProjection;
 }
 
 export interface PiVccSegmentCoverage {
@@ -53,6 +55,7 @@ export interface PiVccCompactionDetailsV2 {
   sourceMessageCount: number;
   previousSummaryUsed: boolean;
   retainedToolOutputProjection?: RetainedToolOutputProjection;
+  retainedTailProjection?: RetainedTailProjection;
 }
 
 export type PiVccCompactionDetails = PiVccCompactionDetailsV1 | PiVccCompactionDetailsV2;

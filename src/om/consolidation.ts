@@ -46,7 +46,7 @@ import {
   workerStaticPromptTokens,
 } from "./prompt-budget.js";
 import { estimateEntryTokens, estimateStringTokens } from "./tokens.js";
-import { serializeSourceAddressedBranchEntries } from "./serialize.js";
+import { collectToolCallPaths, serializeSourceAddressedBranchEntries } from "./serialize.js";
 import { OBSERVER_SYSTEM } from "./agents/observer/prompts.js";
 
 import {
@@ -1100,6 +1100,7 @@ async function runObserverStageBody(
   // chunk below may prove too big for every model, in which case the stage
   // re-caps this list against the largest resolved window instead of aborting.
   const allChunkEntries = sourceEntriesAfter(entries, effectiveStart);
+  const toolCallPaths = collectToolCallPaths(entries);
   let chunkEntries = allChunkEntries;
 
   // Cap observer input to observerChunkMaxTokens (oldest prefix first)
@@ -1112,7 +1113,7 @@ async function runObserverStageBody(
     text: chunk,
     sourceEntryIds,
     sourceEntryTimestamps,
-  } = serializeSourceAddressedBranchEntries(chunkEntries);
+  } = serializeSourceAddressedBranchEntries(chunkEntries, { toolCallPaths });
   // Coverage claims only what was actually delivered: the id the serializer
   // emitted last, not the last entry of the capped slice (the serializer
   // skips entries it cannot render). With the oldest-first cap that is the
@@ -1287,7 +1288,7 @@ async function runObserverStageBody(
       capSourceEntriesToTokens(baseEntries, shrinkBudget),
       shrinkBudget,
     );
-    const shrunk = serializeSourceAddressedBranchEntries(shrunkEntries);
+    const shrunk = serializeSourceAddressedBranchEntries(shrunkEntries, { toolCallPaths });
     if (shrunkEntries.length === 1 && estimateStringTokens(shrunk.text) > shrinkBudget) {
       // A single entry the largest window cannot hold: the re-offered fit
       // check skips it and the stage aborts with the cursor unmoved every
@@ -1359,7 +1360,7 @@ async function runObserverStageBody(
     kept?: number;
   }): "halved" | "pending_skip" | "failed" => {
     const halvedEntries = chunkEntries.slice(0, Math.max(1, Math.floor(chunkEntries.length / 2)));
-    const halved = serializeSourceAddressedBranchEntries(halvedEntries);
+    const halved = serializeSourceAddressedBranchEntries(halvedEntries, { toolCallPaths });
     const halvedCover = halved.sourceEntryIds.at(-1);
     if (!halvedCover || !halved.text.trim()) return "failed";
     chunkEntries = halvedEntries;

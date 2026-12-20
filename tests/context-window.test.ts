@@ -110,6 +110,45 @@ describe("detectContextWindow", () => {
       entryIds: new Set(["t1", "t2"]),
     });
   });
+
+  it("keeps tail-projected entries recallable for omitted content", () => {
+    const branch = [
+      {
+        id: "c1",
+        type: "compaction",
+        details: {
+          retainedTailProjection: {
+            version: 1,
+            budgetTokens: 10,
+            beforeTokens: 20,
+            afterTokens: 8,
+            omittedTokens: 12,
+            edits: [
+              {
+                entryId: "m1",
+                blockIndex: 0,
+                kind: "thinking",
+                marker: "[omitted]",
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const manager = {
+      getBranch: () => branch,
+      buildSessionProjection: () => ({
+        entries: [
+          { sourceEntry: { id: "m0" }, messages: [{ role: "user", content: "live" }] },
+          { sourceEntry: { id: "m1" }, messages: [{ role: "assistant", content: "partial" }] },
+        ],
+      }),
+    };
+    expect(detectContextWindow(manager)).toEqual({
+      status: "available",
+      entryIds: new Set(["m0"]),
+    });
+  });
 });
 
 describe("contextIndicesFromEntryIds", () => {

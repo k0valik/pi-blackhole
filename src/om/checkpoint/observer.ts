@@ -36,6 +36,7 @@ import { workerStaticPromptTokens } from "../prompt-budget.js";
 import { trimSerializedPrefix } from "../source-chunking.js";
 import { estimateStringTokens } from "../tokens.js";
 import {
+  collectToolCallPaths,
   DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS,
   serializeSourceAddressedBranchEntries,
 } from "../serialize.js";
@@ -465,6 +466,7 @@ export async function runCheckpointObserverPass(
             toolResultMaxChars:
               runtime.config.observerToolResultMaxChars ?? DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS,
             collapseRepeatedToolResults: true,
+            toolCallPaths: collectToolCallPaths(entries),
           };
           const delivered = trimSerializedPrefix(
             uncovered,

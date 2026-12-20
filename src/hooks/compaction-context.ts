@@ -4,6 +4,7 @@ import {
   applyRetainedToolOutputProjection,
   isRetainedToolOutputProjection,
 } from "../core/tool-output-budget.js";
+import { applyRetainedTailProjection, isRetainedTailProjection } from "../core/tail-retention.js";
 import { isPiVccCompactionDetailsV2 } from "../details.js";
 import { debugLog } from "../om/debug-log.js";
 import type { Runtime } from "../om/runtime.js";
@@ -43,6 +44,21 @@ export function registerCompactionContextHook(pi: ExtensionAPI, runtime: Runtime
         );
       } catch (error) {
         dbg("compaction_context.tool_output_projection_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    const persistedTailProjection = (latest?.details as any)?.retainedTailProjection;
+    if (isRetainedTailProjection(persistedTailProjection)) {
+      try {
+        projected = applyRetainedTailProjection(
+          projected,
+          branchEntries,
+          persistedTailProjection,
+        ).messages;
+      } catch (error) {
+        dbg("compaction_context.tail_projection_failed", {
           error: error instanceof Error ? error.message : String(error),
         });
       }

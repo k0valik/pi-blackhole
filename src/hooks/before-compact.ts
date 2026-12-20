@@ -50,6 +50,7 @@ import { collectFilesTouched } from "../extract/file-touch.js";
 import { isToolSafeCut } from "../core/tool-safe-cut.js";
 import { observedPrefixIndex } from "../core/observation-boundary.js";
 import { selectPressureTail } from "../core/context-pressure.js";
+import { buildRetainedTailProjection, tailRetentionBudgetTokens } from "../core/tail-retention.js";
 import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
 import { renderCheckpointCompactionSummary } from "../om/checkpoint/render.js";
 import { checkpointSummaryBudgetTokens, fitTextToTokens } from "../om/checkpoint/budget.js";
@@ -1158,6 +1159,26 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       omittedCount: retainedToolOutputProjection?.omissions.length,
       pendingCount: retainedToolOutputProjection?.pendingCount,
     });
+    const tailBudgetTokens = tailRetentionBudgetTokens(
+      autoCompactThreshold(omRuntime.config, ctx.model),
+    );
+    const retainedTailProjection =
+      effectiveTailBehavior === "unobserved" || pressureBridged
+        ? undefined
+        : buildRetainedTailProjection({
+            entries: branchEntries as Entry[],
+            firstKeptEntryId,
+            maxTokens: tailBudgetTokens,
+            indexByEntryId: globalIndexById,
+            priorProjectionOmissions: retainedToolOutputProjection?.omissions,
+          });
+    trace("before_compact.tail_retention", {
+      budgetTokens: tailBudgetTokens,
+      beforeTokens: retainedTailProjection?.beforeTokens,
+      afterTokens: retainedTailProjection?.afterTokens,
+      omittedTokens: retainedTailProjection?.omittedTokens,
+      edits: retainedTailProjection?.edits.length,
+    });
 
     const legacyDetails: PiVccCompactionDetails = {
       compactor: "blackhole",
@@ -1166,6 +1187,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       sourceMessageCount: agentMessages.length,
       previousSummaryUsed: Boolean(preparation.previousSummary),
       retainedToolOutputProjection,
+      ...(retainedTailProjection ? { retainedTailProjection } : {}),
     };
 
     // ── Inject observational-memory content ───────────────────────────
@@ -1343,6 +1365,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             sections: legacyDetails.sections,
             previousSummaryUsed: legacyDetails.previousSummaryUsed,
             retainedToolOutputProjection,
+            retainedTailProjection,
             model: ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined,
             contextWindowTokens:
               ctx.model && Number.isFinite(ctx.model.contextWindow) && ctx.model.contextWindow > 0

@@ -7,6 +7,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { NormalizedBlock } from "../types";
 import { textOf } from "./content";
+import { formatImageReference } from "./image-reference.js";
 import { sanitize } from "./sanitize";
 import { ASK_TOOL_NAMES } from "../extract/user-decisions.js";
 
@@ -28,7 +29,7 @@ const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlo
         if (part.type === "image") {
           blocks.push({
             kind: "user",
-            text: `[image: ${part.mimeType}]`,
+            text: formatImageReference(part),
             sourceIndex: msgIndex,
           });
         }

@@ -5,6 +5,7 @@ import {
   isRetainedToolOutputProjection,
   type RetainedToolOutputProjection,
 } from "./tool-output-budget.js";
+import type { RetainedTailProjection } from "./tail-retention.js";
 import {
   buildSessionContext,
   convertToLlm,
@@ -56,6 +57,7 @@ export interface BuildAppendOnlyDetailsInput {
   sections: string[];
   previousSummaryUsed: boolean;
   retainedToolOutputProjection?: RetainedToolOutputProjection;
+  retainedTailProjection?: RetainedTailProjection;
   /** Supplied effective model window, never an inferred fallback capacity. */
   contextWindowTokens?: number;
   model?: { provider: string; id: string };
@@ -514,6 +516,9 @@ export function buildAppendOnlyDetails(input: BuildAppendOnlyDetailsInput): {
     previousSummaryUsed: input.previousSummaryUsed,
     ...(input.retainedToolOutputProjection
       ? { retainedToolOutputProjection: input.retainedToolOutputProjection }
+      : {}),
+    ...(input.retainedTailProjection
+      ? { retainedTailProjection: input.retainedTailProjection }
       : {}),
   });
   const rebase = detailsFor(

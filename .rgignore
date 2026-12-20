@@ -1,0 +1,8 @@
+# Live review captures are stored as huge single-line JSONL/Markdown fixtures.
+# Tests read them directly; keep recursive searches out of the transcript blobs.
+tests/fixtures/live-review-*/session.jsonl
+tests/fixtures/live-review-*/transcript*.md
+tests/fixtures/live-review-*/compaction-*.md
+tests/fixtures/live-review-*/review-response.md
+tests/fixtures/live-review-*/om-entries.json
+tests/fixtures/live-review-*/om-entries.md
