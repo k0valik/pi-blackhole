@@ -13,6 +13,7 @@ import {
 } from "../src/om/checkpoint/store.js";
 import {
   OM_CHECKPOINT_RECORDED,
+  CHECKPOINT_STRING_LIMITS,
   applyStatePatch,
   isCheckpointRecord,
   normalizeCheckpointDelta,
@@ -344,6 +345,71 @@ describe("checkpoint store", () => {
     expect(merged.constraints.at(-1)).toBe("constraint-49");
     expect(merged.nextActions.length).toBeLessThanOrEqual(12);
     expect(merged.nextActions[0]).toBe("next-0");
+  });
+
+  it("caps checkpoint scalar, list-item, and narrative strings deterministically", () => {
+    const a = messageEntry("a");
+    const oversized = (tag: string, chars: number) => `${tag} ${"q".repeat(chars)}`;
+    const record = makeObserverCheckpoint({
+      entries: [a],
+      coverage: { coversFromId: "a", coversUpToId: "a", sourceEntryIds: ["a"] },
+      state: {
+        objective: oversized("OBJ", 5_000),
+        currentState: oversized("STATE", 5_000),
+        completed: [oversized("DONE", 1_500)],
+        inProgress: [oversized("PROG", 1_500)],
+        blocked: [oversized("BLOCK", 1_500)],
+        nextActions: [oversized("NEXT", 1_500)],
+        constraints: [oversized("CONSTRAINT", 1_500)],
+      },
+      delta: normalizeCheckpointDelta({
+        decisions: [oversized("DECISION", 1_500)],
+        rejectedApproaches: [oversized("REJECT", 1_500)],
+        importantEvents: [oversized("EVENT", 1_500)],
+        filesChanged: [oversized("FILE", 1_500)],
+        verification: {
+          testsPassed: [oversized("PASS", 1_500)],
+          testsFailed: [oversized("FAIL", 1_500)],
+          testsNotRun: [oversized("SKIP", 1_500)],
+        },
+        openQuestions: [oversized("QUESTION", 1_500)],
+      }),
+    });
+    expect(record.state.objective.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.objective);
+    expect(record.state.currentState.length).toBeLessThanOrEqual(
+      CHECKPOINT_STRING_LIMITS.currentState,
+    );
+    expect(record.state.objective).toContain("[truncated]");
+    for (const value of [
+      ...record.state.completed,
+      ...record.state.inProgress,
+      ...record.state.blocked,
+      ...record.state.nextActions,
+      ...record.state.constraints,
+      ...record.delta.decisions,
+      ...record.delta.rejectedApproaches,
+      ...record.delta.importantEvents,
+      ...record.delta.filesChanged,
+      ...record.delta.verification.testsPassed,
+      ...record.delta.verification.testsFailed,
+      ...record.delta.verification.testsNotRun,
+      ...record.delta.openQuestions,
+    ]) {
+      expect(value.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.item);
+    }
+    const b = messageEntry("b");
+    const agent = buildAgentCheckpoint([a, checkpointEntry(record), b], {
+      id: "sc-oversized",
+      sessionId: "s",
+      createdAt: Date.now(),
+      summary: oversized("NARRATIVE", 8_000),
+      state: { objective: oversized("AGENT_OBJ", 5_000) },
+      delta: { decisions: [oversized("AGENT_DECISION", 1_500)] },
+    });
+    expect(agent?.narrative?.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.narrative);
+    expect(agent?.narrative).toContain("[truncated]");
+    expect(agent?.state.objective.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.objective);
+    expect(agent?.delta.decisions[0]?.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.item);
   });
 
   it("bounds agent delta lists and narrative events deterministically", () => {

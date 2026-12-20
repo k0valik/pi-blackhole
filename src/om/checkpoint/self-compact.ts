@@ -14,8 +14,10 @@ import { matchesSkippedProvider } from "../../core/provider-skip.js";
 import type { Entry } from "../ledger/types.js";
 import type { Runtime } from "../runtime.js";
 import { contextAccountingDebug, measureContextUsage } from "../context-accounting.js";
-import { uncoveredSourceEntries } from "./store.js";
+import { latestCheckpoint, uncoveredSourceEntries } from "./store.js";
 import {
+  CHECKPOINT_STRING_LIMITS,
+  capCheckpointString,
   normalizeStringArray,
   type CheckpointDeltaPatch,
   type CheckpointStatePatch,
@@ -266,7 +268,19 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
             details: { accepted: false, reason: "inline_compaction_unavailable" },
           };
         }
-        if (uncoveredSourceEntries(entries).length === 0) {
+        if (runtime.pendingSelfCompact?.sessionId === sessionId) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `self_compact already scheduled (request ${runtime.pendingSelfCompact.id}); compaction will run at the next safe turn boundary.`,
+              },
+            ],
+            details: { accepted: true, idempotent: true, id: runtime.pendingSelfCompact.id },
+          };
+        }
+        const hasCheckpoint = latestCheckpoint(entries) !== undefined;
+        if (uncoveredSourceEntries(entries).length === 0 && !hasCheckpoint) {
           return {
             content: [
               {
@@ -302,18 +316,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
             },
           };
         }
-        if (runtime.pendingSelfCompact?.sessionId === sessionId) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: `self_compact already scheduled (request ${runtime.pendingSelfCompact.id}); compaction will run at the next safe turn boundary.`,
-              },
-            ],
-            details: { accepted: true, idempotent: true, id: runtime.pendingSelfCompact.id },
-          };
-        }
-        const summary = params.summary.trim();
+        const summary = capCheckpointString(params.summary, CHECKPOINT_STRING_LIMITS.narrative);
         if (!summary) {
           return {
             content: [
@@ -327,6 +330,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
           sessionId,
           createdAt: Date.now(),
           summary,
+          branchEntryIds: entries.map((entry) => entry.id),
           ...(typeof params.reason === "string" && params.reason.trim()
             ? { reason: params.reason.trim() }
             : {}),

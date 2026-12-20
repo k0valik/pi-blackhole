@@ -16,6 +16,7 @@ import type { Runtime } from "../runtime.js";
 import type { CheckpointObserverCtx } from "./observer.js";
 import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS, runCheckpointObserverPass } from "./observer.js";
 import {
+  boundedObserverPreambleTokens,
   checkpointObserverBudget,
   checkpointSummaryBudgetTokens,
   observerSpacingTokens,
@@ -92,24 +93,32 @@ function sendNotice(
   debugLog("checkpoint.notice_sent", { key }, runtime.config.debugLog === true);
 }
 
-function observerSpacingForTrigger(
+export function observerSpacingForTrigger(
   runtime: Runtime,
   entries: Entry[],
-  model: unknown,
+  model?: unknown,
 ): number | undefined {
   if (runtime.lastObserverBudget) {
     return observerSpacingTokens(runtime.lastObserverBudget);
   }
   const configuredWindow = runtime.config.observerModel?.contextWindow;
   if (typeof configuredWindow !== "number" || configuredWindow <= 0) return undefined;
+  const summaryBudgetTokens = checkpointSummaryBudgetTokens({
+    threshold: autoCompactThreshold(runtime.config, model as any),
+    configured: runtime.config.checkpointSummaryMaxTokens,
+  });
+  const baseBudget = checkpointObserverBudget({
+    window: configuredWindow,
+    staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
+    summaryBudgetTokens,
+  });
   const budget = checkpointObserverBudget({
     window: configuredWindow,
     staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
-    priorStateText: renderObserverPreamble(entries),
-    summaryBudgetTokens: checkpointSummaryBudgetTokens({
-      threshold: autoCompactThreshold(runtime.config, model as any),
-      configured: runtime.config.checkpointSummaryMaxTokens,
+    priorStateText: renderObserverPreamble(entries, {
+      maxTokens: boundedObserverPreambleTokens(baseBudget.usableChunkTokens),
     }),
+    summaryBudgetTokens,
   });
   return observerSpacingTokens(budget);
 }

@@ -265,15 +265,45 @@ describe("compaction trigger — self_compact lifecycle hardening", () => {
     expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
   });
 
-  it("hard-threshold backstop compacts at turn_end without any self_compact call", async () => {
+  it("hard-threshold backstop compacts under midRunCompaction off without self_compact", async () => {
     const entries = [messageEntry("large")];
     // 8000 chars ~= 2000 tokens, over the 1000-token cap in captureTrigger.
     (entries[0]!.message as any).content = [{ type: "text", text: "x".repeat(8000) }];
     const inlineCompact = vi.fn(async () => {});
     const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
-    runtime.config.midRunCompaction = "resume";
+    runtime.config.midRunCompaction = "off";
     await handlers.get("turn_end")(turnEndEvent(), ctx);
     expect(runtime.pendingSelfCompact).toBeUndefined();
+    expect(inlineCompact).toHaveBeenCalledOnce();
+  });
+
+  it("drops a pending self_compact when the same-session branch changed", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const inlineCompact = vi.fn(async () => {});
+    const { handlers, appended, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = {
+      ...pending(),
+      branchEntryIds: ["a", "b"],
+    };
+    entries.splice(0, entries.length, messageEntry("other-a"), messageEntry("other-b"));
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+    expect(appended).toHaveLength(0);
+    expect(inlineCompact).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pending self_compact when the same branch only appended entries", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const inlineCompact = vi.fn(async () => {});
+    const { handlers, appended, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = {
+      ...pending(),
+      branchEntryIds: ["a", "b"],
+    };
+    entries.push(messageEntry("c"));
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+    expect(appended).toHaveLength(1);
     expect(inlineCompact).toHaveBeenCalledOnce();
   });
 });

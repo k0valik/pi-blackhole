@@ -30,7 +30,7 @@ export function registerRecallTool(
     name: "recall",
     label: "Recall",
     description:
-      "Search active-lineage session history or open exact refs. Leading refs (#N, #N-M, #N:text/#N:path, sticky mN aliases, 12-hex ids) open entries or memory; with a query they become the search scope, falling back to the whole lineage only when the scope has no matches. source:file lists touched files without a query and searches write/edit content with one.",
+      "Search active-lineage session history or open exact refs. Leading refs (#N, #N-M, #N:text/#N:path, sticky mN aliases, 12-hex memory/checkpoint record ids) open entries, memory, or full checkpoint records; with a query they become the search scope, falling back to the whole lineage only when the scope has no matches. source:file lists touched files without a query and searches write/edit content with one.",
     promptSnippet: "Search active-lineage history or open refs; refs+query searches refs first",
     promptGuidelines: [
       "Use `recall` to reopen history or search within a known ref before asking the user to repeat work.",
@@ -47,7 +47,7 @@ export function registerRecallTool(
       refs: Type.Optional(
         Type.Union([Type.String(), Type.Array(Type.String())], {
           description:
-            "Exact refs to open: #123, #123-147, #123:text, #123:path, a sticky mN alias, or a 12-hex memory id. String or array; invalid tokens are reported and valid refs still open.",
+            "Exact refs to open: #123, #123-147, #123:text, #123:path, a sticky mN alias, or a 12-hex memory/checkpoint record id. String or array; invalid tokens are reported and valid refs still open.",
         }),
       ),
       source: Type.Optional(

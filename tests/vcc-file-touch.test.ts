@@ -240,6 +240,23 @@ describe("collectFilesTouched — bash mutations", () => {
     expect(dest!.operations.has("edit")).toBe(true);
     expect(dest!.operations.has("move")).toBe(true);
   });
+
+  it("keeps recreated old-path activity separate after a move", () => {
+    const messages: Message[] = [
+      bashMessage("echo v1 > draft.md"),
+      bashMessage("mv draft.md final.md"),
+      bashMessage("echo fresh > draft.md"),
+    ];
+    const touched = collectFilesTouched(messages, "/repo");
+    const dest = touched.find((t) => t.path.endsWith("final.md"));
+    const recreated = touched.find((t) => t.path.endsWith("draft.md"));
+    expect(dest).toBeDefined();
+    expect(dest!.counts.write).toBe(1);
+    expect(dest!.counts.move).toBe(1);
+    expect(recreated).toBeDefined();
+    expect(recreated!.counts.write).toBe(1);
+    expect(recreated!.counts.move).toBe(0);
+  });
 });
 
 // ── deleted / moved-away files are dropped entirely ──────────────

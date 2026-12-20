@@ -27,7 +27,11 @@ import {
   type WorkerCallUsage,
   WorkerUsageTracker,
 } from "../worker-usage.js";
-import { checkpointObserverBudget, checkpointSummaryBudgetTokens } from "./budget.js";
+import {
+  boundedObserverPreambleTokens,
+  checkpointObserverBudget,
+  checkpointSummaryBudgetTokens,
+} from "./budget.js";
 import { workerStaticPromptTokens } from "../prompt-budget.js";
 import { trimSerializedPrefix } from "../source-chunking.js";
 import { estimateStringTokens } from "../tokens.js";
@@ -153,8 +157,20 @@ export async function runCheckpointObserverAgent(
           terminate: false,
         };
       }
+      if (typeof params.complete !== "boolean") {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: "Rejected: include explicit complete=true (whole chunk) or complete=false (cited head prefix only).",
+            },
+          ],
+          details: { accepted: false },
+          terminate: false,
+        };
+      }
       captured = {
-        params: { ...params, sourceEntryIds: validIds, complete: params.complete !== false },
+        params: { ...params, sourceEntryIds: validIds, complete: params.complete === true },
         sourceEntryIds: validIds,
       };
       return {
@@ -256,7 +272,7 @@ Update ONLY what this chunk changes. The previous canonical state is authoritati
     state: normalizeCheckpointState(params.state),
     delta: normalizeCheckpointDelta(params.delta),
     sourceEntryIds: captured.sourceEntryIds,
-    complete: params.complete !== false,
+    complete: params.complete === true,
     ...(supersededConstraints.length > 0 ? { supersededConstraints } : {}),
     ...(usage.calls > 0 ? { usage } : {}),
   };
@@ -402,10 +418,18 @@ export async function runCheckpointObserverPass(
             resolved.model,
             resolved.source === "candidate" ? resolved.candidateConfig : undefined,
           );
-          const priorStateText = renderObserverPreamble(entries);
           const summaryBudgetTokens = checkpointSummaryBudgetTokens({
             threshold: autoCompactThreshold(runtime.config, ctx.model as any),
             configured: runtime.config.checkpointSummaryMaxTokens,
+          });
+          const baseBudget = checkpointObserverBudget({
+            window,
+            model: resolved.model,
+            staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
+            summaryBudgetTokens,
+          });
+          const priorStateText = renderObserverPreamble(entries, {
+            maxTokens: boundedObserverPreambleTokens(baseBudget.usableChunkTokens),
           });
           const budget = checkpointObserverBudget({
             window,

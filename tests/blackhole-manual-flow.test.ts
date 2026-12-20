@@ -117,6 +117,23 @@ describe("/blackhole manual compaction steering", () => {
     expect(pi.sendMessage).toHaveBeenCalledOnce();
   });
 
+  it("runs a due observer via spacing even below the threshold fractions", async () => {
+    observerPass.mockClear();
+    const { runtime, ctx, handler } = setup([
+      ...entriesWithCheckpoint(),
+      messageEntry("spaced", 4000),
+    ]);
+    runtime.config.compactAfterTokens = 1_000_000;
+    runtime.lastObserverBudget = {
+      window: 20_000,
+      inputBudget: 15_000,
+      outputAllowance: 3_000,
+      usableChunkTokens: 100,
+    };
+    await handler("", ctx);
+    expect(observerPass).toHaveBeenCalledOnce();
+  });
+
   it("sends the follow-up prompt after completion instead of a generic continuation steer", async () => {
     observerPass.mockClear();
     const { ctx, handler, pi } = setup(entriesWithCheckpoint());

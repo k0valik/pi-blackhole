@@ -88,6 +88,25 @@ export const CHECKPOINT_DELTA_LIMITS = {
   verification: 8,
 } as const;
 
+/** Deterministic per-string caps so checkpoint text cannot wedge observer budgets. */
+export const CHECKPOINT_STRING_LIMITS = {
+  objective: 1_000,
+  currentState: 2_000,
+  item: 600,
+  narrative: 4_000,
+} as const;
+
+const STRING_TRUNCATION_SUFFIX = " … [truncated]";
+
+export function capCheckpointString(value: string, maxChars: number): string {
+  const text = value.trim();
+  if (maxChars <= 0 || text.length <= maxChars) return text;
+  if (maxChars <= STRING_TRUNCATION_SUFFIX.length) return text.slice(0, maxChars);
+  return (
+    text.slice(0, maxChars - STRING_TRUNCATION_SUFFIX.length).trimEnd() + STRING_TRUNCATION_SUFFIX
+  );
+}
+
 function capList(values: string[], max: number, newest: boolean): string[] {
   if (values.length <= max) return values;
   return newest ? values.slice(-max) : values.slice(0, max);
@@ -112,6 +131,8 @@ export interface PendingSelfCompact {
   delta?: CheckpointDeltaPatch;
   /** Runtime-only idempotency marker: this intent already appended its checkpoint. */
   checkpointRecorded?: boolean;
+  /** Entry ids of the active branch when the intent was accepted. */
+  branchEntryIds?: string[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -119,16 +140,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isString = (value: unknown): value is string => typeof value === "string";
 
-export function normalizeStringArray(value: unknown): string[] {
+export function normalizeStringArray(value: unknown, maxItemChars?: number): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of value) {
     if (typeof item !== "string") continue;
     const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
+    if (!trimmed) continue;
+    const normalized =
+      maxItemChars && maxItemChars > 0 ? capCheckpointString(trimmed, maxItemChars) : trimmed;
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
   }
   return out;
 }
@@ -158,36 +182,46 @@ export function emptyCheckpointDelta(): CheckpointDelta {
 
 function normalizeVerification(value: unknown): CheckpointVerification {
   if (!isRecord(value)) return { testsPassed: [], testsFailed: [], testsNotRun: [] };
+  const itemLimit = CHECKPOINT_STRING_LIMITS.item;
   return {
-    testsPassed: normalizeStringArray(value.testsPassed),
-    testsFailed: normalizeStringArray(value.testsFailed),
-    testsNotRun: normalizeStringArray(value.testsNotRun),
+    testsPassed: normalizeStringArray(value.testsPassed, itemLimit),
+    testsFailed: normalizeStringArray(value.testsFailed, itemLimit),
+    testsNotRun: normalizeStringArray(value.testsNotRun, itemLimit),
   };
 }
 
 export function normalizeCheckpointState(value: unknown): CheckpointState {
   if (!isRecord(value)) return emptyCheckpointState();
+  const itemLimit = CHECKPOINT_STRING_LIMITS.item;
   return {
-    objective: isString(value.objective) ? value.objective.trim() : "",
-    currentState: isString(value.currentState) ? value.currentState.trim() : "",
+    objective: isString(value.objective)
+      ? capCheckpointString(value.objective, CHECKPOINT_STRING_LIMITS.objective)
+      : "",
+    currentState: isString(value.currentState)
+      ? capCheckpointString(value.currentState, CHECKPOINT_STRING_LIMITS.currentState)
+      : "",
     completed: capList(
-      normalizeStringArray(value.completed),
+      normalizeStringArray(value.completed, itemLimit),
       CHECKPOINT_STATE_LIMITS.completed,
       true,
     ),
     inProgress: capList(
-      normalizeStringArray(value.inProgress),
+      normalizeStringArray(value.inProgress, itemLimit),
       CHECKPOINT_STATE_LIMITS.inProgress,
       false,
     ),
-    blocked: capList(normalizeStringArray(value.blocked), CHECKPOINT_STATE_LIMITS.blocked, false),
+    blocked: capList(
+      normalizeStringArray(value.blocked, itemLimit),
+      CHECKPOINT_STATE_LIMITS.blocked,
+      false,
+    ),
     nextActions: capList(
-      normalizeStringArray(value.nextActions),
+      normalizeStringArray(value.nextActions, itemLimit),
       CHECKPOINT_STATE_LIMITS.nextActions,
       false,
     ),
     constraints: capList(
-      normalizeStringArray(value.constraints),
+      normalizeStringArray(value.constraints, itemLimit),
       CHECKPOINT_STATE_LIMITS.constraints,
       true,
     ),
@@ -196,25 +230,26 @@ export function normalizeCheckpointState(value: unknown): CheckpointState {
 
 export function normalizeCheckpointDelta(value: unknown): CheckpointDelta {
   if (!isRecord(value)) return emptyCheckpointDelta();
+  const itemLimit = CHECKPOINT_STRING_LIMITS.item;
   const verification = normalizeVerification(value.verification);
   return {
     decisions: capList(
-      normalizeStringArray(value.decisions),
+      normalizeStringArray(value.decisions, itemLimit),
       CHECKPOINT_DELTA_LIMITS.decisions,
       false,
     ),
     rejectedApproaches: capList(
-      normalizeStringArray(value.rejectedApproaches),
+      normalizeStringArray(value.rejectedApproaches, itemLimit),
       CHECKPOINT_DELTA_LIMITS.rejectedApproaches,
       false,
     ),
     importantEvents: capList(
-      normalizeStringArray(value.importantEvents),
+      normalizeStringArray(value.importantEvents, itemLimit),
       CHECKPOINT_DELTA_LIMITS.importantEvents,
       true,
     ),
     filesChanged: capList(
-      normalizeStringArray(value.filesChanged),
+      normalizeStringArray(value.filesChanged, itemLimit),
       CHECKPOINT_DELTA_LIMITS.filesChanged,
       false,
     ),
@@ -224,7 +259,7 @@ export function normalizeCheckpointDelta(value: unknown): CheckpointDelta {
       testsNotRun: capList(verification.testsNotRun, CHECKPOINT_DELTA_LIMITS.verification, true),
     },
     openQuestions: capList(
-      normalizeStringArray(value.openQuestions),
+      normalizeStringArray(value.openQuestions, itemLimit),
       CHECKPOINT_DELTA_LIMITS.openQuestions,
       false,
     ),
@@ -306,48 +341,68 @@ export function applyStatePatch(
   base: CheckpointState,
   patch: CheckpointStatePatch | undefined,
 ): CheckpointState {
-  if (!patch) return base;
+  const normalizedBase = normalizeCheckpointState(base);
+  if (!patch) return normalizedBase;
+  const itemLimit = CHECKPOINT_STRING_LIMITS.item;
   const appendUnique = (existing: string[], incoming: string[] | undefined): string[] => {
     if (!incoming) return existing;
     const seen = new Set(existing);
     const out = [...existing];
-    for (const raw of incoming) {
-      const value = raw.trim();
-      if (!value || seen.has(value)) continue;
+    for (const value of normalizeStringArray(incoming, itemLimit)) {
+      if (seen.has(value)) continue;
       seen.add(value);
       out.push(value);
     }
     return out;
   };
-  const superseded = new Set(normalizeStringArray(patch.supersededConstraints));
+  const superseded = new Set(
+    normalizeStringArray(patch.supersededConstraints).flatMap((constraint) => [
+      constraint,
+      capCheckpointString(constraint, itemLimit),
+    ]),
+  );
+  const isSuperseded = (constraint: string): boolean =>
+    superseded.has(constraint) || superseded.has(capCheckpointString(constraint, itemLimit));
   const remainingConstraints =
     superseded.size > 0
-      ? base.constraints.filter((constraint) => !superseded.has(constraint))
-      : base.constraints;
+      ? normalizedBase.constraints.filter((constraint) => !isSuperseded(constraint))
+      : normalizedBase.constraints;
   const incomingConstraints =
     patch.constraints !== undefined
-      ? normalizeStringArray(patch.constraints).filter((constraint) => !superseded.has(constraint))
+      ? normalizeStringArray(patch.constraints, itemLimit).filter(
+          (constraint) => !isSuperseded(constraint),
+        )
       : undefined;
   return {
-    objective: patch.objective?.trim() ? patch.objective.trim() : base.objective,
-    currentState: patch.currentState?.trim() ? patch.currentState.trim() : base.currentState,
+    objective: patch.objective?.trim()
+      ? capCheckpointString(patch.objective, CHECKPOINT_STRING_LIMITS.objective)
+      : normalizedBase.objective,
+    currentState: patch.currentState?.trim()
+      ? capCheckpointString(patch.currentState, CHECKPOINT_STRING_LIMITS.currentState)
+      : normalizedBase.currentState,
     completed: capList(
-      appendUnique(base.completed, patch.completed),
+      appendUnique(normalizedBase.completed, patch.completed),
       CHECKPOINT_STATE_LIMITS.completed,
       true,
     ),
     inProgress: capList(
-      patch.inProgress !== undefined ? normalizeStringArray(patch.inProgress) : base.inProgress,
+      patch.inProgress !== undefined
+        ? normalizeStringArray(patch.inProgress, itemLimit)
+        : normalizedBase.inProgress,
       CHECKPOINT_STATE_LIMITS.inProgress,
       false,
     ),
     blocked: capList(
-      patch.blocked !== undefined ? normalizeStringArray(patch.blocked) : base.blocked,
+      patch.blocked !== undefined
+        ? normalizeStringArray(patch.blocked, itemLimit)
+        : normalizedBase.blocked,
       CHECKPOINT_STATE_LIMITS.blocked,
       false,
     ),
     nextActions: capList(
-      patch.nextActions !== undefined ? normalizeStringArray(patch.nextActions) : base.nextActions,
+      patch.nextActions !== undefined
+        ? normalizeStringArray(patch.nextActions, itemLimit)
+        : normalizedBase.nextActions,
       CHECKPOINT_STATE_LIMITS.nextActions,
       false,
     ),
@@ -364,24 +419,25 @@ export function applyDeltaPatch(
   narrative?: string,
 ): CheckpointDelta {
   const delta = emptyCheckpointDelta();
+  const itemLimit = CHECKPOINT_STRING_LIMITS.item;
   if (patch) {
     delta.decisions = capList(
-      normalizeStringArray(patch.decisions),
+      normalizeStringArray(patch.decisions, itemLimit),
       CHECKPOINT_DELTA_LIMITS.decisions,
       false,
     );
     delta.rejectedApproaches = capList(
-      normalizeStringArray(patch.rejectedApproaches),
+      normalizeStringArray(patch.rejectedApproaches, itemLimit),
       CHECKPOINT_DELTA_LIMITS.rejectedApproaches,
       false,
     );
     delta.importantEvents = capList(
-      normalizeStringArray(patch.importantEvents),
+      normalizeStringArray(patch.importantEvents, itemLimit),
       CHECKPOINT_DELTA_LIMITS.importantEvents,
       true,
     );
     delta.filesChanged = capList(
-      normalizeStringArray(patch.filesChanged),
+      normalizeStringArray(patch.filesChanged, itemLimit),
       CHECKPOINT_DELTA_LIMITS.filesChanged,
       false,
     );
@@ -392,14 +448,14 @@ export function applyDeltaPatch(
       testsNotRun: capList(verification.testsNotRun, CHECKPOINT_DELTA_LIMITS.verification, true),
     };
     delta.openQuestions = capList(
-      normalizeStringArray(patch.openQuestions),
+      normalizeStringArray(patch.openQuestions, itemLimit),
       CHECKPOINT_DELTA_LIMITS.openQuestions,
       false,
     );
   }
   if (narrative?.trim()) {
-    const event = narrative.trim();
-    if (!delta.importantEvents.includes(event)) delta.importantEvents.push(event);
+    const event = capCheckpointString(narrative, itemLimit);
+    if (event && !delta.importantEvents.includes(event)) delta.importantEvents.push(event);
     delta.importantEvents = capList(
       delta.importantEvents,
       CHECKPOINT_DELTA_LIMITS.importantEvents,

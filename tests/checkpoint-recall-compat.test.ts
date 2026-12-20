@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { runRecall } from "../src/core/recall-service.js";
 import { compile } from "../src/core/summarize.js";
 import {
+  renderCanonicalState,
   renderCheckpointCompactionSummary,
   renderCompactionIndicator,
 } from "../src/om/checkpoint/render.js";
@@ -12,6 +13,7 @@ import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
 import {
   emptyCheckpointDelta,
   emptyCheckpointState,
+  normalizeCheckpointDelta,
   OM_CHECKPOINT_RECORDED,
   type CheckpointRecord,
 } from "../src/om/checkpoint/types.js";
@@ -96,6 +98,83 @@ describe("checkpoint compaction recall compatibility", () => {
       expect(refs).toContain("#0 [user] historical oracle alpha");
       expect(refs).toContain("#1 [assistant] compat decision recall parsing beta");
       expect(refs).not.toContain("Invalid refs");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers collapsed and truncated checkpoint state by record id through recall", async () => {
+    const m0 = message("m0", "user", "first task");
+    const m1 = message("m1", "assistant", "first result");
+    const first = makeObserverCheckpoint({
+      entries: [m0, m1],
+      coverage: { coversFromId: "m0", coversUpToId: "m1", sourceEntryIds: ["m0", "m1"] },
+      state: {
+        ...emptyCheckpointState(),
+        objective: "RECOVER_OBJECTIVE_TAIL_TOKEN",
+        currentState: "RECOVER_STATE_TOKEN",
+        nextActions: ["RECOVER_NEXT_ACTION_TOKEN"],
+        constraints: ["RECOVER_CONSTRAINT_TOKEN"],
+      },
+      delta: normalizeCheckpointDelta({
+        decisions: ["RECOVER_DECISION_RATIONALE_TOKEN"],
+        rejectedApproaches: ["RECOVER_REJECTED_APPROACH_TOKEN"],
+        importantEvents: ["RECOVER_EVENT_TOKEN"],
+        filesChanged: ["src/recovered.ts"],
+        verification: {
+          testsPassed: ["RECOVER_TESTS_PASSED_TOKEN"],
+          testsFailed: [],
+          testsNotRun: ["RECOVER_TESTS_NOT_RUN_TOKEN"],
+        },
+        openQuestions: ["RECOVER_OPEN_QUESTION_TOKEN"],
+      }),
+    });
+    const m2 = message("m2", "user", "second task");
+    const second = makeObserverCheckpoint({
+      entries: [m0, m1, m2],
+      coverage: { coversFromId: "m2", coversUpToId: "m2", sourceEntryIds: ["m2"] },
+      state: {
+        ...emptyCheckpointState(),
+        objective:
+          "LATEST_OBJECTIVE_PREFIX_TOKEN " + "z".repeat(800) + " LATEST_OBJECTIVE_TAIL_TOKEN",
+      },
+      delta: emptyCheckpointDelta(),
+    });
+    const branch: Entry[] = [m0, m1, checkpointEntry(first), m2, checkpointEntry(second)];
+    const collapsed = renderCheckpointCompactionSummary({
+      entries: branch,
+      historyBudgetTokens: 1,
+    })!;
+    expect(collapsed).toContain(first.id);
+    expect(collapsed).toContain("recall");
+    const boundedState = renderCanonicalState([{ entry: branch[4]!, record: second, index: 4 }], {
+      maxTokens: 120,
+    });
+    expect(boundedState).toContain(second.id);
+    expect(boundedState).toContain("LATEST_OBJECTIVE_PREFIX_TOKEN");
+    expect(boundedState).not.toContain("LATEST_OBJECTIVE_TAIL_TOKEN");
+
+    const { dir, file } = sessionFile(branch);
+    try {
+      const ctx = {
+        sessionFile: file,
+        branchEntries: branch,
+        lineageEntryIds: new Set(["m0", "m1", "m2"]),
+        maxChars: 48_000,
+      };
+      const opened = await runRecall({ refs: [first.id] }, ctx);
+      expect(opened).toContain(`[Checkpoint Record ${first.id}]`);
+      expect(opened).toContain("RECOVER_OBJECTIVE_TAIL_TOKEN");
+      expect(opened).toContain("RECOVER_DECISION_RATIONALE_TOKEN");
+      expect(opened).toContain("RECOVER_REJECTED_APPROACH_TOKEN");
+      expect(opened).toContain("RECOVER_EVENT_TOKEN");
+      expect(opened).toContain("RECOVER_TESTS_PASSED_TOKEN");
+      expect(opened).toContain("RECOVER_TESTS_NOT_RUN_TOKEN");
+      expect(opened).toContain("RECOVER_OPEN_QUESTION_TOKEN");
+      expect(opened).toContain("src/recovered.ts");
+      expect(opened).not.toContain("Invalid refs");
+      const latest = await runRecall({ refs: [second.id] }, ctx);
+      expect(latest).toContain("LATEST_OBJECTIVE_TAIL_TOKEN");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

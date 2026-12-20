@@ -54,7 +54,7 @@ import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
 import { renderCheckpointCompactionSummary } from "../om/checkpoint/render.js";
 import { checkpointSummaryBudgetTokens, fitTextToTokens } from "../om/checkpoint/budget.js";
 import { collectCheckpointFileIndex } from "../om/checkpoint/files.js";
-import { uncoveredSourceEntries } from "../om/checkpoint/store.js";
+import { collectCheckpoints, uncoveredSourceEntries } from "../om/checkpoint/store.js";
 
 /**
  * Entries that belong to the provider-visible conversation tail. Distinct from
@@ -1013,6 +1013,28 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         checkpointSummaryMaxTokens,
         "[Summary truncated to token budget; inspect recall for full state and history.]",
       );
+    const hasCheckpointRecords = memoryEnabled && collectCheckpoints(checkpointEntries).length > 0;
+    const uncovered = hasCheckpointRecords && uncoveredSourceEntries(checkpointEntries).length > 0;
+    const rawVccFallback =
+      hasCheckpointRecords && uncovered
+        ? stripRecallNotes(stripOMContent(vccSummary)).trim() || vccSummary.trim()
+        : "";
+    const fallbackBudgetTokens = Math.max(1, Math.floor(checkpointSummaryMaxTokens * 0.3));
+    const fittedFallback = rawVccFallback
+      ? fitTextToTokens(
+          rawVccFallback,
+          fallbackBudgetTokens,
+          "[Fallback summary truncated to token budget; use recall for uncovered entries.]",
+        )
+      : "";
+    const fallbackBlock = fittedFallback ? `\n\n[Fallback Summary]\n${fittedFallback}` : "";
+    const fallbackBlockTokens = fallbackBlock ? estimateStringTokens(fallbackBlock) : 0;
+    // Reserve the fallback's budget before rendering the checkpoint section so
+    // a near-budget checkpoint can never prefix-truncate the uncovered tail away.
+    const checkpointSectionBudget = Math.max(
+      1,
+      checkpointSummaryMaxTokens - fallbackBlockTokens - (fallbackBlock ? 2 : 0),
+    );
     const renderCheckpoint = (mode: "replace" | "append") =>
       renderCheckpointCompactionSummary({
         entries: checkpointEntries,
@@ -1023,20 +1045,26 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         gitTags,
         fileIndex: checkpointFileIndex,
         files: { mode },
-        maxSummaryTokens: checkpointSummaryMaxTokens,
+        maxSummaryTokens: checkpointSectionBudget,
       });
-    let checkpointSummary = memoryEnabled ? renderCheckpoint("replace") : undefined;
-    const uncovered = memoryEnabled ? uncoveredSourceEntries(checkpointEntries).length > 0 : false;
-    const vccFallback =
-      checkpointSummary && uncovered
-        ? stripRecallNotes(stripOMContent(vccSummary)).trim() || vccSummary.trim()
-        : "";
     const withFallback = (summary: string | undefined): string | undefined => {
-      const combined =
-        summary && vccFallback ? `${summary}\n\n[Fallback Summary]\n${vccFallback}` : summary;
-      return combined && memoryEnabled ? capRenderedSummary(combined) : combined;
+      if (!summary) return summary;
+      if (!memoryEnabled) return fallbackBlock ? `${summary}${fallbackBlock}` : summary;
+      if (!fallbackBlock) return capRenderedSummary(summary);
+      const combined = `${summary}${fallbackBlock}`;
+      if (estimateStringTokens(combined) <= checkpointSummaryMaxTokens) return combined;
+      const checkpointBudget = Math.max(
+        1,
+        checkpointSummaryMaxTokens - estimateStringTokens(fallbackBlock),
+      );
+      const boundedCheckpoint = fitTextToTokens(
+        summary,
+        checkpointBudget,
+        "[Summary truncated to token budget; inspect recall for full state, history, and repository facts.]",
+      );
+      return `${boundedCheckpoint}${fallbackBlock}`;
     };
-    checkpointSummary = withFallback(checkpointSummary);
+    let checkpointSummary = memoryEnabled ? withFallback(renderCheckpoint("replace")) : undefined;
     const appendCheckpointSummary =
       memoryEnabled && omRuntime.config.compactionSummaryMode === "append"
         ? withFallback(renderCheckpoint("append"))

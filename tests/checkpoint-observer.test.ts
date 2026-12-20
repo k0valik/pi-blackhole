@@ -3,6 +3,7 @@ import {
   runCheckpointObserverAgent,
   type CheckpointObserverAgentArgs,
 } from "../src/om/checkpoint/observer.js";
+import { RecordCheckpointSchema } from "../src/om/checkpoint/prompt.js";
 
 function fakeAgentLoop(
   handler: (prompts: any[], context: any, config: any) => Promise<void> | void,
@@ -89,6 +90,30 @@ describe("runCheckpointObserverAgent", () => {
     await expect(runCheckpointObserverAgent({ ...baseArgs, agentLoop: loop })).rejects.toThrow(
       /record_checkpoint was not called/,
     );
+  });
+
+  it("rejects a record_checkpoint call that omits explicit complete", async () => {
+    expect((RecordCheckpointSchema as any).required).toContain("complete");
+    let ack = "";
+    const loop = fakeAgentLoop(async (_prompts, context) => {
+      const result = await context.tools[0].execute("tool-missing", {
+        ...fullCheckpoint(),
+        complete: undefined,
+      });
+      ack = String(result.content?.[0]?.text ?? "");
+    });
+    await expect(runCheckpointObserverAgent({ ...baseArgs, agentLoop: loop })).rejects.toThrow(
+      /record_checkpoint was not called/,
+    );
+    expect(ack).toContain("complete");
+  });
+
+  it("preserves complete=false for partial coverage", async () => {
+    const loop = fakeAgentLoop(async (_prompts, context) => {
+      await context.tools[0].execute("tool-partial", fullCheckpoint({ complete: false }));
+    });
+    const result = await runCheckpointObserverAgent({ ...baseArgs, agentLoop: loop });
+    expect(result.complete).toBe(false);
   });
 
   it("rejects a call whose sourceEntryIds are all unknown", async () => {

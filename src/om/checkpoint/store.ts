@@ -9,11 +9,15 @@ import { measureContextUsage, type ContextUsageMeasurement } from "../context-ac
 import type { CompactThresholdConfig, SessionWindowConfig } from "../model-budget.js";
 import { hashId } from "../ids.js";
 import {
+  CHECKPOINT_STRING_LIMITS,
   OM_CHECKPOINT_RECORDED,
   applyDeltaPatch,
   applyStatePatch,
+  capCheckpointString,
   emptyCheckpointState,
   isCheckpointRecord,
+  normalizeCheckpointDelta,
+  normalizeCheckpointState,
   type CheckpointRecord,
   type PendingSelfCompact,
 } from "./types.js";
@@ -61,6 +65,12 @@ export function collectCheckpoints(entries: Entry[]): StoredCheckpoint[] {
 export function latestCheckpoint(entries: Entry[]): StoredCheckpoint | undefined {
   const all = collectCheckpoints(entries);
   return all.length > 0 ? all[all.length - 1] : undefined;
+}
+
+export function findCheckpointById(entries: Entry[], id: string): StoredCheckpoint | undefined {
+  const wanted = id.trim().toLowerCase();
+  if (!wanted) return undefined;
+  return collectCheckpoints(entries).find((item) => item.record.id.toLowerCase() === wanted);
 }
 
 export function checkpointsSinceLastCompaction(entries: Entry[]): StoredCheckpoint[] {
@@ -211,8 +221,13 @@ export function buildAgentCheckpoint(
     uncovered.length > 0
       ? sourceEntryIds[sourceEntryIds.length - 1]!
       : previous!.record.coversUpToId;
-  const state = applyStatePatch(previous?.record.state ?? emptyCheckpointState(), pending.state);
-  const delta = applyDeltaPatch(pending.delta, pending.summary);
+  const state = normalizeCheckpointState(
+    applyStatePatch(previous?.record.state ?? emptyCheckpointState(), pending.state),
+  );
+  const narrative = pending.summary
+    ? capCheckpointString(pending.summary, CHECKPOINT_STRING_LIMITS.narrative)
+    : undefined;
+  const delta = applyDeltaPatch(pending.delta, narrative);
   const createdAt = new Date().toISOString();
   const base = {
     version: 1 as const,
@@ -225,7 +240,7 @@ export function buildAgentCheckpoint(
     sourceEntryIds,
     state,
     delta,
-    narrative: pending.summary,
+    ...(narrative ? { narrative } : {}),
   };
   const id = hashId(JSON.stringify({ ...base, id: pending.id }));
   return { ...base, id };
@@ -251,8 +266,8 @@ export function makeObserverCheckpoint(args: {
     coversFromId: args.coverage.coversFromId,
     coversUpToId: args.coverage.coversUpToId,
     sourceEntryIds: args.coverage.sourceEntryIds,
-    state: args.state,
-    delta: args.delta,
+    state: normalizeCheckpointState(args.state),
+    delta: normalizeCheckpointDelta(args.delta),
     ...(args.model ? { model: args.model } : {}),
     ...(args.thinking ? { thinking: args.thinking } : {}),
   };

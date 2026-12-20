@@ -18,7 +18,7 @@ import {
   uncoveredSourceEntries,
 } from "./checkpoint/store.js";
 import { ensureCheckpointCoverageBeforeCompaction } from "./checkpoint/observer.js";
-import { OM_CHECKPOINT_RECORDED } from "./checkpoint/types.js";
+import { OM_CHECKPOINT_RECORDED, type PendingSelfCompact } from "./checkpoint/types.js";
 /** User-facing tail for the adapter-unavailable warning. The settled
  * (agent_end) fallback is viable for persisted sessions, but doomed for
  * non-persisted ones — their parent disposes them right after agent_end
@@ -242,6 +242,17 @@ async function handleTurnEnd(
   if (pendingSelfCompact && pendingSelfCompact.sessionId === sessionId) {
     const hasUI = ctx.hasUI;
     const ui = ctx.ui;
+    if (
+      typeof ctx.sessionManager?.getBranch === "function" &&
+      !pendingBranchMatches(pendingSelfCompact, ctx.sessionManager.getBranch() as Entry[])
+    ) {
+      runtime.pendingSelfCompact = undefined;
+      dbg("self_compact.cancelled", {
+        id: pendingSelfCompact.id,
+        reason: "branch_changed",
+      });
+      return;
+    }
     if (ctx.signal?.aborted === true) {
       runtime.pendingSelfCompact = undefined;
       dbg("self_compact.cancelled", {
@@ -285,6 +296,14 @@ async function handleTurnEnd(
         }
       }
       const entries = ctx.sessionManager.getBranch() as Entry[];
+      if (!pendingBranchMatches(pendingSelfCompact, entries)) {
+        runtime.pendingSelfCompact = undefined;
+        dbg("self_compact.cancelled", {
+          id: pendingSelfCompact.id,
+          reason: "branch_changed",
+        });
+        return;
+      }
       if (!pendingSelfCompact.checkpointRecorded) {
         const checkpoint = buildAgentCheckpoint(entries, pendingSelfCompact);
         if (!checkpoint) {
@@ -555,6 +574,12 @@ async function handleTurnEnd(
       }
     },
   });
+}
+
+function pendingBranchMatches(pending: PendingSelfCompact, entries: Entry[]): boolean {
+  if (!pending.branchEntryIds) return true;
+  if (entries.length < pending.branchEntryIds.length) return false;
+  return pending.branchEntryIds.every((id, index) => entries[index]?.id === id);
 }
 
 function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime): void {

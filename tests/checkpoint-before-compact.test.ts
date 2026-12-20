@@ -188,6 +188,25 @@ describe("checkpoint summary integration in before-compact", () => {
     expect(summary).toContain("The conversation before this point has been compacted");
   });
 
+  it("reserves budget so the uncovered-tail fallback survives a near-cap checkpoint", () => {
+    const { invoke } = createHarness({
+      checkpointSummaryMaxTokens: 300,
+      compactAfterTokens: 1_000_000,
+    });
+    const m1 = msg("m1", "user", "work on parser");
+    const cp = checkpointFor([m1], "m1");
+    (cp.data as any).state.currentState = "x".repeat(1_500);
+    const m2 = msg("m2", "user", "continue with tests");
+    const m3 = msg("m3", "assistant", "working on fallback sentinel");
+    const result = invoke([m1, cp, m2, m3], {
+      previousSummary: "[Session Goal]\n- UNIQUE_FALLBACK_SENTINEL_7f3a",
+    });
+    expect(result.compaction).toBeDefined();
+    const summary: string = result.compaction.summary;
+    expect(summary).toContain("[Fallback Summary]");
+    expect(summary).toContain("UNIQUE_FALLBACK_SENTINEL_7f3a");
+  });
+
   it("appends the VCC fallback when checkpoints do not cover the tail", () => {
     const { invoke } = createHarness();
     const { m1, m2, m3, m4 } = fourMessages();

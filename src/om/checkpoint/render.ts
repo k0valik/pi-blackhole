@@ -44,14 +44,12 @@ function renderListField(label: string, values: readonly string[]): string[] {
   return values.length > 0 ? [`${label}:`, ...values.map((value) => `- ${value}`)] : [];
 }
 
-export function renderCanonicalState(
-  records: readonly StoredCheckpoint[],
+function renderCanonicalStateText(
+  record: CheckpointRecord,
   options: { maxTokens?: number } = {},
 ): string {
-  const latest = records.at(-1);
-  if (!latest) return "";
-  const state = latest.record.state;
-  const lines: string[] = ["[Session State]"];
+  const state = record.state;
+  const lines: string[] = ["[Session State]", `Checkpoint record: ${record.id}`];
   const body: string[] = [];
   if (state.objective) body.push(`Objective: ${state.objective}`);
   if (state.currentState) body.push(`Current state: ${state.currentState}`);
@@ -70,7 +68,7 @@ export function renderCanonicalState(
       ? fitTextToTokens(
           emptyText,
           options.maxTokens,
-          "[Session state truncated to token budget; use recall for full detail.]",
+          `[Session state truncated to token budget; recall ${record.id} for full state.]`,
         )
       : emptyText;
   }
@@ -83,17 +81,28 @@ export function renderCanonicalState(
     ? fitTextToTokens(
         text,
         options.maxTokens,
-        "[Session state truncated to token budget; use recall for full detail.]",
+        `[Session state truncated to token budget; recall ${record.id} for full state.]`,
       )
     : text;
 }
 
+export function renderCanonicalState(
+  records: readonly StoredCheckpoint[],
+  options: { maxTokens?: number } = {},
+): string {
+  const latest = records.at(-1);
+  return latest ? renderCanonicalStateText(latest.record, options) : "";
+}
+
 /** Compact state+deltas block for the checkpoint observer prompt. */
-export function renderObserverPreamble(entries: Entry[]): string {
+export function renderObserverPreamble(
+  entries: Entry[],
+  options: { maxTokens?: number } = {},
+): string {
   const records = collectCheckpoints(entries);
   if (records.length === 0) return "No previous checkpoint state exists.";
   const latest = records.at(-1)!;
-  const stateLines = renderCanonicalState([latest]);
+  const stateLines = renderCanonicalStateText(latest.record);
   const recent = records.slice(-3);
   const history: string[] = [];
   for (const item of recent) {
@@ -102,9 +111,19 @@ export function renderObserverPreamble(entries: Entry[]): string {
       history.push(`Checkpoint ${item.record.sequence} (${item.record.source}):`, ...delta);
     }
   }
-  return [stateLines, ...(history.length > 0 ? ["", "Recent checkpoint deltas:", ...history] : [])]
+  const full = [
+    stateLines,
+    ...(history.length > 0 ? ["", "Recent checkpoint deltas:", ...history] : []),
+  ]
     .join("\n")
     .trim();
+  if (options.maxTokens === undefined) return full;
+  if (!Number.isFinite(options.maxTokens) || options.maxTokens <= 0) return "";
+  return fitTextToTokens(
+    full,
+    Math.floor(options.maxTokens),
+    `[Observer preamble truncated to token budget; recall ${latest.record.id} or another checkpoint record id for full state/history.]`,
+  );
 }
 
 function renderDeltaLines(record: CheckpointRecord): string[] {
@@ -131,9 +150,52 @@ function renderHistoryBlock(
 ): string {
   const anchor = anchorFor(item.record, context);
   const anchorSuffix = anchor ? ` @ ${anchor}` : "";
-  const head = `### Checkpoint ${item.record.sequence} (${item.record.source})${anchorSuffix}`;
+  const head = `### Checkpoint ${item.record.sequence} (${item.record.source})${anchorSuffix} [record ${item.record.id}]`;
   const lines = renderDeltaLines(item.record);
   return [head, ...(lines.length > 0 ? lines : ["- (no delta recorded)"])].join("\n");
+}
+
+const MAX_COLLAPSED_RECALL_IDS = 24;
+
+function listCheckpointRecordIds(ids: readonly string[]): string {
+  if (ids.length <= MAX_COLLAPSED_RECALL_IDS) return ids.join(", ");
+  const half = Math.floor(MAX_COLLAPSED_RECALL_IDS / 2);
+  return [...ids.slice(0, half), "…", ...ids.slice(-half)].join(", ");
+}
+
+function renderFullDeltaLines(record: CheckpointRecord): string[] {
+  const delta = record.delta;
+  const lines: string[] = [];
+  if (record.narrative?.trim()) lines.push(`- Narrative: ${record.narrative.trim()}`);
+  lines.push(...bulletLines("Decisions", delta.decisions));
+  lines.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
+  lines.push(...bulletLines("Important events", delta.importantEvents));
+  lines.push(...bulletLines("Files changed", delta.filesChanged));
+  const v = delta.verification;
+  lines.push(...bulletLines("Tests passed", v.testsPassed));
+  lines.push(...bulletLines("Tests failed", v.testsFailed));
+  lines.push(...bulletLines("Tests not run", v.testsNotRun));
+  lines.push(...bulletLines("Open questions", delta.openQuestions));
+  return lines;
+}
+
+/** Full persisted checkpoint record body for supported recall lookups. */
+export function renderCheckpointRecord(
+  record: CheckpointRecord,
+  context?: CheckpointRenderContext,
+): string {
+  const anchor = anchorFor(record, context);
+  return [
+    `[Checkpoint Record ${record.id}]`,
+    `Checkpoint ${record.sequence} (${record.source}), cycle ${record.cycle}, created ${record.createdAt}`,
+    `Covers: ${record.coversFromId}..${record.coversUpToId}${anchor ? ` @ ${anchor}` : ""}`,
+    `Source entries: ${record.sourceEntryIds.length}${anchor ? ` @ ${anchor}` : ""}`,
+    "",
+    renderCanonicalStateText(record),
+    "",
+    "[Checkpoint Delta]",
+    ...renderFullDeltaLines(record),
+  ].join("\n");
 }
 
 function renderCollapsedHistory(
@@ -144,7 +206,7 @@ function renderCollapsedHistory(
   if (items.length === 0) return "";
   const lines = [
     "[Checkpoint History — collapsed]",
-    "Older checkpoints were collapsed to deterministic skeletons; use `recall` with the entry ids/anchors to inspect raw history.",
+    "Older checkpoints were collapsed to deterministic skeletons; use `recall` with a checkpoint record id or the entry ids/anchors to inspect full history.",
   ];
   const retained = Math.max(1, Math.floor(maxSkeletons));
   const omittedCount = Math.max(0, items.length - retained);
@@ -152,9 +214,10 @@ function renderCollapsedHistory(
     const older = items.slice(0, omittedCount);
     const first = older[0]!.record;
     const last = older[older.length - 1]!.record;
+    const recordIds = listCheckpointRecordIds(older.map((item) => item.record.id));
     lines.push(
       `- ${omittedCount} older checkpoint${omittedCount === 1 ? "" : "s"} collapsed to recall pointers ` +
-        `(${first.coversFromId}..${last.coversUpToId}).`,
+        `(${first.coversFromId}..${last.coversUpToId}; records: ${recordIds}).`,
     );
   }
   for (const item of items.slice(omittedCount)) {
@@ -176,7 +239,7 @@ function renderCollapsedHistory(
     }
     const suffix = highlightText.length > 0 ? ` — ${highlightText}` : "";
     lines.push(
-      `- Checkpoint ${record.sequence} (${record.source}, ${record.coversFromId}..${record.coversUpToId})${refs}${suffix}`,
+      `- Checkpoint ${record.sequence} (${record.source}, ${record.coversFromId}..${record.coversUpToId})${refs} [record ${record.id}]${suffix}`,
     );
   }
   return lines.join("\n");

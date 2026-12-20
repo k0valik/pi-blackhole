@@ -15,6 +15,7 @@ import {
 } from "../hooks/before-compact";
 import { readPendingState, clearPendingState, hasPendingData } from "../om/pending.js";
 import { nextCheckpointDue } from "../om/checkpoint/store.js";
+import { observerSpacingForTrigger } from "../om/checkpoint/trigger.js";
 import { runCheckpointObserverPass } from "../om/checkpoint/observer.js";
 import type { Entry } from "../om/ledger/types.js";
 import {
@@ -211,7 +212,9 @@ export const registerPiVccCommand = (pi: ExtensionAPI, runtime: Runtime) => {
         typeof (runtime as any).resolveModel === "function"
       ) {
         const entries = ctx.sessionManager.getBranch() as Entry[];
-        const due = nextCheckpointDue(entries, runtime.config, ctx.model);
+        const due = nextCheckpointDue(entries, runtime.config, ctx.model, {
+          observerSpacingTokens: observerSpacingForTrigger(runtime, entries, ctx.model),
+        });
         if (due.due) {
           await runCheckpointObserverPass(pi, runtime, ctx as any);
           await waitForActiveObserverGrace();

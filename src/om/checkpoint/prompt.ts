@@ -91,7 +91,10 @@ export const RecordCheckpointSchema = Type.Object({
   state: CheckpointStateSchema,
   delta: CheckpointDeltaSchema,
   sourceEntryIds: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
-  complete: Type.Optional(Type.Boolean()),
+  complete: Type.Boolean({
+    description:
+      "Required explicit coverage flag: true only after considering the entire delivered chunk, false for a cited contiguous head prefix.",
+  }),
 });
 
 export type RecordCheckpointArgs = Static<typeof RecordCheckpointSchema>;

@@ -45,6 +45,7 @@ function emptyTouchCounts(): FileTouchCounts {
 type FileMove = {
   from: string;
   to: string;
+  order: number;
 };
 
 type FileTrackingAction =
@@ -55,6 +56,7 @@ type TrackedTouchRecord = {
   path: string;
   operation: FileTouchOperation;
   timestamp: number;
+  order: number;
 };
 
 type ParsedRootPrefixedPath = {
@@ -370,15 +372,22 @@ function resolveCanonicalPath(
     : normalizedRelativePath;
 }
 
-function resolveMoveRedirect(pathValue: string, redirects: Map<string, string>): string {
+function resolveMoveRedirect(
+  pathValue: string,
+  moves: readonly FileMove[],
+  touchOrder: number,
+): string {
   let current = pathValue;
-  const seen = new Set<string>();
-
-  while (redirects.has(current) && !seen.has(current)) {
-    seen.add(current);
-    current = redirects.get(current) ?? current;
+  const seen = new Set<string>([current]);
+  for (const move of moves) {
+    // A move redirects touches that happened before it. Touches after the
+    // move refer to the current path (e.g. the old path recreated after a move).
+    if (move.order <= touchOrder) continue;
+    if (move.from === current && !seen.has(move.to)) {
+      seen.add(move.to);
+      current = move.to;
+    }
   }
-
   return current;
 }
 
@@ -1301,6 +1310,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
 
   const touches: TrackedTouchRecord[] = [];
   const moves: FileMove[] = [];
+  let eventOrder = 0;
 
   const pushActions = (
     actions: FileTrackingAction[] | undefined,
@@ -1310,12 +1320,20 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
     if (!actions || actions.length === 0) return;
     for (const action of actions) {
       if (action.kind === "move") {
-        moves.push({ from: action.from, to: action.to });
-        touches.push({ path: action.to, operation: "move", timestamp });
+        eventOrder += 1;
+        moves.push({ from: action.from, to: action.to, order: eventOrder });
+        eventOrder += 1;
+        touches.push({ path: action.to, operation: "move", timestamp, order: eventOrder });
         continue;
       }
       if (skipEdit && action.operation === "edit") continue;
-      touches.push({ path: action.path, operation: action.operation, timestamp });
+      eventOrder += 1;
+      touches.push({
+        path: action.path,
+        operation: action.operation,
+        timestamp,
+        order: eventOrder,
+      });
     }
   };
 
@@ -1396,12 +1414,12 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
   );
   const sortedRootKeys = [...rootMappings.keys()].sort((left, right) => right.length - left.length);
 
-  const redirects = new Map<string, string>();
+  const normalizedMoves: FileMove[] = [];
   for (const move of moves) {
     const fromPath = normalizeTrackedPath(move.from, rootMappings, currentRoot, sortedRootKeys);
     const toPath = normalizeTrackedPath(move.to, rootMappings, currentRoot, sortedRootKeys);
     if (fromPath && toPath && fromPath !== toPath) {
-      redirects.set(fromPath, toPath);
+      normalizedMoves.push({ from: fromPath, to: toPath, order: move.order });
     }
   }
 
@@ -1425,7 +1443,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       currentRoot,
       sortedRootKeys,
     );
-    const canonicalPath = resolveMoveRedirect(normalizedPath, redirects);
+    const canonicalPath = resolveMoveRedirect(normalizedPath, normalizedMoves, touch.order);
     if (!canonicalPath) {
       continue;
     }

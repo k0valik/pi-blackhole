@@ -49,6 +49,8 @@ import {
 } from "../om/ledger/index.js";
 import { supersededIds } from "../om/ledger/types.js";
 import { renderRecallSourceEntries } from "../om/serialize.js";
+import { findCheckpointById } from "../om/checkpoint/store.js";
+import { renderCheckpointRecord } from "../om/checkpoint/render.js";
 import {
   clipBody,
   findObservationsForEntryIds,
@@ -367,6 +369,24 @@ async function resolveRefs(
     }
     const result = recallMemorySources(branchEntries, memoryId);
     if (result.status === "not_found") {
+      if (ref.kind === "memory-hex") {
+        const checkpoint = findCheckpointById(branchEntries, memoryId);
+        if (checkpoint) {
+          const full = renderCheckpointRecord(checkpoint.record, {
+            indexByEntryId,
+            lineageEntryIds: context.lineageEntryIds,
+          });
+          const budget =
+            context.maxChars && context.maxChars > 0 ? Math.max(1_000, context.maxChars - 400) : 0;
+          blocks.push({
+            kind: "memory",
+            body: budget > 0 && full.length > budget ? clip(full, budget) : full,
+          });
+          validCount++;
+          visibleCount++;
+          continue;
+        }
+      }
       invalidRefs.push(`${ref.raw} (not found on active lineage)`);
       continue;
     }

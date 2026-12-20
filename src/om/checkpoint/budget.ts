@@ -23,6 +23,17 @@ export const OBSERVER_SAFETY_MARGIN_TOKENS = WORKER_SAFETY_MARGIN_TOKENS;
 export const OBSERVER_MIN_OUTPUT_ALLOWANCE_TOKENS = MIN_WORKER_OUTPUT_ALLOWANCE_TOKENS;
 /** Floor for observer chunk fitting when enough budget exists. */
 export const OBSERVER_MIN_CHUNK_TOKENS = 512;
+/** Hard cap for the rendered prior-state preamble in observer prompts. */
+export const MAX_OBSERVER_PREAMBLE_TOKENS = 8_000;
+
+/** Deterministically cap the prior-state preamble while reserving chunk room. */
+export function boundedObserverPreambleTokens(usableWithoutPreamble: number): number {
+  if (!Number.isFinite(usableWithoutPreamble) || usableWithoutPreamble <= 0) return 1;
+  return Math.max(
+    1,
+    Math.min(MAX_OBSERVER_PREAMBLE_TOKENS, Math.floor(usableWithoutPreamble * 0.35)),
+  );
+}
 
 /** Rendered checkpoint summary budget relative to the effective threshold. */
 export const CHECKPOINT_SUMMARY_BUDGET_FRACTION = 0.12;

@@ -190,6 +190,51 @@ describe("runCheckpointObserverPass", () => {
     expect(appended).toHaveLength(1);
   });
 
+  it("bounds an oversized prior checkpoint so a smaller observer window still processes source", async () => {
+    const a = messageEntry("a", 40);
+    const b = messageEntry("b", 40);
+    const prior = makeObserverCheckpoint({
+      entries: [a],
+      coverage: { coversFromId: "a", coversUpToId: "a", sourceEntryIds: ["a"] },
+      state: {
+        objective: "O".repeat(80_000),
+        currentState: "S".repeat(80_000),
+        completed: ["C".repeat(80_000)],
+        inProgress: [],
+        blocked: [],
+        nextActions: ["N".repeat(80_000)],
+        constraints: ["K".repeat(80_000)],
+      },
+      delta: { ...emptyCheckpointDelta(), decisions: ["D".repeat(80_000)] },
+    });
+    // Simulate a legacy persisted oversized record that predates creation caps.
+    prior.state.objective = "O".repeat(80_000);
+    prior.state.currentState = "S".repeat(80_000);
+    const entries: Entry[] = [
+      a,
+      { type: "custom", id: "cp-big", customType: OM_CHECKPOINT_RECORDED, data: prior },
+      b,
+    ];
+    const small = {
+      ok: true as const,
+      source: "candidate" as const,
+      candidateConfig: { provider: "test", id: "small" },
+      model: { provider: "test", id: "small", contextWindow: 12_000 },
+      apiKey: "key",
+    };
+    const { pi, runtime, ctx, appended } = makeEnv(entries, [small]);
+    const runAgent = vi.fn(async (args: any) => ({
+      state,
+      delta,
+      sourceEntryIds: [args.allowedSourceEntryIds[0]],
+      complete: true,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(runAgent).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+  });
+
   it("commits only the cited head prefix when the agent marks the chunk incomplete", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended } = makeEnv(entries);

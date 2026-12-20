@@ -3,7 +3,7 @@
  *
  * Only leading refs are split out of a query. Once a non-ref token starts,
  * the rest is search text. Refs accept entries, ranges, drill-downs, sticky
- * memory aliases, and native 12-hex memory ids.
+ * memory aliases, and native 12-hex memory/checkpoint record ids.
  */
 import { parseDrillDown } from "./drill-down.js";
 

@@ -97,6 +97,7 @@ describe("self_compact tool", () => {
       sessionId: "session-1",
       summary: "finished parser fix",
       reason: "context",
+      branchEntryIds: ["big"],
     });
     const pendingId = runtime.pendingSelfCompact.id;
     const second = await call(tool, { summary: "different summary" }, ctx);
@@ -201,7 +202,7 @@ describe("self_compact tool", () => {
     expect(runtime.pendingSelfCompact).toBeUndefined();
   });
 
-  it("rejects when no new source content exists since the latest checkpoint", async () => {
+  it("accepts a handoff when a background observer already covered the latest source", async () => {
     const a = messageEntry("a", 4000);
     const record = makeObserverCheckpoint({
       entries: [a],
@@ -212,6 +213,36 @@ describe("self_compact tool", () => {
     const entries: Entry[] = [
       a,
       { type: "custom", id: "cp-1", customType: OM_CHECKPOINT_RECORDED, data: record },
+    ];
+    const { tool, ctx, runtime } = setup(entries);
+    const result = await call(
+      tool,
+      { summary: "final handoff", state: { nextActions: ["ship it"] } },
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact).toMatchObject({
+      summary: "final handoff",
+      state: { nextActions: ["ship it"] },
+      branchEntryIds: ["a", "cp-1"],
+    });
+    const duplicate = await call(tool, { summary: "other" }, ctx);
+    expect(duplicate.details).toMatchObject({
+      accepted: true,
+      idempotent: true,
+      id: runtime.pendingSelfCompact.id,
+    });
+  });
+
+  it("still rejects no-new-content work when no checkpoint exists yet", async () => {
+    const entries: Entry[] = [
+      {
+        type: "compaction",
+        id: "comp-1",
+        timestamp: "2026-12-19T10:00:00.000Z",
+        summary: "already compacted",
+        firstKeptEntryId: "a",
+      },
     ];
     const { tool, ctx, runtime } = setup(entries);
     const result = await call(tool, { summary: "handoff" }, ctx);

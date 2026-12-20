@@ -269,6 +269,18 @@ describe("checkpoint summary rendering", () => {
     expect(preamble).toContain("Checkpoint 1 (observer):");
     expect(renderObserverPreamble([a])).toBe("No previous checkpoint state exists.");
   });
+
+  it("bounds the observer preamble and emits an omission marker", () => {
+    const a = messageEntry("a");
+    const record = makeRecord([a], 1, "a");
+    (record.state as any).objective = "O".repeat(20_000);
+    (record.state as any).constraints = ["C".repeat(20_000)];
+    const entries: Entry[] = [a, checkpointEntry(record)];
+    const preamble = renderObserverPreamble(entries, { maxTokens: 120 });
+    expect(estimateStringTokens(preamble)).toBeLessThanOrEqual(120);
+    expect(preamble).toContain("truncated");
+    expect(preamble).toContain("recall");
+  });
 });
 
 describe("checkpoint summary bounds", () => {
@@ -328,6 +340,7 @@ describe("checkpoint summary bounds", () => {
     });
     expect(estimateStringTokens(bounded)).toBeLessThanOrEqual(140);
     expect(bounded).toContain("truncated");
+    expect(bounded).toContain(record.id);
     const text = renderCheckpointCompactionSummary({
       entries,
       maxSummaryTokens: 400,
