@@ -9,6 +9,7 @@
 import { collectActiveSegments } from "../../core/compaction-chain.js";
 import { formatSourceAnchors } from "../../core/source-anchors.js";
 import { estimateStringTokens } from "../tokens.js";
+import { fitTextToTokens } from "./budget.js";
 import type { Entry } from "../ledger/types.js";
 import { buildDeterministicAppendix } from "./deterministic.js";
 import { parseSummaryFilePaths, type DeterministicFileIndex } from "./files.js";
@@ -16,6 +17,8 @@ import { collectCheckpoints, type StoredCheckpoint } from "./store.js";
 import type { CheckpointRecord } from "./types.js";
 
 export const DEFAULT_HISTORY_BUDGET_TOKENS = 6_000;
+export const MAX_COLLAPSED_SKELETONS = 8;
+const MAX_COLLAPSED_HIGHLIGHT_CHARS = 600;
 
 export interface CheckpointRenderContext {
   indexByEntryId?: ReadonlyMap<string, number>;
@@ -41,7 +44,10 @@ function renderListField(label: string, values: readonly string[]): string[] {
   return values.length > 0 ? [`${label}:`, ...values.map((value) => `- ${value}`)] : [];
 }
 
-export function renderCanonicalState(records: readonly StoredCheckpoint[]): string {
+export function renderCanonicalState(
+  records: readonly StoredCheckpoint[],
+  options: { maxTokens?: number } = {},
+): string {
   const latest = records.at(-1);
   if (!latest) return "";
   const state = latest.record.state;
@@ -59,13 +65,27 @@ export function renderCanonicalState(records: readonly StoredCheckpoint[]): stri
   body.push(...renderListField("Completed", state.completed));
   if (body.length === 0) {
     lines.push("No state recorded yet.");
-    return lines.join("\n");
+    const emptyText = lines.join("\n");
+    return options.maxTokens
+      ? fitTextToTokens(
+          emptyText,
+          options.maxTokens,
+          "[Session state truncated to token budget; use recall for full detail.]",
+        )
+      : emptyText;
   }
   lines.push(
     "Handoff: Continue from Next actions; inspect code/git or use recall for details not repeated here.",
   );
   lines.push(...body);
-  return lines.join("\n");
+  const text = lines.join("\n");
+  return options.maxTokens
+    ? fitTextToTokens(
+        text,
+        options.maxTokens,
+        "[Session state truncated to token budget; use recall for full detail.]",
+      )
+    : text;
 }
 
 /** Compact state+deltas block for the checkpoint observer prompt. */
@@ -119,13 +139,25 @@ function renderHistoryBlock(
 function renderCollapsedHistory(
   items: readonly StoredCheckpoint[],
   context: CheckpointRenderContext | undefined,
+  maxSkeletons: number = MAX_COLLAPSED_SKELETONS,
 ): string {
   if (items.length === 0) return "";
   const lines = [
     "[Checkpoint History — collapsed]",
     "Older checkpoints were collapsed to deterministic skeletons; use `recall` with the entry ids/anchors to inspect raw history.",
   ];
-  for (const item of items) {
+  const retained = Math.max(1, Math.floor(maxSkeletons));
+  const omittedCount = Math.max(0, items.length - retained);
+  if (omittedCount > 0) {
+    const older = items.slice(0, omittedCount);
+    const first = older[0]!.record;
+    const last = older[older.length - 1]!.record;
+    lines.push(
+      `- ${omittedCount} older checkpoint${omittedCount === 1 ? "" : "s"} collapsed to recall pointers ` +
+        `(${first.coversFromId}..${last.coversUpToId}).`,
+    );
+  }
+  for (const item of items.slice(omittedCount)) {
     const record = item.record;
     const anchor = anchorFor(record, context);
     const refs = anchor
@@ -138,7 +170,11 @@ function renderCollapsedHistory(
       ...record.delta.decisions.slice(0, 3),
       ...record.delta.rejectedApproaches.slice(0, 2),
     ];
-    const suffix = highlights.length > 0 ? ` — ${highlights.join("; ")}` : "";
+    let highlightText = highlights.join("; ");
+    if (highlightText.length > MAX_COLLAPSED_HIGHLIGHT_CHARS) {
+      highlightText = `${highlightText.slice(0, MAX_COLLAPSED_HIGHLIGHT_CHARS)}…`;
+    }
+    const suffix = highlightText.length > 0 ? ` — ${highlightText}` : "";
     lines.push(
       `- Checkpoint ${record.sequence} (${record.source}, ${record.coversFromId}..${record.coversUpToId})${refs}${suffix}`,
     );
@@ -194,6 +230,8 @@ export interface RenderCompactionSummaryInput {
     maxAnchors?: number;
   };
   historyBudgetTokens?: number;
+  /** Total rendered summary cap; sections are budgeted deterministically. */
+  maxSummaryTokens?: number;
   /** 1-based ordinal of the compaction being rendered; defaults to prior + 1. */
   compactionNumber?: number;
 }
@@ -277,10 +315,24 @@ export function renderCheckpointCompactionSummary(
   const files = input.files ?? {};
   const previousFilePaths =
     files.previousVisiblePaths ?? previousVisiblePathsFromBranch(input.entries);
+  const maxSummaryTokens =
+    typeof input.maxSummaryTokens === "number" &&
+    Number.isFinite(input.maxSummaryTokens) &&
+    input.maxSummaryTokens > 0
+      ? Math.floor(input.maxSummaryTokens)
+      : undefined;
+  const historyBudget =
+    input.historyBudgetTokens ??
+    (maxSummaryTokens
+      ? Math.max(250, Math.floor(maxSummaryTokens * 0.2))
+      : DEFAULT_HISTORY_BUDGET_TOKENS);
+  const stateBudget = maxSummaryTokens
+    ? Math.max(300, Math.floor(maxSummaryTokens * 0.45))
+    : undefined;
   const sections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
-    renderCanonicalState(records),
-    renderCheckpointHistory(records, context, input.historyBudgetTokens),
+    renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
+    renderCheckpointHistory(records, context, historyBudget),
     buildDeterministicAppendix({
       cwd: input.cwd,
       vccSummary: input.vccSummary,
@@ -296,5 +348,12 @@ export function renderCheckpointCompactionSummary(
       fileMaxAnchors: files.maxAnchors,
     }),
   ].filter((section) => section.trim().length > 0);
-  return sections.join("\n\n");
+  const text = sections.join("\n\n");
+  return maxSummaryTokens
+    ? fitTextToTokens(
+        text,
+        maxSummaryTokens,
+        "[Summary truncated to token budget; inspect recall for full state, history, and repository facts.]",
+      )
+    : text;
 }

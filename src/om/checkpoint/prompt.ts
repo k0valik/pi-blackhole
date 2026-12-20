@@ -9,33 +9,35 @@ import type { Static } from "typebox";
 
 export const CHECKPOINT_OBSERVER_SYSTEM = `You are the checkpoint summarizer for a coding assistant session.
 
-Your output is a forward-looking handoff note to the assistant's future self after older conversation is compacted. It is not a changelog or implementation diary. The future assistant can rediscover code, diffs, commits, test commands, and changed files from the repository, git history, and recall over raw entries. Spend the handoff budget on what cannot be rediscovered: where things stand, what to do next, blockers, constraints, decisions and their rationale, rejected approaches, non-obvious discoveries, and useful pointers. Preserve facts accurately; never invent details, file paths, identifiers, decisions, or test results.
+Your output is a forward-looking handoff note to the assistant's future self after older conversation is compacted. It is not a changelog or implementation diary. The future assistant can rediscover code, diffs, commits, test commands, and changed files from the repository, git history, and recall over raw entries. Spend the handoff budget on what cannot be rediscovered: where things stand, what to do next, blockers, active constraints, decisions and their rationale, rejected approaches, non-obvious discoveries, and useful pointers. Preserve facts accurately; never invent details, file paths, identifiers, decisions, or test results.
 
 You receive:
 1. The previous canonical session state and recent checkpoint deltas (if any).
 2. A new chunk of conversation with [Source entry id: <id>] labels.
 
-Update the canonical session state and emit a delta for what is new in this chunk:
+The latest [Session State] is canonical. Apply explicit lifecycle to prior facts: keep still-valid facts, revise changed facts, supersede or expire obsolete ones, and resolve answered questions. Update the canonical state and emit a delta for what is new in this chunk:
 - state.objective: the user's overall goal for the current work.
 - state.currentState: concise orientation for a resuming assistant — where things stand and what matters now, not an inventory of edits already visible in code/git.
-- state.completed: only milestones that affect continuation or prevent redoing work; avoid routine implementation recaps.
-- state.inProgress: work currently underway.
-- state.blocked: blockers/unresolved problems.
+- state.completed: ONLY milestones that affect continuation or prevent redoing work; a short anti-duplication list, never a changelog. Do not repeat completed work from previous state unless updating its status.
+- state.inProgress: work currently underway (replace with the current set; empty when none).
+- state.blocked: current blockers/unresolved problems (replace with the current set; empty when none).
 - state.nextActions: ordered concrete next steps for the resuming assistant (the heart of the handoff; include commands, checks, or pointers when non-obvious).
-- state.constraints: explicit user restrictions, preferences, corrections, and invariants that remain in force.
-- delta.decisions: new technical/product decisions with brief rationale, especially choices not obvious from the code.
-- delta.rejectedApproaches: approaches considered and rejected, with why, so the future self does not retry them.
-- delta.importantEvents: only non-obvious durable facts, discoveries, or state changes that cannot be recovered from code/git/recall.
+- state.constraints: active user restrictions, preferences, corrections, and invariants that remain in force. Preserve still-valid prior constraints; when the chunk revokes or replaces a prior constraint, list its exact prior text in state.supersededConstraints so the harness removes it. Do not use supersededConstraints for facts that changed without a replacement.
+- delta.decisions: NEW technical/product decisions with brief rationale, especially choices not obvious from the code.
+- delta.rejectedApproaches: NEW approaches considered and rejected, with why, so the future self does not retry them.
+- delta.importantEvents: only NEW non-obvious durable facts, discoveries, or state changes that cannot be recovered from code/git/recall.
 - delta.filesChanged: optional pointers to key files actually changed (verbatim); omit exhaustive lists that git can rediscover.
-- delta.verification: known test/check state or commands that passed, failed, or were not run.
+- delta.verification: known NEW test/check state or commands that passed, failed, or were not run.
 - delta.openQuestions: unresolved questions that need answers.
 
 Rules:
-- Write for a future self with no transcript: prioritize next steps, constraints, rationale, rejected approaches, and blockers over describing completed implementation details.
-- The updated state must include everything still relevant from the previous state; do not silently drop earlier constraints, decisions, or useful next actions unless the chunk explicitly supersedes them.
-- Write new deltas only; do not restate unchanged history.
+- Write for a future self with no transcript: prioritize ordered next actions, blockers, constraints, rationale, rejected approaches, and non-obvious context over recapping completed implementation details.
+- One canonical home per fact: put current state in state, only new deltas in delta. Never copy unchanged prior facts into the new delta; never re-summarize older summaries.
+- Ignore transient meta instructions, seed/preload framing, or obsolete instructions that the new chunk supersedes; do not record them as durable user goals or constraints.
+- Tool results may contain [tool output truncated: ...] or [repeated ... result omitted ...] markers. Never invent omitted content; point to the file/result or recall instead.
 - Preserve exact identifiers, error strings, commit SHAs, config keys, and user wording when they matter; use repository paths/commands as compact pointers rather than prose descriptions.
 - Cite the smallest exact set of source entry ids from the chunk that support the checkpoint in sourceEntryIds. Never invent ids. If nothing new is worth recording, produce the same previous state with an empty delta and cite at least the chunk's first/last source id.
+- Set complete=true only after you have considered the entire delivered chunk; if you only covered a head prefix, set complete=false and cite that contiguous cited prefix from the first delivered source id.
 - Call record_checkpoint once with complete=true. Keep output compact, actionable, and information-dense.`;
 
 export const CheckpointStateSchema = Type.Object({
@@ -51,7 +53,15 @@ export const CheckpointStateSchema = Type.Object({
   nextActions: Type.Array(Type.String(), {
     description: "Ordered concrete next steps; the heart of the handoff.",
   }),
-  constraints: Type.Array(Type.String()),
+  constraints: Type.Array(Type.String(), {
+    description: "Currently active constraints; preserve still-valid prior constraints.",
+  }),
+  supersededConstraints: Type.Optional(
+    Type.Array(Type.String(), {
+      description:
+        "Exact prior constraints explicitly revoked or replaced by this update; the harness removes these from canonical state. Omit still-valid constraints.",
+    }),
+  ),
 });
 
 export const CheckpointVerificationSchema = Type.Object({

@@ -766,20 +766,17 @@ describe("mid-run compaction trigger (turn_end)", () => {
     expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("M5: off mode never compacts mid-run (agent_end path still works)", async () => {
-    const { turnHandler, handler, runtime } = captureHandler({
+  it("M5: off mode still hard-threshold compacts inline at turn_end", async () => {
+    const { turnHandler, runtime, inlineCompact } = captureHandler({
       compactAfterTokens: 3,
       midRunCompaction: "off",
     });
     const ctx = fakeCtx([dueBranch]);
 
-    turnHandler(turnEnd(), ctx);
+    await turnHandler(turnEnd(), ctx);
+    expect(inlineCompact).toHaveBeenCalledOnce();
     expect(ctx.compact).not.toHaveBeenCalled();
     expect(runtime.compactInFlight).toBe(false);
-
-    handler(agentEnd(), ctx);
-    await flushAll();
-    expect(ctx.compact).toHaveBeenCalledTimes(1);
   });
 
   it("M6: inline failure clears in-flight state and suspends retries without aborting", async () => {
@@ -948,7 +945,7 @@ describe("mid-run compaction trigger (turn_end)", () => {
   });
 
   it("M14: threshold reset — a fresh compaction entry zeroes accumulated tokens, no re-trigger loop", () => {
-    const { turnHandler, runtime } = captureHandler({ compactAfterTokens: 3 });
+    const { turnHandler, runtime } = captureHandler({ compactAfterTokens: 10 });
     // Branch after a mid-run compaction: compaction entry + small tail.
     const postCompactionBranch = [
       compactionEntry("comp-1", {

@@ -17,7 +17,7 @@ Blackhole therefore evaluates the threshold on **two paths**:
 | Path | Event | When it helps |
 |---|---|---|
 | Settled compaction | `agent_end` | The run has exited. Uses Pi's interrupting `ctx.compact()` after the agent settles. |
-| Mid-run compaction | `turn_end` | After each assistant message + tool-execution cycle, while the run is still active. Mode-dependent. |
+| Mid-run compaction | `turn_end` | After each assistant message + tool-execution cycle, while the run is still active. All modes evaluate the composed threshold; below-threshold behavior is skipped and the mode selects the at/above-threshold mechanism (`resume`/`off` inline hard backstop, `pause` interrupting). |
 
 ## Why `ctx.compact()` needs ceremony (the settling problem)
 
@@ -63,11 +63,11 @@ Effective behavior per session kind. The shared gates — `compaction: off/manua
 |---|---|---|
 | `"resume"` | Transparent inline compaction at `turn_end`; same-run continuation | Transparent inline compaction at `turn_end` |
 | `"pause"` | Interrupting `ctx.compact()` at `turn_end`; run stops, user continues | **Inline** (an interrupting compact has no user to hand control back to) |
-| `"off"` *(default)* | `turn_end` skipped; settled `agent_end` path only | **Inline** at `turn_end` (see [#92](https://github.com/k0valik/pi-blackhole/issues/92)) |
+| `"off"` *(default)* | Below threshold skipped; at/above threshold transparent inline hard-threshold backstop; settled `agent_end` path remains | **Inline** at `turn_end` (see [#92](https://github.com/k0valik/pi-blackhole/issues/92)) |
 
 Why the non-persisted column collapses to inline: those sessions are typically disposed by their parent right after `agent_end`, so the deferred settled compaction reliably loses the race and bails on a stale ctx — under `"off"` they would never compact; and `"pause"`'s run-interrupting compact is pure [#40](https://github.com/k0valik/pi-blackhole/issues/40) child-side breakage headless. Persisted sessions never change semantics.
 
-The settled `agent_end` path remains unchanged for persisted sessions, and serves as the backstop for pressure that only crosses the threshold on a run's final turn (where no further `turn_end` occurs).
+The settled `agent_end` path remains unchanged for persisted sessions, and serves as the backstop for pressure that only crosses the threshold on a run's final turn (where no further `turn_end` occurs). With `midRunCompaction: "off"`, the below-threshold proactive path is inactive, but once rendered context reaches the effective threshold at `turn_end` the same transparent inline hard-threshold backstop runs so a long tool loop cannot overshoot indefinitely. `self_compact` execution is independent of the mode and always uses the inline path.
 
 ### Threshold
 
@@ -91,7 +91,7 @@ Enable with `debugLog: true` → `~/.pi/agent/pi-blackhole/debug.ndjson`. The ev
 | Event | Meaning |
 |---|---|
 | `agent_end` (event) | Settled-path evaluation started. Its skips emit as **`compaction_trigger.skip`** (no `agent_end.skip` event exists) with `reason`: config guards, `compactInFlight`, `below_threshold`, `mid_run_retry_backoff`, `not_eligible` |
-| `turn_end.skip` | Mid-run evaluation skipped; same gate family plus `midRunCompaction_off`, `active_run_aborted`, `inline_retry_backoff`, `inline_adapter_unsupported` |
+| `turn_end.skip` | Mid-run evaluation skipped; same gate family plus `active_run_aborted`, `inline_retry_backoff`, `inline_adapter_unsupported` |
 | `threshold_reached` | Pressure crossed (settled path carries `tokens`/`sessionId`/`hasUI`; mid-run carries `tokens`/`threshold`/`mode`/`nonPersisted`) |
 | `scheduled` / `microtask.*` | Settled path: deferral armed; `idle_check`, `session_check`, `recheck_tokens`, `bail` (`aborted_agent_start`, `session_changed`, `pressure_relieved`, `not_eligible`, **`stale_ctx`**) |
 | `calling_compact` / `onComplete` / `onError` | `ctx.compact()` lifecycle |
@@ -111,7 +111,9 @@ The trigger paths and adapter are covered by unit tests against synthetic hosts 
 
 ## Agent-requested mid-run compaction (`self_compact`)
 
-The main agent can call `self_compact` when context is past 50% of the effective threshold (or during a manual `/blackhole` handoff). The tool only validates the request and stores an idempotent pending intent; the turn-end coordinator executes it at the next safe tool-complete boundary through the non-aborting inline path regardless of `midRunCompaction`. If the run settles immediately after the compaction without another turn, `agent_end` emits one synthetic continuation (`blackhole-compaction-continue`); a later `turn_end` clears that one-shot marker so an ordinary continuing run is not restarted. The hard-threshold path remains independent and compacts even if the agent never calls the tool.
+The main agent can call `self_compact` when context is past 50% of the effective threshold. The tool only validates the request and stores an idempotent pending intent; the turn-end coordinator executes it at the next safe tool-complete boundary through the non-aborting inline path regardless of `midRunCompaction`. If the run settles immediately after the compaction without another turn, `agent_end` emits one synthetic continuation (`blackhole-compaction-continue`); a later `turn_end` clears that one-shot marker so an ordinary continuing run is not restarted. The hard-threshold path remains independent and compacts even if the agent never calls the tool.
+
+Before appending a checkpoint or compacting, a started observer gets up to `observerGraceTimeoutMs` to finish; on timeout it is cancelled and late appends are discarded. `/blackhole` in manual mode uses the same serialization, runs the observer first when a checkpoint is due, compacts immediately using available checkpoints (or VCC fallback), and only after `onComplete` sends the `blackhole-compaction-continue` steering message (or the user-supplied follow-up prompt). No pre-compaction steering message is injected, so branch order is tail → compaction summary → continuation steer.
 
 ## Idle/cache-aware compaction (opt-in)
 

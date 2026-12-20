@@ -168,7 +168,39 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
     var: "PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS",
     parse: (raw: string) => {
       const n = Number(raw);
-      return Number.isInteger(n) && n > 0 ? n : undefined;
+      return Number.isInteger(n) && n > 0 && n <= MAX_TIMER_DELAY_MS ? n : undefined;
+    },
+  },
+  checkpointFractions: {
+    var: "PI_BLACKHOLE_CHECKPOINT_FRACTIONS",
+    parse: (raw: string) => {
+      const values = raw
+        .split(",")
+        .map((part) => Number.parseFloat(part.trim()))
+        .filter((value) => Number.isFinite(value) && value > 0 && value <= 1);
+      const unique = [...new Set(values)].sort((a, b) => a - b);
+      return unique.length > 0 ? unique : undefined;
+    },
+  },
+  observerGraceTimeoutMs: {
+    var: "PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS",
+    parse: (raw: string) => {
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 0 && n <= MAX_TIMER_DELAY_MS ? n : undefined;
+    },
+  },
+  observerToolResultMaxChars: {
+    var: "PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS",
+    parse: (raw: string) => {
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 0 ? n : undefined;
+    },
+  },
+  checkpointSummaryMaxTokens: {
+    var: "PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS",
+    parse: (raw: string) => {
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 0 ? n : undefined;
     },
   },
   compactAfterPreset: {

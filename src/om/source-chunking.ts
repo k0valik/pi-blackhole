@@ -9,7 +9,10 @@
  *   serialization fits the worker input budget.
  */
 import { estimateEntryTokens, estimateStringTokens } from "./tokens.js";
-import { serializeSourceAddressedBranchEntries } from "./serialize.js";
+import {
+  serializeSourceAddressedBranchEntries,
+  type SerializeConversationOptions,
+} from "./serialize.js";
 import type { Entry } from "./ledger/types.js";
 
 /**
@@ -53,11 +56,16 @@ export function capSourceEntriesToTokens(entries: Entry[], maxTokens: number): E
  * entry still reaches the fit check, which then skips it and aborts with
  * the cursor unmoved rather than claiming progress it cannot make.
  */
-export function trimSerializedPrefix(entries: Entry[], maxTokens: number): Entry[] {
+export function trimSerializedPrefix(
+  entries: Entry[],
+  maxTokens: number,
+  serializeOptions: SerializeConversationOptions = {},
+): Entry[] {
   if (entries.length === 0) return entries;
   const fits = (count: number): boolean =>
-    estimateStringTokens(serializeSourceAddressedBranchEntries(entries.slice(0, count)).text) <=
-    maxTokens;
+    estimateStringTokens(
+      serializeSourceAddressedBranchEntries(entries.slice(0, count), serializeOptions).text,
+    ) <= maxTokens;
   if (fits(entries.length)) return entries;
   let lo = 1;
   let hi = entries.length;

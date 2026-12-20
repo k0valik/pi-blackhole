@@ -24,8 +24,20 @@ export interface StoredCheckpoint {
   index: number;
 }
 
-/** Scheduling fractions of the effective compaction threshold. */
+/** Default scheduling fractions of the effective compaction threshold. */
 export const CHECKPOINT_FRACTIONS = [0.3, 0.55] as const;
+
+export function resolveCheckpointFractions(config?: {
+  checkpointFractions?: readonly number[];
+}): readonly number[] {
+  const configured = config?.checkpointFractions;
+  if (!Array.isArray(configured)) return CHECKPOINT_FRACTIONS;
+  const valid = configured.filter(
+    (value): value is number =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1,
+  );
+  return valid.length > 0 ? [...new Set(valid)].sort((a, b) => a - b) : CHECKPOINT_FRACTIONS;
+}
 /** Preparation notice fraction of the effective compaction threshold. */
 export const COMPACTION_NOTICE_FRACTION = 0.68;
 /** `self_compact` eligibility fraction of the effective compaction threshold. */
@@ -107,14 +119,15 @@ export interface CheckpointDueResult {
 
 export function nextCheckpointDue(
   entries: Entry[],
-  config: CompactThresholdConfig & SessionWindowConfig,
+  config: CompactThresholdConfig &
+    SessionWindowConfig & { checkpointFractions?: readonly number[] },
   model: unknown,
   options: { observerSpacingTokens?: number } = {},
 ): CheckpointDueResult {
   const measurement = measureContextUsage(entries, config, model as any);
   const { tokens, threshold } = measurement;
   const inCycle = checkpointsSinceLastCompaction(entries).length;
-  const fraction = CHECKPOINT_FRACTIONS[inCycle];
+  const fraction = resolveCheckpointFractions(config)[inCycle];
   const fractionDue = fraction !== undefined && tokens >= Math.floor(threshold * fraction);
   const uncovered = uncoveredSourceEntries(entries);
   const uncoveredTokens = sourceTokens(uncovered);
@@ -164,7 +177,9 @@ export function buildCoverageRange(
       if (!cited.has(id)) break;
       endId = id;
     }
-    if (!endId) endId = delivered[0];
+    // Fail closed: an incomplete chunk must cite a contiguous prefix from the
+    // head of what was delivered. Never fabricate coverage for an unseen head.
+    if (!endId) return undefined;
   }
   if (!endId) return undefined;
   const startId = delivered[0];
@@ -181,8 +196,21 @@ export function buildAgentCheckpoint(
 ): CheckpointRecord | undefined {
   const previous = latestCheckpoint(entries);
   const uncovered = uncoveredSourceEntries(entries);
-  if (uncovered.length === 0) return undefined;
-  const sourceEntryIds = uncovered.map((entry) => entry.id);
+  // If a grace-completed observer already covered everything while self_compact
+  // was queued, still preserve the agent's handoff by rebasing onto that
+  // checkpoint's coverage without advancing it.
+  const sourceEntryIds =
+    uncovered.length > 0
+      ? uncovered.map((entry) => entry.id)
+      : previous
+        ? [...previous.record.sourceEntryIds]
+        : [];
+  if (sourceEntryIds.length === 0) return undefined;
+  const coversFromId = uncovered.length > 0 ? sourceEntryIds[0]! : previous!.record.coversFromId;
+  const coversUpToId =
+    uncovered.length > 0
+      ? sourceEntryIds[sourceEntryIds.length - 1]!
+      : previous!.record.coversUpToId;
   const state = applyStatePatch(previous?.record.state ?? emptyCheckpointState(), pending.state);
   const delta = applyDeltaPatch(pending.delta, pending.summary);
   const createdAt = new Date().toISOString();
@@ -192,8 +220,8 @@ export function buildAgentCheckpoint(
     createdAt,
     sequence: (previous?.record.sequence ?? 0) + 1,
     cycle: compactionCycleNumber(entries),
-    coversFromId: sourceEntryIds[0]!,
-    coversUpToId: sourceEntryIds[sourceEntryIds.length - 1]!,
+    coversFromId,
+    coversUpToId,
     sourceEntryIds,
     state,
     delta,

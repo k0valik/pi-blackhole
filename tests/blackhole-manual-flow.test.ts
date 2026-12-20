@@ -7,6 +7,12 @@ vi.mock("../src/om/checkpoint/observer.js", async (original) => ({
 }));
 
 import { registerPiVccCommand } from "../src/commands/pi-vcc.js";
+import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
+import {
+  emptyCheckpointDelta,
+  emptyCheckpointState,
+  OM_CHECKPOINT_RECORDED,
+} from "../src/om/checkpoint/types.js";
 import type { Entry } from "../src/om/ledger/types.js";
 
 function messageEntry(id: string, chars: number): Entry {
@@ -25,6 +31,7 @@ function setup(entries: Entry[]) {
       handler = def.handler;
     }),
     sendMessage: vi.fn(),
+    sendUserMessage: vi.fn(),
     appendEntry: vi.fn(),
   };
   const runtime: any = {
@@ -41,9 +48,11 @@ function setup(entries: Entry[]) {
       compactAfterPreset: "default",
       observerModel: { provider: "test", id: "obs" },
       observerFallbackModels: [],
+      observerGraceTimeoutMs: 30_000,
     },
     compactionStats: null,
-    manualCompactionRequest: undefined,
+    activeCheckpointObserver: undefined as any,
+    waitForActiveCheckpointObserver: vi.fn(async () => "completed" as const),
     resolveModel: vi.fn(),
   };
   registerPiVccCommand(pi, runtime);
@@ -61,32 +70,78 @@ function setup(entries: Entry[]) {
   return { pi, runtime, ctx, handler: handler! };
 }
 
-describe("/blackhole manual prefix-compaction flow", () => {
-  it("emits a steering message and waits for self_compact when no checkpoint is due", async () => {
-    const { pi, runtime, ctx, handler } = setup([messageEntry("small", 10)]);
+function entriesWithCheckpoint(): Entry[] {
+  const small = messageEntry("small", 10);
+  const checkpoint = makeObserverCheckpoint({
+    entries: [small],
+    coverage: { coversFromId: "small", coversUpToId: "small", sourceEntryIds: ["small"] },
+    state: emptyCheckpointState(),
+    delta: emptyCheckpointDelta(),
+  });
+  return [
+    small,
+    { type: "custom", id: "cp-1", customType: OM_CHECKPOINT_RECORDED, data: checkpoint } as Entry,
+  ];
+}
+
+describe("/blackhole manual compaction steering", () => {
+  it("compacts immediately with available checkpoints and steers continuation only after completion", async () => {
+    observerPass.mockClear();
+    const { pi, ctx, handler } = setup(entriesWithCheckpoint());
     await handler("", ctx);
     expect(observerPass).not.toHaveBeenCalled();
-    expect(ctx.compact).not.toHaveBeenCalled();
-    expect(runtime.manualCompactionRequest).toMatchObject({
-      sessionId: "session-1",
-      requestedAt: expect.any(Number),
-    });
+    expect(ctx.compact).toHaveBeenCalledOnce();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+
+    ctx.compact.mock.calls[0]![0].onComplete();
+    expect(pi.sendMessage).toHaveBeenCalledOnce();
     expect(pi.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
-        customType: "blackhole-prefix-compaction",
-        content: expect.stringContaining("forward-looking handoff"),
+        customType: "blackhole-compaction-continue",
+        content: expect.stringContaining("Compaction is complete"),
+        display: false,
       }),
       expect.objectContaining({ triggerTurn: true, deliverAs: "steer" }),
     );
   });
 
-  it("runs the observer first and compacts when a checkpoint is due", async () => {
+  it("runs the due observer first, compacts, then steers continuation after completion", async () => {
     observerPass.mockClear();
-    const { runtime, ctx, handler, pi } = setup([messageEntry("large", 4000)]);
+    const { ctx, handler, pi } = setup([messageEntry("large", 4000)]);
     await handler("", ctx);
     expect(observerPass).toHaveBeenCalledOnce();
-    expect(runtime.manualCompactionRequest).toBeUndefined();
-    expect(pi.sendMessage).not.toHaveBeenCalled();
     expect(ctx.compact).toHaveBeenCalledOnce();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+
+    ctx.compact.mock.calls[0]![0].onComplete();
+    expect(pi.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("sends the follow-up prompt after completion instead of a generic continuation steer", async () => {
+    observerPass.mockClear();
+    const { ctx, handler, pi } = setup(entriesWithCheckpoint());
+    await handler("fix the auth bug", ctx);
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.sendUserMessage).not.toHaveBeenCalled();
+
+    ctx.compact.mock.calls[0]![0].onComplete();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    expect(pi.sendUserMessage).toHaveBeenCalledWith("fix the auth bug");
+  });
+
+  it("waits for an already-started observer before compacting", async () => {
+    observerPass.mockClear();
+    const { runtime, ctx, handler } = setup(entriesWithCheckpoint());
+    const order: string[] = [];
+    runtime.activeCheckpointObserver = { sessionId: "session-1" };
+    runtime.waitForActiveCheckpointObserver = vi.fn(async () => {
+      order.push("observer-waited");
+      runtime.activeCheckpointObserver = undefined;
+      return "completed" as const;
+    });
+    ctx.compact.mockImplementation(() => order.push("compact"));
+    await handler("", ctx);
+    expect(runtime.waitForActiveCheckpointObserver).toHaveBeenCalledWith("session-1", 30_000);
+    expect(order).toEqual(["observer-waited", "compact"]);
   });
 });

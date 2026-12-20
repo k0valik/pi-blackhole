@@ -10,6 +10,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesSkippedProvider } from "../../core/provider-skip.js";
+import { MAX_TIMER_DELAY_MS } from "../../core/config-env.js";
 import type { Entry } from "../ledger/types.js";
 import { measureContextUsage, type ContextUsageMeasurement } from "../context-accounting.js";
 import {
@@ -92,7 +93,8 @@ export function resolveIdleCompactionDelayMs(
   | { reason: "unknown_cache_ttl" } {
   const configured = config.idleCompactionAfterMs;
   if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) {
-    return { requiredIdleMs: Math.floor(configured), source: "configured" };
+    const bounded = Math.min(Math.floor(configured), MAX_TIMER_DELAY_MS);
+    return { requiredIdleMs: bounded, source: "configured" };
   }
   const cacheTtlMs = resolveSessionCacheTtlMs(model, env);
   if (cacheTtlMs === undefined) return { reason: "unknown_cache_ttl" };
@@ -234,7 +236,7 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
       timerGeneration = generation;
       timer = setTimeout(() => {
         timer = undefined;
-        fire(ctx);
+        void fire(ctx);
       }, delayMs);
       timer.unref?.();
       dbg("idle_compaction.armed", {
@@ -250,7 +252,7 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
     }
   };
 
-  const fire = (ctx: IdleCompactionCtx): void => {
+  const fire = async (ctx: IdleCompactionCtx): Promise<void> => {
     const expectedSessionId = timerSessionId;
     const expectedGeneration = timerGeneration;
     const expectedActivityAt = lastActivityAt;
@@ -324,6 +326,18 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         return;
       }
       runtime.compactInFlight = true;
+      if (runtime.activeCheckpointObserver?.sessionId === sessionId) {
+        const outcome = await runtime.waitForActiveCheckpointObserver(
+          sessionId,
+          runtime.config.observerGraceTimeoutMs,
+        );
+        dbg("idle_compaction.observer_grace", { sessionId, outcome });
+        if (expectedGeneration && !runtime.isGenerationActive(expectedGeneration)) {
+          runtime.compactInFlight = false;
+          dbg("idle_compaction.skip", { reason: "stale_generation" });
+          return;
+        }
+      }
       dbg("idle_compaction.compacting", {
         sessionId,
         idleMs: decision.idleMs,

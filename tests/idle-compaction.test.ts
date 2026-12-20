@@ -42,12 +42,20 @@ describe("idle compaction configuration", () => {
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS;
+    delete process.env.PI_BLACKHOLE_CHECKPOINT_FRACTIONS;
+    delete process.env.PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS;
+    delete process.env.PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS;
+    delete process.env.PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS;
   });
   afterEach(() => {
     __setTestConfigDir(undefined);
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS;
+    delete process.env.PI_BLACKHOLE_CHECKPOINT_FRACTIONS;
+    delete process.env.PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS;
+    delete process.env.PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS;
+    delete process.env.PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -80,6 +88,48 @@ describe("idle compaction configuration", () => {
       idleCompactionAfterMs: 120000,
     });
   });
+
+  it("rejects idle delays above Node's maximum timer delay", () => {
+    write({ idleCompaction: true, idleCompactionAfterMs: 2_147_483_648 });
+    expect(loadUnifiedConfig(dir).idleCompactionAfterMs).toBeUndefined();
+    write({ idleCompaction: true, idleCompactionAfterMs: 2_147_483_647 });
+    expect(loadUnifiedConfig(dir).idleCompactionAfterMs).toBe(2_147_483_647);
+    process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS = "2147483648";
+    write({});
+    expect(loadUnifiedConfig(dir).idleCompactionAfterMs).toBeUndefined();
+  });
+
+  it("parses and validates checkpoint fractions, observer grace, digest cap, and summary cap", () => {
+    write({
+      checkpointFractions: [0.7, 0.4, 0.4, 0],
+      observerGraceTimeoutMs: 12_000,
+      observerToolResultMaxChars: 2_000,
+      checkpointSummaryMaxTokens: 9_000,
+    });
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      checkpointFractions: [0.4, 0.7],
+      observerGraceTimeoutMs: 12_000,
+      observerToolResultMaxChars: 2_000,
+      checkpointSummaryMaxTokens: 9_000,
+    });
+    write({ checkpointFractions: [2], observerGraceTimeoutMs: 2_147_483_648 });
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      checkpointFractions: [0.3, 0.55],
+      observerGraceTimeoutMs: 30_000,
+      observerToolResultMaxChars: 4_000,
+      checkpointSummaryMaxTokens: 0,
+    });
+    process.env.PI_BLACKHOLE_CHECKPOINT_FRACTIONS = "0.6,0.35";
+    process.env.PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS = "1500";
+    process.env.PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS = "1200";
+    process.env.PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS = "5000";
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      checkpointFractions: [0.35, 0.6],
+      observerGraceTimeoutMs: 1500,
+      observerToolResultMaxChars: 1200,
+      checkpointSummaryMaxTokens: 5000,
+    });
+  });
 });
 
 describe("idle compaction policy", () => {
@@ -106,6 +156,10 @@ describe("idle compaction policy", () => {
       cacheTtlMs: 10_000,
     });
     expect(resolveIdleCompactionDelayMs({}, {}, {})).toEqual({ reason: "unknown_cache_ttl" });
+    expect(
+      resolveIdleCompactionDelayMs({ idleCompactionAfterMs: 9_999_999_999 }, {}, {})!
+        .requiredIdleMs,
+    ).toBe(2_147_483_647);
   });
 
   it("evaluates disabled, below-fraction, unknown-ttl, and idle-gap branches", () => {

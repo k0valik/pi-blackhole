@@ -145,6 +145,21 @@ export interface UnifiedConfig {
    *  unset the model.promptCache TTL for the effective retention tier is used. */
   idleCompactionAfterMs?: number;
 
+  /** Checkpoint-observer scheduling fractions of the effective compaction
+   *  threshold, sorted ascending; each checkpoint in a cycle consumes the next
+   *  slot, then observer-budget spacing applies. Default [0.30, 0.55]. */
+  checkpointFractions: number[];
+  /** Milliseconds to let an already-started observer checkpoint finish before
+   *  compaction proceeds; 0 cancels it immediately. Default 30000. */
+  observerGraceTimeoutMs: number;
+  /** Max characters retained per observer-visible tool result (head/tail
+   *  digest). 0 disables truncation. Default 4000. */
+  observerToolResultMaxChars: number;
+  /** Max estimated tokens for a rendered checkpoint summary; 0 derives a
+   *  threshold-relative budget (12% of effective threshold, clamped to
+   *  1,500..40,000). Default 0. */
+  checkpointSummaryMaxTokens: number;
+
   /** How much recent transcript to keep visible after compaction.
    *  "pi-default" — use Pi's firstKeptEntryId (respects Pi's keepRecentTokens)
    *  "minimal"    — keep only last user message (current agressive pi-vcc behavior)
@@ -340,6 +355,10 @@ export const DEFAULTS: UnifiedConfig = {
   idleCompaction: false,
   idleCompactionMinFraction: 0.85,
   idleCompactionAfterMs: undefined,
+  checkpointFractions: [0.3, 0.55],
+  observerGraceTimeoutMs: 30_000,
+  observerToolResultMaxChars: 4_000,
+  checkpointSummaryMaxTokens: 0,
 
   observeAfterTokens: 15_000,
   reflectAfterTokens: 25_000,
@@ -657,6 +676,15 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     if (list.length > 0) c.skipForProviders = list;
   }
 
+  if (Array.isArray(raw.checkpointFractions)) {
+    const values = raw.checkpointFractions.filter(
+      (value): value is number =>
+        typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1,
+    );
+    const unique = [...new Set(values)].sort((a, b) => a - b);
+    if (unique.length > 0) c.checkpointFractions = unique;
+  }
+
   // Booleans — pi-vcc
   if (typeof raw.overrideDefaultCompaction === "boolean")
     c.overrideDefaultCompaction = raw.overrideDefaultCompaction;
@@ -708,6 +736,9 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     "agentMaxTurns",
     "providerIdleTimeoutMs",
     "idleCompactionAfterMs",
+    "observerGraceTimeoutMs",
+    "observerToolResultMaxChars",
+    "checkpointSummaryMaxTokens",
   ] as const;
 
   // dropperPressureThreshold: fractional, must be in (0, 1]
@@ -739,11 +770,22 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
       k === "providerIdleTimeoutMs" ||
       k === "retainedToolOutputMaxTokens" || // 0 = disabled (opt-in)
       k === "recallResponseMaxChars" || // 0 = unbounded (opt-out)
-      k === "reflectionsPoolMaxTokens" // 0 = uncapped
+      k === "reflectionsPoolMaxTokens" || // 0 = uncapped
+      k === "observerGraceTimeoutMs" || // 0 = cancel immediately
+      k === "observerToolResultMaxChars" || // 0 = disabled
+      k === "checkpointSummaryMaxTokens" // 0 = derive from threshold
         ? nonNegativeInt
         : positiveInt;
     const v = validator(raw[k]);
-    if (v !== undefined) (c as Record<string, unknown>)[k] = v;
+    if (v !== undefined) {
+      if (
+        (k === "idleCompactionAfterMs" || k === "observerGraceTimeoutMs") &&
+        v > MAX_TIMER_DELAY_MS
+      ) {
+        continue;
+      }
+      (c as Record<string, unknown>)[k] = v;
+    }
   }
   // SAFETY: c is a plain config record; the normalizer only validates or deletes named properties.
   // Runs after the numKeys pass so its bounds (e.g. MAX_TIMER_DELAY_MS) are

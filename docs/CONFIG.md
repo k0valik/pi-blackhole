@@ -1,6 +1,6 @@
 # Configuration Reference — New Config Surface
 
-> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). Legacy worker keys (`observeAfterTokens`, `reflector*`, `dropper*`, pool caps, etc.) remain documented while old modules are pending cleanup; the checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, and the new `idleCompaction*` keys. `compactionSummaryMode` defaults to `"append"`.
+> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). Legacy worker keys (`observeAfterTokens`, `reflector*`, `dropper*`, pool caps, etc.) remain documented while old modules are pending cleanup; the checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, `agentMaxTurns`, and the active checkpoint keys documented below (`checkpointFractions`, `observerGraceTimeoutMs`, `observerToolResultMaxChars`, `checkpointSummaryMaxTokens`) plus `idleCompaction*`. `compactionSummaryMode` defaults to `"append"`.
 
 Pi-blackhole's configuration lives at `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`. This document describes the new unified config keys introduced by the config simplification.
 
@@ -30,6 +30,10 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "idleCompaction": false,       // opt-in idle/cache-aware compaction (default: false)
   "idleCompactionMinFraction": 0.85, // arm idle timer at this fraction of the effective threshold
   "idleCompactionAfterMs": 0,    // explicit idle delay in ms; 0/unset derives from model.promptCache TTL
+  "checkpointFractions": [0.3, 0.55], // observer checkpoint schedule fractions of the effective threshold
+  "observerGraceTimeoutMs": 30000, // wait for an already-started observer checkpoint before compacting; 0 cancels immediately
+  "observerToolResultMaxChars": 4000, // observer-only per-tool-result digest cap; 0 disables truncation
+  "checkpointSummaryMaxTokens": 0, // rendered checkpoint summary cap; 0 derives 12% of threshold clamped to 1500..40000
   "compactionSummaryMode": "append", // "default" | "append" (default: "append")
   "compactAfterTokens": 0,        // Optional absolute cap for the composed threshold. 0 = not set. Never exactly 81000 (legacy residue — dropped)
   "compactAfterRatio": 0,         // OPT-IN: explicit ratio bound for the active model's context window (0 = not set; overrides preset ratio)
@@ -224,7 +228,7 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 |-------|----------|
 | `"resume"` *(experimental)* | Compact transparently at an awaited `turn_end`, then continue inside the **same** agent run and outer `session.prompt()` promise. No run abort and no synthetic continuation message. |
 | `"pause"` | Use Pi's native interrupting `ctx.compact()` at the threshold, then stop. The user continues manually. |
-| `"off"` | No mid-run evaluation; only check the threshold when the agent finishes a run (default). Non-persisted sessions (see below) always use the inline path instead. |
+| `"off"` | No proactive mid-run evaluation below the threshold; at/above the threshold a hard-threshold backstop still compacts transparently inline at `turn_end` (default). Non-persisted sessions resolve all modes to the inline path. |
 
 `"resume"` reuses Pi's native summary, `session_before_compact`, session-entry, and context-rebuild pipeline. Blackhole's runtime adapter suppresses only the compaction method's initial internal `abort()`, then refreshes the low-level loop from the compacted `agent.state.messages` before another provider request. Completed tools stay paired, the active run signal is not aborted, background agents do not receive a false interrupt, and nested runners keep awaiting their original prompt promise.
 
@@ -237,7 +241,7 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 **Re-trigger safety:** after a successful compaction, accumulated tokens are counted from the fresh compaction entry. Failed or cancelled attempts are suspended until pressure drops below the threshold.
 
 ```jsonc
-// Default: only evaluate when the run ends
+// Default: no proactive below-threshold evaluation; hard-threshold backstop still compacts inline
 { "midRunCompaction": "off" }
 
 // Opt in to transparent same-run compaction during long tool loops
@@ -251,7 +255,7 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 
 Opt-in **idle/cache-aware compaction** (default off). When a run has settled and the measured context is at or above `idleCompactionMinFraction` (default `0.85`) of the effective auto-compaction threshold, Blackhole arms a timer. If the session stays idle for the required delay, it compacts using existing checkpoints/VCC fallback without making another model call. The next real request then starts from the smaller compacted context instead of paying a cold full-context prefill after the provider prompt cache has expired.
 
-The delay prefers an explicit `idleCompactionAfterMs`; when unset it uses the active model's `promptCache` TTL for the effective retention tier (`PI_CACHE_RETENTION=long` selects the long tier, `none` disables; otherwise short). If neither is known, idle compaction remains off. Any turn start, session switch, abort, or successful compaction cancels the timer. It honors the normal compaction ownership gates (`compaction: "auto"`, `compactionEngine: "blackhole"`, skipped providers, persisted sessions, pending `self_compact` intents) and re-evaluates context pressure before firing.
+The delay prefers an explicit `idleCompactionAfterMs`; when unset it uses the active model's `promptCache` TTL for the effective retention tier (`PI_CACHE_RETENTION=long` selects the long tier, `none` disables; otherwise short). If neither is known, idle compaction remains off. Explicit delays above Node's maximum timer delay (`2,147,483,647` ms) are rejected by config/env parsing and runtime delay resolution clamps to that bound. Any turn start, session switch, abort, or successful compaction cancels the timer. It honors the normal compaction ownership gates (`compaction: "auto"`, `compactionEngine: "blackhole"`, skipped providers, persisted sessions, pending `self_compact` intents), waits for an already-started observer checkpoint within `observerGraceTimeoutMs`, and re-evaluates context pressure before firing.
 
 ```jsonc
 // Default: off
@@ -268,7 +272,53 @@ The delay prefers an explicit `idleCompactionAfterMs`; when unset it uses the ac
 |-----|------|---------|-------|
 | `idleCompaction` | boolean | `false` | Opt-in; no extra LLM call is made by the idle trigger |
 | `idleCompactionMinFraction` | number | `0.85` | Must be in `(0, 1]`; fraction of the effective threshold |
-| `idleCompactionAfterMs` | number | unset (`0` = unset) | Optional explicit delay in ms; unset derives from model prompt-cache TTL |
+| `idleCompactionAfterMs` | number | unset (`0` = unset) | Optional explicit delay in ms; unset derives from model prompt-cache TTL; max `2,147,483,647` |
+
+### `checkpointFractions`
+
+Observer checkpoint schedule within each compaction cycle, expressed as fractions of the effective compaction threshold. Default `[0.3, 0.55]`. Values must be numbers in `(0, 1]`; the loader filters invalid entries, deduplicates, and sorts ascending. Each committed checkpoint in a cycle consumes the next fraction slot; once all slots are consumed, the background trigger can still run early when uncovered tokens reach the observer's usable input budget (`observerSpacingTokens`). The preparation notice stays at `0.68` and `self_compact` eligibility at `0.50` (code constants, not part of this array). Automatic checkpoint scheduling is suppressed in `compaction: "manual"`/`"off"` and `compactionEngine: "pi-default"`; manual `/blackhole` runs the observer first when `nextCheckpointDue` reports due, then compacts with available checkpoints (or VCC fallback).
+
+| Type | Default | Range |
+|------|---------|-------|
+| number[] | `[0.3, 0.55]` | valid values in `(0, 1]`, sorted and deduplicated |
+
+Environment override `PI_BLACKHOLE_CHECKPOINT_FRACTIONS` accepts comma-separated fractions (for example `0.35,0.6`); invalid/empty values fall back to the configured/default value.
+
+### `observerGraceTimeoutMs`
+
+Milliseconds compaction waits for an already-started checkpoint observer to finish before cancelling it and continuing. Default `30000`; `0` cancels an active observer immediately. Non-negative integer up to `2,147,483,647`; larger direct file/env values are rejected. While waiting, the observer can still append its validated checkpoint; if the grace timeout fires, its abort signal trips and late appends are suppressed. On timeout or branch change the compaction proceeds with whatever checkpoints already exist. Observer runs and compaction writers are serialized: new automatic observer launches are suppressed while compaction is in flight or a `self_compact` intent is pending, and an observer whose result races a competing checkpoint/compaction discards its result.
+
+| Type | Default | Range |
+|------|---------|-------|
+| number | `30000` | `0` or positive integer ≤ `2,147,483,647` |
+
+Environment override: `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS`.
+
+### `observerToolResultMaxChars`
+
+Per-tool-result character cap for the **observer-only** serialization path. Default `4000`; `0` disables truncation. Long tool results keep a head/tail excerpt with an omitted character (~token) count and a `recall` pointer; identical large tool results repeated within the same serialized observer chunk are collapsed to an omission marker instead of duplicated bytes. Main-session serialization is unchanged. The observer still checks the serialized chunk against its usable budget and rejects an oversized single head source entry with `oversized_source_entry` rather than dispatching an over-budget prompt.
+
+| Type | Default | Range |
+|------|---------|-------|
+| number | `4000` | `0` (disabled) or positive integer |
+
+Environment override: `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS`.
+
+### `checkpointSummaryMaxTokens`
+
+Hard budget for the rendered checkpoint compaction summary. Default `0` derives `clamp(floor(0.12 × effectiveThreshold), 1500, 40000)`; if the threshold is unknown the fallback is `6000`. An explicit positive integer overrides the derived value.
+
+- Canonical `[Session State]` is capped at ~45% of the summary budget; `[Checkpoint History]` uses the explicit `historyBudgetTokens` when supplied, else ~20% of the summary budget (or `6000` when no summary cap is set).
+- The full rendered summary and the combined summary + `[Fallback Summary]` in `before-compact.ts` are capped to the budget with deterministic prefix fitting and a truncation marker pointing to `recall`.
+- The observer's output allowance is capped by the same summary budget (bounded by the observer model's own output allowance).
+
+Exceeded budgets truncate deterministically rather than calling another model; trailing sections may be omitted when the combined output exceeds the cap. Historical checkpoints collapse to at most 8 detailed skeletons plus an aggregate older-checkpoint recall line, with skeleton highlights capped at 600 chars.
+
+| Type | Default | Range |
+|------|---------|-------|
+| number | `0` (derive) | `0` or positive integer |
+
+Environment override: `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS`.
 
 ### `compactAfterTokens`
 
@@ -586,7 +636,7 @@ Minimum observation-pool fullness (fraction of `observationsPoolMaxTokens`) befo
 
 ### `agentMaxTurns`
 
-Shared turn cap for background memory agents. It is passed as `maxTurns` to `runObserver`, `runReflector`, and `runDropper` agent loops, capping retry/reasoning iterations within a single stage execution.
+Shared turn cap for background memory agents. The active checkpoint observer passes `runtime.config.agentMaxTurns` (default `16`, falling back to `4` only if the runtime value is unset) to its agent loop, capping retry/reasoning iterations within one observer execution. Legacy observer/reflector/dropper workers use the same setting when run.
 
 | Type | Default |
 |------|---------|
@@ -759,6 +809,10 @@ Boolean parsing accepts `1`, `true`, `yes`, `on` (and `0`, `false`, `no`, `off`)
 | `PI_BLACKHOLE_IDLE_COMPACTION` | `idleCompaction` (`true` \| `false`) | `PI_BLACKHOLE_IDLE_COMPACTION=true` |
 | `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION` | `idleCompactionMinFraction` (`0`–`1`] | `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION=0.9` |
 | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` (ms) | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS=600000` |
+| `PI_BLACKHOLE_CHECKPOINT_FRACTIONS` | `checkpointFractions` (comma-separated fractions) | `PI_BLACKHOLE_CHECKPOINT_FRACTIONS=0.35,0.6` |
+| `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS` | `observerGraceTimeoutMs` (ms) | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS=15000` |
+| `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` (chars) | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS=4000` |
+| `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS` | `checkpointSummaryMaxTokens` (tokens) | `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS=8000` |
 | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE` | `showPreCompactionMessage` (`true` \| `false`) | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE=off` |
 | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE` | `compactionSummaryMode` (`default` \| `append`) | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE=append` |
 
@@ -823,6 +877,9 @@ Integer fields (invalid values fall back; `reflectionsPoolMaxTokens` also accept
 | `PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS` | `providerIdleTimeoutMs` |
 | `PI_BLACKHOLE_WORKER_ATTEMPT_TIMEOUT_MS` | `workerAttemptTimeoutMs` |
 | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` |
+| `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS` | `observerGraceTimeoutMs` |
+| `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` |
+| `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS` | `checkpointSummaryMaxTokens` |
 
 Float fields (must be in `(0, 1]`):
 

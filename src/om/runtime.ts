@@ -10,6 +10,7 @@
  * - markConsolidationError sets 30s retry gate for failed runs.
  */
 import { type Config, type ConfiguredModel, DEFAULTS, loadConfig } from "./config.js";
+import { MAX_TIMER_DELAY_MS } from "../core/config-env.js";
 import type { CompactionStats } from "../hooks/before-compact.js";
 import {
   cooldownDurationMs,
@@ -161,6 +162,17 @@ export interface LaunchCtx {
   ui?: { notify: Notify };
 }
 
+/** A live checkpoint-observer run whose append must be serialized with writers. */
+export interface ActiveCheckpointObserverRun {
+  sessionId: string;
+  controller: AbortController;
+  startedAt: number;
+  done: Promise<void>;
+  resolveDone: () => void;
+}
+
+const DEFAULT_OBSERVER_GRACE_TIMEOUT_MS = 30_000;
+
 /** Default cooldown interval between failed consolidation runs (ms). */
 const CONSOLIDATION_RETRY_COOLDOWN_MS = 30_000;
 const AVAILABILITY_RECHECK_TIMEOUT_MS = 5_000;
@@ -207,12 +219,8 @@ export class Runtime {
   compactHookInFlight = false;
   /** Pending `self_compact` intent (idempotent, session-scoped). */
   pendingSelfCompact?: PendingSelfCompact;
-  /** Manual `/blackhole` steering request waiting for an agent summary. */
-  manualCompactionRequest?: {
-    sessionId: string;
-    followUpPrompt?: string;
-    requestedAt: number;
-  };
+  /** In-flight checkpoint observer run, serialized against compaction writers. */
+  activeCheckpointObserver?: ActiveCheckpointObserverRun;
   /** Session whose run just completed a self_compact and may need one synthetic continuation. */
   selfCompactContinuationSessionId?: string;
   /** Most recent resolved observer budget, reused by checkpoint scheduling. */
@@ -382,7 +390,6 @@ export class Runtime {
     if (this.sessionIdentity !== sessionIdentity) {
       this.resetNoticeGate();
       this.pendingSelfCompact = undefined;
-      this.manualCompactionRequest = undefined;
       this.selfCompactContinuationSessionId = undefined;
       this.lastObserverBudget = undefined;
     }
@@ -392,6 +399,12 @@ export class Runtime {
       this.generation += 1;
       this.clearCompactionTimer();
       this.compactInFlight = false;
+      if (this.activeCheckpointObserver) {
+        const active = this.activeCheckpointObserver;
+        this.cancelCheckpointObserverForSession();
+        this.activeCheckpointObserver = undefined;
+        active.resolveDone();
+      }
     }
     this.sessionIdentity = sessionIdentity;
   }
@@ -562,9 +575,85 @@ export class Runtime {
     this.pendingConsolidationRecheck = null;
     this.clearCompactionTimer();
     this.compactInFlight = false;
+    const activeObserver = this.activeCheckpointObserver;
+    this.cancelCheckpointObserverForSession();
+    this.activeCheckpointObserver = undefined;
+    activeObserver?.resolveDone();
     this.pendingSelfCompact = undefined;
-    this.manualCompactionRequest = undefined;
     this.selfCompactContinuationSessionId = undefined;
+  }
+
+  beginCheckpointObserver(sessionId: string): ActiveCheckpointObserverRun | undefined {
+    if (this.activeCheckpointObserver) return undefined;
+    const controller = new AbortController();
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const run: ActiveCheckpointObserverRun = {
+      sessionId,
+      controller,
+      startedAt: Date.now(),
+      done,
+      resolveDone,
+    };
+    this.activeCheckpointObserver = run;
+    return run;
+  }
+
+  isCheckpointObserverRunActive(run: ActiveCheckpointObserverRun): boolean {
+    return this.activeCheckpointObserver === run && !run.controller.signal.aborted;
+  }
+
+  endCheckpointObserver(run: ActiveCheckpointObserverRun): void {
+    if (this.activeCheckpointObserver === run) this.activeCheckpointObserver = undefined;
+    run.resolveDone();
+  }
+
+  cancelCheckpointObserverForSession(sessionId?: string): boolean {
+    const run = this.activeCheckpointObserver;
+    if (!run || (sessionId && run.sessionId !== sessionId)) return false;
+    if (!run.controller.signal.aborted) {
+      run.controller.abort(new Error("Checkpoint observer cancelled before compaction"));
+    }
+    return true;
+  }
+
+  /**
+   * Let an already-started paid observer finish before a compaction writer
+   * commits. On grace timeout the observer signal is aborted; its pass checks
+   * the token before appending so no late stale checkpoint can race the
+   * compaction. Returns immediately when no observer is in flight.
+   */
+  async waitForActiveCheckpointObserver(
+    sessionId: string,
+    graceMs?: number,
+  ): Promise<"none" | "completed" | "timed_out"> {
+    const active = this.activeCheckpointObserver;
+    if (!active || active.sessionId !== sessionId) return "none";
+    const raw =
+      typeof graceMs === "number" && Number.isFinite(graceMs)
+        ? graceMs
+        : DEFAULT_OBSERVER_GRACE_TIMEOUT_MS;
+    const bounded = Math.max(0, Math.min(Math.floor(raw), MAX_TIMER_DELAY_MS));
+    if (bounded <= 0) {
+      active.controller.abort(new Error("Observer grace period disabled before compaction"));
+      return "timed_out";
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timed_out">((resolve) => {
+      timer = setTimeout(() => resolve("timed_out"), bounded);
+      timer.unref?.();
+    });
+    const outcome = await Promise.race([active.done.then(() => "completed" as const), timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (outcome === "timed_out") {
+      if (!active.controller.signal.aborted) {
+        active.controller.abort(new Error("Observer grace timeout before compaction"));
+      }
+      return "timed_out";
+    }
+    return outcome;
   }
 
   /**

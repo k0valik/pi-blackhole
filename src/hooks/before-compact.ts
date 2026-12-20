@@ -41,7 +41,7 @@ import type { Entry, Observation } from "../om/ledger/types.js";
 import type { Runtime } from "../om/runtime.js";
 import { debugLog } from "../om/debug-log.js";
 import { getCooldownEntry } from "../om/cooldown.js";
-import { effectiveContextWindow } from "../om/model-budget.js";
+import { autoCompactThreshold, effectiveContextWindow } from "../om/model-budget.js";
 import { DEFAULTS, configFileNeedsMigration } from "../core/unified-config.js";
 import { buildRetainedToolOutputProjection } from "../core/tool-output-budget.js";
 import { buildGlobalIndexById, loadGlobalIndexById } from "../core/global-indices.js";
@@ -52,6 +52,7 @@ import { observedPrefixIndex } from "../core/observation-boundary.js";
 import { selectPressureTail } from "../core/context-pressure.js";
 import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
 import { renderCheckpointCompactionSummary } from "../om/checkpoint/render.js";
+import { checkpointSummaryBudgetTokens, fitTextToTokens } from "../om/checkpoint/budget.js";
 import { collectCheckpointFileIndex } from "../om/checkpoint/files.js";
 import { uncoveredSourceEntries } from "../om/checkpoint/store.js";
 
@@ -1002,6 +1003,16 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           gitTags,
         })
       : undefined;
+    const checkpointSummaryMaxTokens = checkpointSummaryBudgetTokens({
+      threshold: autoCompactThreshold(omRuntime.config, ctx.model),
+      configured: omRuntime.config.checkpointSummaryMaxTokens,
+    });
+    const capRenderedSummary = (text: string): string =>
+      fitTextToTokens(
+        text,
+        checkpointSummaryMaxTokens,
+        "[Summary truncated to token budget; inspect recall for full state and history.]",
+      );
     const renderCheckpoint = (mode: "replace" | "append") =>
       renderCheckpointCompactionSummary({
         entries: checkpointEntries,
@@ -1012,6 +1023,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         gitTags,
         fileIndex: checkpointFileIndex,
         files: { mode },
+        maxSummaryTokens: checkpointSummaryMaxTokens,
       });
     let checkpointSummary = memoryEnabled ? renderCheckpoint("replace") : undefined;
     const uncovered = memoryEnabled ? uncoveredSourceEntries(checkpointEntries).length > 0 : false;
@@ -1019,14 +1031,19 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       checkpointSummary && uncovered
         ? stripRecallNotes(stripOMContent(vccSummary)).trim() || vccSummary.trim()
         : "";
-    const withFallback = (summary: string | undefined): string | undefined =>
-      summary && vccFallback ? `${summary}\n\n[Fallback Summary]\n${vccFallback}` : summary;
+    const withFallback = (summary: string | undefined): string | undefined => {
+      const combined =
+        summary && vccFallback ? `${summary}\n\n[Fallback Summary]\n${vccFallback}` : summary;
+      return combined && memoryEnabled ? capRenderedSummary(combined) : combined;
+    };
     checkpointSummary = withFallback(checkpointSummary);
     const appendCheckpointSummary =
       memoryEnabled && omRuntime.config.compactionSummaryMode === "append"
         ? withFallback(renderCheckpoint("append"))
         : undefined;
-    const summary = checkpointSummary ?? vccSummary;
+    const rawSummary = checkpointSummary ?? vccSummary;
+    const summary =
+      memoryEnabled && !checkpointSummary ? capRenderedSummary(rawSummary) : rawSummary;
     const freshSegmentSummary =
       omRuntime.config.compactionSummaryMode === "append"
         ? (appendCheckpointSummary ??

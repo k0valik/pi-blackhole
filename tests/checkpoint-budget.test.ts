@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   checkpointObserverBudget,
+  checkpointSummaryBudgetTokens,
+  fitTextToTokens,
   observerInputBudget,
   observerOutputAllowance,
   observerSpacingTokens,
@@ -50,5 +52,39 @@ describe("checkpoint observer budget", () => {
     });
     expect(budget.usableChunkTokens).toBe(0);
     expect(observerSpacingTokens(budget)).toBeUndefined();
+  });
+});
+
+describe("threshold-relative checkpoint summary budget", () => {
+  it("derives 12% of the effective threshold with clamps and honors an explicit cap", () => {
+    expect(checkpointSummaryBudgetTokens({ threshold: 128_000 })).toBe(15_360);
+    expect(checkpointSummaryBudgetTokens({ threshold: 256_000 })).toBe(30_720);
+    expect(checkpointSummaryBudgetTokens({ threshold: 512_000 })).toBe(40_000);
+    expect(checkpointSummaryBudgetTokens({ threshold: 1_000 })).toBe(1_500);
+    expect(checkpointSummaryBudgetTokens({ threshold: 256_000, configured: 9_000 })).toBe(9_000);
+    expect(checkpointSummaryBudgetTokens({})).toBe(6_000);
+  });
+
+  it("caps observer output allowance by the summary budget when supplied", () => {
+    const capped = checkpointObserverBudget({
+      window: 100_000,
+      model: largeModel,
+      staticPromptTokens: 2_000,
+      summaryBudgetTokens: 5_000,
+    });
+    expect(capped.outputAllowance).toBe(5_000);
+    const normal = checkpointObserverBudget({
+      window: 100_000,
+      model: largeModel,
+      staticPromptTokens: 2_000,
+    });
+    expect(normal.outputAllowance).toBe(25_000);
+  });
+
+  it("fits text to a token budget while preserving a truncation marker", () => {
+    const text = "x".repeat(20_000);
+    const fitted = fitTextToTokens(text, 100, "[truncated for budget]");
+    expect(fitted).toContain("[truncated for budget]");
+    expect(fitted.length).toBeLessThan(text.length);
   });
 });

@@ -13,7 +13,9 @@
  * entries — Pi's persisted system prompt snapshots and patches are provider
  * context, not conversation (#222).
  */
+import { createHash } from "node:crypto";
 import type { Message, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import { estimateStringTokens } from "./tokens.js";
 import { projectUserDecision } from "../extract/user-decisions.js";
 import type { NormalizedBlock } from "../types.js";
 import { isSystemMessageEntry } from "./ledger/progress.js";
@@ -86,42 +88,116 @@ function textOnly(content: unknown): string {
     .join("\n");
 }
 
-export function serializeConversation(messages: Message[]): string {
-  return messages
-    .map((msg): string | null => {
-      const time = formatTimestamp(msg.timestamp);
-      if (msg.role === "user") {
-        const text = textOnly(msg.content);
-        return `[User @ ${time}]: ${text}`;
-      }
-      if (msg.role === "assistant") {
-        const body = textAndPlaceholders(msg.content, {
-          includeThinking: true,
-          omitRedactedThinking: true,
-        })
-          .split("\n")
-          .filter(Boolean)
-          .join("\n");
-        if (!body) return null;
-        return `[Assistant @ ${time}]: ${body}`;
-      }
-      const text = textOnly(msg.content);
-      const toolResult = msg as ToolResultMessage & { details?: unknown };
-      const name = toolResult.toolName;
-      const projection: NormalizedBlock = {
-        kind: "tool_result",
-        name,
-        text,
-        isError: toolResult.isError,
-        ...(toolResult.details !== undefined ? { details: toolResult.details } : {}),
-      };
-      const decision = projectUserDecision(projection);
-      const additions = [
-        ...decision.lines.map((line) => `[Recognized decision projection: ${line}]`),
-        ...(decision.status ? [`[Decision capture: ${decision.status}]`] : []),
-      ];
-      return `[Tool result for ${name} @ ${time}]: ${[text, ...additions].filter(Boolean).join("\n")}`;
+export const DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS = 4_000;
+const MIN_REPEAT_COLLAPSE_CHARS = 256;
+
+export interface SerializeConversationOptions {
+  /** Max characters per tool result (head/tail digest); <=0/undefined leaves full text. */
+  toolResultMaxChars?: number;
+  /** Collapse identical large tool results repeated within one serialized chunk. */
+  collapseRepeatedToolResults?: boolean;
+}
+
+interface SerializeState {
+  seenToolResults: Map<string, number>;
+}
+
+function newSerializeState(): SerializeState {
+  return { seenToolResults: new Map() };
+}
+
+function truncateToolResultText(text: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || text.length <= maxChars) return text;
+  const initialMarker = `\n… [tool output truncated: ${text.length} chars omitted; use recall for full entry] …\n`;
+  const budget = maxChars - initialMarker.length - 32;
+  if (budget <= 64) {
+    return `${text.slice(0, Math.max(0, maxChars))}… [tool output truncated]`;
+  }
+  const headChars = Math.ceil(budget * 0.75);
+  const tailChars = Math.max(0, budget - headChars);
+  const head = text.slice(0, headChars);
+  const tail = tailChars > 0 ? text.slice(-tailChars) : "";
+  const omitted = Math.max(0, text.length - headChars - tailChars);
+  const omittedTokens = Math.max(
+    0,
+    estimateStringTokens(text) - estimateStringTokens(head) - estimateStringTokens(tail),
+  );
+  const marker = `\n… [tool output truncated: ${omitted} chars (~${omittedTokens} tokens) omitted; use recall for full entry] …\n`;
+  return `${head}${marker}${tail}`;
+}
+
+function digestToolResultText(
+  text: string,
+  toolName: string | undefined,
+  options: SerializeConversationOptions,
+  state: SerializeState,
+): string {
+  const label = toolName?.trim() || "tool";
+  if (options.collapseRepeatedToolResults === true && text.length >= MIN_REPEAT_COLLAPSE_CHARS) {
+    const digest = createHash("sha256").update(text).digest("hex").slice(0, 24);
+    const key = `${label}:${text.length}:${digest}`;
+    const seen = state.seenToolResults.get(key) ?? 0;
+    if (seen > 0) {
+      state.seenToolResults.set(key, seen + 1);
+      return (
+        `[repeated ${label} result omitted: identical to an earlier result in this chunk ` +
+        `(occurrence ${seen + 1}, ${text.length} chars); use recall for raw entry]`
+      );
+    }
+    state.seenToolResults.set(key, 1);
+  }
+  return typeof options.toolResultMaxChars === "number"
+    ? truncateToolResultText(text, options.toolResultMaxChars)
+    : text;
+}
+
+function serializeMessage(
+  msg: Message,
+  options: SerializeConversationOptions,
+  state: SerializeState,
+): string | null {
+  const time = formatTimestamp(msg.timestamp);
+  if (msg.role === "user") {
+    const text = textOnly(msg.content);
+    return `[User @ ${time}]: ${text}`;
+  }
+  if (msg.role === "assistant") {
+    const body = textAndPlaceholders(msg.content, {
+      includeThinking: true,
+      omitRedactedThinking: true,
     })
+      .split("\n")
+      .filter(Boolean)
+      .join("\n");
+    if (!body) return null;
+    return `[Assistant @ ${time}]: ${body}`;
+  }
+  const rawText = textOnly(msg.content);
+  const toolResult = msg as ToolResultMessage & { details?: unknown };
+  const name = toolResult.toolName;
+  const text = digestToolResultText(rawText, name, options, state);
+  const projection: NormalizedBlock = {
+    kind: "tool_result",
+    name,
+    text: rawText,
+    isError: toolResult.isError,
+    ...(toolResult.details !== undefined ? { details: toolResult.details } : {}),
+  };
+  const decision = projectUserDecision(projection);
+  const additions = [
+    ...decision.lines.map((line) => `[Recognized decision projection: ${line}]`),
+    ...(decision.status ? [`[Decision capture: ${decision.status}]`] : []),
+  ];
+  return `[Tool result for ${name} @ ${time}]: ${[text, ...additions].filter(Boolean).join("\n")}`;
+}
+
+export function serializeConversation(
+  messages: Message[],
+  options: SerializeConversationOptions = {},
+): string {
+  const state = newSerializeState();
+  return messages
+    .map((msg) => serializeMessage(msg, options, state))
     .filter((line): line is string => line !== null)
     .join("\n\n");
 }
@@ -156,12 +232,16 @@ function renderRecallCustomMessage(entry: RenderableEntry): string {
   return `[${origin} @ ${time}]: ${text}`;
 }
 
-export function serializeBranchEntries(entries: RenderableEntry[]): string {
+function serializeBranchEntriesInternal(
+  entries: RenderableEntry[],
+  options: SerializeConversationOptions,
+  state: SerializeState,
+): string {
   const blocks: string[] = [];
   for (const entry of entries) {
     if (entry.type === "message" && entry.message) {
       if (isSystemMessageEntry(entry)) continue;
-      const part = serializeConversation([entry.message as Message]);
+      const part = serializeMessage(entry.message as Message, options, state);
       if (part) blocks.push(part);
       continue;
     }
@@ -174,6 +254,13 @@ export function serializeBranchEntries(entries: RenderableEntry[]): string {
     }
   }
   return blocks.join("\n\n");
+}
+
+export function serializeBranchEntries(
+  entries: RenderableEntry[],
+  options: SerializeConversationOptions = {},
+): string {
+  return serializeBranchEntriesInternal(entries, options, newSerializeState());
 }
 
 export type SourceAddressedSerialization = {
@@ -199,26 +286,32 @@ function sourceEntryTimestamp(entry: RenderableEntry): string {
 }
 
 /** Rendered observer input for a source entry, or undefined when it is not delivered. */
-function renderDeliveredSourceEntry(entry: RenderableEntry): string | undefined {
+function renderDeliveredSourceEntry(
+  entry: RenderableEntry,
+  options: SerializeConversationOptions,
+  state: SerializeState,
+): string | undefined {
   if (!entry.id || !isSourceRenderableEntry(entry)) return undefined;
-  const rendered = serializeBranchEntries([entry]);
+  const rendered = serializeBranchEntriesInternal([entry], options, state);
   return rendered.trim() ? rendered : undefined;
 }
 
 export function isDeliveredSourceEntry(
   entry: RenderableEntry,
 ): entry is RenderableEntry & { id: string } {
-  return renderDeliveredSourceEntry(entry) !== undefined;
+  return renderDeliveredSourceEntry(entry, {}, newSerializeState()) !== undefined;
 }
 
 export function serializeSourceAddressedBranchEntries(
   entries: RenderableEntry[],
+  options: SerializeConversationOptions = {},
 ): SourceAddressedSerialization {
   const blocks: string[] = [];
   const sourceEntryIds: string[] = [];
   const sourceEntryTimestamps: Record<string, string> = {};
+  const state = newSerializeState();
   for (const entry of entries) {
-    const rendered = renderDeliveredSourceEntry(entry);
+    const rendered = renderDeliveredSourceEntry(entry, options, state);
     if (rendered === undefined || !entry.id) continue;
     sourceEntryIds.push(entry.id);
     sourceEntryTimestamps[entry.id] = sourceEntryTimestamp(entry);

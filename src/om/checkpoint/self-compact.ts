@@ -55,6 +55,12 @@ export const SelfCompactSchema = Type.Object({
         }),
       ),
       constraints: OptionalStringArray,
+      supersededConstraints: Type.Optional(
+        Type.Array(Type.String(), {
+          description:
+            "Exact prior constraints explicitly revoked or replaced; list them here to remove stale restrictions from canonical state.",
+        }),
+      ),
     }),
   ),
   delta: Type.Optional(
@@ -103,6 +109,9 @@ function normalizeStatePatch(value: SelfCompactParams["state"]): CheckpointState
   if (value.blocked !== undefined) patch.blocked = normalizeStringArray(value.blocked);
   if (value.nextActions !== undefined) patch.nextActions = normalizeStringArray(value.nextActions);
   if (value.constraints !== undefined) patch.constraints = normalizeStringArray(value.constraints);
+  if (value.supersededConstraints !== undefined) {
+    patch.supersededConstraints = normalizeStringArray(value.supersededConstraints);
+  }
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
@@ -179,14 +188,16 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
     name: SELF_COMPACT_TOOL_NAME,
     label: "Self compact",
     description:
-      "Propose compaction of the current context using the assistant's own forward-looking handoff to its future self. " +
-      "Call after substantial work or when compaction is near. The harness validates eligibility " +
-      "and compacts at the next safe turn boundary. Arguments may include delta state fields; " +
-      "submit only work since the last checkpoint boundary note.",
+      "Hand off to your future self and compact at the next safe turn boundary. When a compaction notice arrives, " +
+      "STOP new exploration/work: your next action must be this tool alone with the forward-looking handoff. " +
+      "The harness validates eligibility and compacts at the next safe turn boundary. Arguments may include " +
+      "state/delta patches; submit only work since the last checkpoint boundary note.",
     promptSnippet:
       "Call self_compact to hand off next steps and continuation context to your future self and compact at a safe boundary",
     promptGuidelines: [
-      "Use self_compact when the context is well past halfway to compaction or a checkpoint boundary note asks you to prepare. Write a handoff to your future self: prioritize next actions, blockers, constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
+      "When a compaction notice arrives, STOP new work and make your next output/action the self_compact call alone: do not start another tool call, exploration, or long reasoning first.",
+      "Use self_compact when the context is well past halfway to compaction or a checkpoint boundary note asks you to prepare. Write a handoff to your future self: prioritize ordered next steps, blockers, active constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
+      "Use state.supersededConstraints for exact prior constraints explicitly revoked or replaced so stale restrictions do not survive.",
       "Do not call self_compact in parallel with other unfinished tool calls.",
     ],
     parameters: SelfCompactSchema,
@@ -268,8 +279,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
         }
         const measurement = measureContextUsage(entries, runtime.config, ctx.model);
         const { tokens, threshold, selfCompactEligibleAt: eligibleAt } = measurement;
-        const manual = runtime.manualCompactionRequest?.sessionId === sessionId;
-        if (!manual && !measurement.selfCompactEligible) {
+        if (!measurement.selfCompactEligible) {
           return {
             content: [
               {
@@ -326,10 +336,8 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
           ...(normalizeDeltaPatch(params.delta)
             ? { delta: normalizeDeltaPatch(params.delta) }
             : {}),
-          ...(manual ? { manual: true } : {}),
         };
         runtime.pendingSelfCompact = pending;
-        if (manual) runtime.manualCompactionRequest = undefined;
         debugLog(
           "self_compact.accepted",
           {
@@ -337,7 +345,6 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
             tokens,
             threshold,
             eligibleAt,
-            manual,
             context: contextAccountingDebug(measurement),
           },
           runtime.config.debugLog === true,

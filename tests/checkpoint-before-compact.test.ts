@@ -140,7 +140,7 @@ function createHarness(configOverrides: Record<string, unknown> = {}) {
           signal: new AbortController().signal,
         },
         {
-          cwd: process.cwd(),
+          cwd: "/tmp/checkpoint-before-compact-fixture",
           model: { provider: "anthropic", api: "messages", id: "test" },
           sessionManager: { getEntries: () => branchEntries },
           ui,

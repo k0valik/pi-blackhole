@@ -15,9 +15,14 @@ import { isStaleExtensionContextError } from "../retryable-error.js";
 import type { Runtime } from "../runtime.js";
 import type { CheckpointObserverCtx } from "./observer.js";
 import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS, runCheckpointObserverPass } from "./observer.js";
-import { checkpointObserverBudget, observerSpacingTokens } from "./budget.js";
+import {
+  checkpointObserverBudget,
+  checkpointSummaryBudgetTokens,
+  observerSpacingTokens,
+} from "./budget.js";
 import { renderObserverPreamble } from "./render.js";
 import { contextAccountingDebug } from "../context-accounting.js";
+import { autoCompactThreshold } from "../model-budget.js";
 import { COMPACTION_NOTICE_FRACTION, compactionCycleNumber, nextCheckpointDue } from "./store.js";
 
 const noticeSentByRuntime = new WeakMap<Runtime, Map<string, string>>();
@@ -60,29 +65,38 @@ function sendNotice(
   if (map.get(key) === "sent") return;
   map.set(key, "sent");
   const text =
-    "Compaction is approaching. Prepare a forward-looking handoff to your future self: prioritize " +
-    "ordered next steps, blockers, constraints, decisions and rationale, rejected approaches, and " +
-    "non-obvious context; do not recap implementation details that code, git, or recall can rediscover. " +
-    "Call self_compact when ready or let the harness compact at the threshold.";
+    "STOP EXPANDING THE TASK — COMPACTION IS NEAR. Do not start new tool calls, exploration, or long reasoning now. " +
+    "YOUR NEXT ACTION MUST BE TO CALL self_compact ALONE with a concise forward-looking handoff for your future self: " +
+    "ordered next steps, blockers, active constraints (retire revoked ones with state.supersededConstraints), " +
+    "decisions and rationale, rejected approaches, and non-obvious context. Do not recap implementation details, " +
+    "diffs, commits, tests, or files that code, git, or recall can rediscover. If you cannot call self_compact " +
+    "immediately, finish only the smallest safe boundary; the harness will compact at the threshold.";
   try {
     if (typeof pi.sendMessage === "function") {
       pi.sendMessage(
         { customType: "blackhole-compaction-notice", content: text, display: false },
-        { deliverAs: "nextTurn" },
+        { deliverAs: "steer" },
       );
     }
   } catch {
     // Best-effort notice.
   }
   try {
-    ctx.ui?.notify("blackhole: compaction approaching — prepare a checkpoint summary", "info");
+    ctx.ui?.notify(
+      "blackhole: compaction approaching — stop and prepare a self_compact handoff",
+      "info",
+    );
   } catch {
     // Stale UI context — harmless.
   }
   debugLog("checkpoint.notice_sent", { key }, runtime.config.debugLog === true);
 }
 
-function observerSpacingForTrigger(runtime: Runtime, entries: Entry[]): number | undefined {
+function observerSpacingForTrigger(
+  runtime: Runtime,
+  entries: Entry[],
+  model: unknown,
+): number | undefined {
   if (runtime.lastObserverBudget) {
     return observerSpacingTokens(runtime.lastObserverBudget);
   }
@@ -92,6 +106,10 @@ function observerSpacingForTrigger(runtime: Runtime, entries: Entry[]): number |
     window: configuredWindow,
     staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
     priorStateText: renderObserverPreamble(entries),
+    summaryBudgetTokens: checkpointSummaryBudgetTokens({
+      threshold: autoCompactThreshold(runtime.config, model as any),
+      configured: runtime.config.checkpointSummaryMaxTokens,
+    }),
   });
   return observerSpacingTokens(budget);
 }
@@ -115,9 +133,12 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
       runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
       if (runtime.isConsolidationShutdownSuppressed()) return;
       if (!autoObserverAllowed(runtime, ctx)) return;
+      if (runtime.compactInFlight) return;
+      const sessionId = currentSessionIdentity(ctx);
+      if (sessionId && runtime.pendingSelfCompact?.sessionId === sessionId) return;
       const entries = ctx.sessionManager.getBranch() as Entry[];
       const due = nextCheckpointDue(entries, runtime.config, ctx.model, {
-        observerSpacingTokens: observerSpacingForTrigger(runtime, entries),
+        observerSpacingTokens: observerSpacingForTrigger(runtime, entries, ctx.model),
       });
       const cycleKey = `${ctx.sessionManager.getSessionId()}:${compactionCycleNumber(entries)}`;
       if (due.tokens >= Math.floor(due.threshold * COMPACTION_NOTICE_FRACTION)) {

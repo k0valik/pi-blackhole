@@ -88,10 +88,14 @@ describe("registerCheckpointTrigger", () => {
     expect(pi.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         customType: "blackhole-compaction-notice",
-        content: expect.stringContaining("forward-looking handoff"),
+        content: expect.stringContaining("STOP"),
       }),
-      expect.objectContaining({ deliverAs: "nextTurn" }),
+      expect.objectContaining({ deliverAs: "steer" }),
     );
+    const notice = pi.sendMessage.mock.calls[0]?.[0]?.content ?? "";
+    expect(notice).toContain("self_compact");
+    expect(notice).toContain("forward-looking handoff");
+    expect(notice.toLowerCase()).toContain("next action");
   });
 
   it("does not auto-run the observer in manual or pi-default compaction modes", async () => {

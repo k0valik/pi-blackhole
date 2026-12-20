@@ -18,26 +18,7 @@ import {
   uncoveredSourceEntries,
 } from "./checkpoint/store.js";
 import { ensureCheckpointCoverageBeforeCompaction } from "./checkpoint/observer.js";
-import { OM_CHECKPOINT_RECORDED, type PendingSelfCompact } from "./checkpoint/types.js";
-import { PI_VCC_COMPACT_INSTRUCTION } from "../hooks/before-compact.js";
-
-function lastAssistantMessage(event: any): any {
-  const messages = Array.isArray(event?.messages) ? event.messages : [];
-  return [...messages].reverse().find((message: any) => message?.role === "assistant");
-}
-
-function extractAssistantText(message: any): string | undefined {
-  if (!message || message.role !== "assistant") return undefined;
-  const content = message.content;
-  if (typeof content === "string") return content.trim() || undefined;
-  if (!Array.isArray(content)) return undefined;
-  const parts = content
-    .filter((block: any) => block?.type === "text" && typeof block.text === "string")
-    .map((block: any) => block.text as string);
-  const text = parts.join("\n").trim();
-  return text || undefined;
-}
-
+import { OM_CHECKPOINT_RECORDED } from "./checkpoint/types.js";
 /** User-facing tail for the adapter-unavailable warning. The settled
  * (agent_end) fallback is viable for persisted sessions, but doomed for
  * non-persisted ones — their parent disposes them right after agent_end
@@ -46,6 +27,17 @@ function adapterFallbackNote(sessionManager: { isPersisted?: () => boolean } | u
   return sessionManager?.isPersisted?.() === false
     ? "; non-persisted sessions will not be compacted"
     : "; using settled compaction fallback";
+}
+
+function maybeWaitForActiveObserverGrace(
+  runtime: Runtime,
+  sessionId: string | undefined,
+): Promise<"none" | "completed" | "timed_out"> | undefined {
+  if (!sessionId) return undefined;
+  const active = runtime.activeCheckpointObserver;
+  if (!active || active.sessionId !== sessionId) return undefined;
+  if (typeof runtime.waitForActiveCheckpointObserver !== "function") return undefined;
+  return runtime.waitForActiveCheckpointObserver(sessionId, runtime.config.observerGraceTimeoutMs);
 }
 
 function getErrorMessage(error: unknown): string {
@@ -280,32 +272,42 @@ async function handleTurnEnd(
       });
       return;
     }
-    const entries = ctx.sessionManager.getBranch() as Entry[];
-    if (!pendingSelfCompact.checkpointRecorded) {
-      const checkpoint = buildAgentCheckpoint(entries, pendingSelfCompact);
-      if (!checkpoint) {
-        runtime.pendingSelfCompact = undefined;
-        dbg("self_compact.skip", {
-          id: pendingSelfCompact.id,
-          reason: "no_new_content",
-        });
-        return;
-      }
-      pi.appendEntry(OM_CHECKPOINT_RECORDED, checkpoint);
-      pendingSelfCompact.checkpointRecorded = true;
-      dbg("self_compact.checkpoint_appended", {
-        id: checkpoint.id,
-        sequence: checkpoint.sequence,
-        coversUpToId: checkpoint.coversUpToId,
-      });
-    }
     runtime.compactInFlight = true;
-    runtime.tryEmitInfo(
-      hasUI,
-      ui,
-      "Observational memory: self_compact accepted; compacting at turn boundary",
-    );
     try {
+      const observerWait = maybeWaitForActiveObserverGrace(runtime, sessionId);
+      if (observerWait) {
+        const observerOutcome = await observerWait;
+        if (observerOutcome !== "none") {
+          dbg("self_compact.observer_grace", {
+            id: pendingSelfCompact.id,
+            outcome: observerOutcome,
+          });
+        }
+      }
+      const entries = ctx.sessionManager.getBranch() as Entry[];
+      if (!pendingSelfCompact.checkpointRecorded) {
+        const checkpoint = buildAgentCheckpoint(entries, pendingSelfCompact);
+        if (!checkpoint) {
+          runtime.pendingSelfCompact = undefined;
+          dbg("self_compact.skip", {
+            id: pendingSelfCompact.id,
+            reason: "no_new_content",
+          });
+          return;
+        }
+        pi.appendEntry(OM_CHECKPOINT_RECORDED, checkpoint);
+        pendingSelfCompact.checkpointRecorded = true;
+        dbg("self_compact.checkpoint_appended", {
+          id: checkpoint.id,
+          sequence: checkpoint.sequence,
+          coversUpToId: checkpoint.coversUpToId,
+        });
+      }
+      runtime.tryEmitInfo(
+        hasUI,
+        ui,
+        "Observational memory: self_compact accepted; compacting at turn boundary",
+      );
       await inlineCompact(ctx.sessionManager);
       resetMidRunRetry(runtime);
       if (sessionId) runtime.selfCompactContinuationSessionId = sessionId;
@@ -365,11 +367,10 @@ async function handleTurnEnd(
   // counted) plus the process-once agent_start warning; only scheduled
   // compactions lost to a stale ctx increment the /blackhole-memory counter.
   const nonPersisted = ctx?.sessionManager?.isPersisted?.() === false;
-  const inlineMode = mode === "resume" || nonPersisted;
-  if (mode === "off" && !nonPersisted) {
-    dbg("compaction_trigger.turn_end.skip", { reason: "midRunCompaction_off" });
-    return;
-  }
+  // `off` only suppresses pro-active mid-run compaction below the hard
+  // threshold; at/above the threshold the hard backstop still uses the
+  // transparent inline path so a long run cannot overshoot indefinitely.
+  const inlineMode = mode !== "pause" || nonPersisted;
   const skipReason = autoCompactionSkipReason(runtime);
   if (skipReason) {
     dbg("compaction_trigger.turn_end.skip", { reason: skipReason });
@@ -443,9 +444,24 @@ async function handleTurnEnd(
 
   runtime.compactInFlight = true;
 
+  // Serialize with any in-flight observer writer: let a paid observer finish
+  // within its grace period (appending its checkpoint first), then cancel it.
+  let entriesAfterObserver = entries;
+  const observerWait = maybeWaitForActiveObserverGrace(runtime, ctx.sessionManager.getSessionId());
+  if (observerWait) {
+    const observerOutcome = await observerWait;
+    if (observerOutcome !== "none") {
+      dbg("compaction_trigger.turn_end.observer_grace", { outcome: observerOutcome });
+    }
+    entriesAfterObserver = ctx.sessionManager.getBranch() as Entry[];
+  }
+
   // Only an existing checkpointed cycle needs a final observer drain; the
   // no-checkpoint path uses the VCC compile fallback and must stay synchronous.
-  if (collectCheckpoints(entries).length > 0 && uncoveredSourceEntries(entries).length > 0) {
+  if (
+    collectCheckpoints(entriesAfterObserver).length > 0 &&
+    uncoveredSourceEntries(entriesAfterObserver).length > 0
+  ) {
     await ensureCheckpointCoverageBeforeCompaction(pi, runtime, ctx as any, 2);
   }
 
@@ -560,57 +576,11 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
   // handleTurnEnd for the derivation rationale. Logged as the resolved number.
   const threshold = autoCompactThreshold(runtime.config, ctx.model);
 
-  // Manual `/blackhole` prefix flow: if the agent settled without calling
-  // self_compact (or a pending intent still exists), fold its final assistant
-  // text into an agent checkpoint and force the manual compaction to run.
-  let forcedManual = false;
-  let manualFollowUp: string | undefined;
-  try {
-    const request = runtime.manualCompactionRequest
-      ? runtime.manualCompactionRequest.sessionId === ctx.sessionManager.getSessionId()
-        ? runtime.manualCompactionRequest
-        : undefined
-      : undefined;
-    if (request) {
-      const sessionId = request.sessionId;
-      forcedManual = true;
-      manualFollowUp = request.followUpPrompt;
-      runtime.manualCompactionRequest = undefined;
-      const entries = ctx.sessionManager.getBranch() as Entry[];
-      let pending: PendingSelfCompact | undefined =
-        runtime.pendingSelfCompact?.sessionId === sessionId
-          ? runtime.pendingSelfCompact
-          : undefined;
-      if (!pending) {
-        const finalText = extractAssistantText(lastAssistantMessage(event));
-        pending = {
-          id: `sc-manual-${Date.now().toString(36)}`,
-          sessionId,
-          createdAt: Date.now(),
-          summary: finalText || "Manual compaction requested.",
-          manual: true,
-        };
-      }
-      runtime.pendingSelfCompact = undefined;
-      const checkpoint = buildAgentCheckpoint(entries, pending);
-      if (checkpoint) {
-        pi.appendEntry(OM_CHECKPOINT_RECORDED, checkpoint);
-        dbg("manual_compaction.checkpoint_appended", {
-          id: checkpoint.id,
-          sequence: checkpoint.sequence,
-        });
-      }
-    }
-  } catch {
-    // Stale ctx or unusual host shape; continue with the normal cleanup path.
-  }
-
   // Synthetic continuation after a self_compact run that settled on its own:
   // one extra turn so the agent resumes the work rather than mistaking the
   // compaction boundary for a finished task.
   try {
     if (
-      !forcedManual &&
       runtime.selfCompactContinuationSessionId &&
       runtime.selfCompactContinuationSessionId === ctx.sessionManager.getSessionId() &&
       typeof pi.sendMessage === "function"
@@ -656,7 +626,7 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
     dbg("compaction_trigger.skip", { reason: "inline_adapter_unsupported" });
     return;
   }
-  const skipReason = forcedManual ? null : autoCompactionSkipReason(runtime);
+  const skipReason = autoCompactionSkipReason(runtime);
   if (skipReason) {
     dbg("compaction_trigger.skip", { reason: skipReason });
     return;
@@ -689,12 +659,11 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
   });
 
   const measurement = measureContextUsage(entries, runtime.config, ctx.model);
-  const tokens = forcedManual ? threshold : measurement.tokens;
+  const tokens = measurement.tokens;
   dbg("compaction_trigger.tokens", {
     tokens,
     threshold,
     branchLength: entries.length,
-    forcedManual,
     context: contextAccountingDebug(measurement),
   });
   if (tokens < threshold) {
@@ -840,7 +809,7 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
         ok: currentTokens >= threshold,
         context: contextAccountingDebug(currentMeasurement),
       });
-      if (!forcedManual && currentTokens < threshold) {
+      if (currentTokens < threshold) {
         runtime.compactInFlight = false;
         runtime.autoCompactionController = null;
         dbg("compaction_trigger.microtask.bail", {
@@ -867,9 +836,18 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
         return;
       }
 
+      let entriesAfterObserver = currentEntries;
+      const observerWait = maybeWaitForActiveObserverGrace(runtime, sessionId);
+      if (observerWait) {
+        const observerOutcome = await observerWait;
+        if (observerOutcome !== "none") {
+          dbg("compaction_trigger.microtask.observer_grace", { outcome: observerOutcome });
+        }
+        entriesAfterObserver = ctx.sessionManager.getBranch() as Entry[];
+      }
       if (
-        collectCheckpoints(currentEntries).length > 0 &&
-        uncoveredSourceEntries(currentEntries).length > 0
+        collectCheckpoints(entriesAfterObserver).length > 0 &&
+        uncoveredSourceEntries(entriesAfterObserver).length > 0
       ) {
         await ensureCheckpointCoverageBeforeCompaction(pi, runtime, ctx as any, 2);
       }
@@ -878,18 +856,10 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
       // agent_start doesn't abort an in-progress compact.
       runtime.autoCompactionController = null;
       ctx.compact({
-        ...(forcedManual ? { customInstructions: PI_VCC_COMPACT_INSTRUCTION } : {}),
         onComplete: (result: any) => {
           runtime.compactInFlight = false;
-          dbg("compaction_trigger.onComplete", { result: !!result, forcedManual });
+          dbg("compaction_trigger.onComplete", { result: !!result });
           runtime.tryEmitInfo(hasUI, ui, "Observational memory: compaction complete");
-          if (forcedManual && manualFollowUp) {
-            try {
-              void Promise.resolve(pi.sendUserMessage(manualFollowUp)).catch(() => {});
-            } catch {
-              // Best-effort follow-up after manual compaction.
-            }
-          }
         },
         onError: (error: { message: string }) => {
           runtime.compactInFlight = false;

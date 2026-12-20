@@ -41,7 +41,6 @@ function setup(entries: Entry[], configOverrides: Record<string, unknown> = {}):
     },
     ensureConfig: vi.fn(),
     pendingSelfCompact: undefined,
-    manualCompactionRequest: undefined,
   };
   let tool: any;
   const pi: any = {
@@ -79,6 +78,8 @@ describe("self_compact tool", () => {
     expect(tool.description).toContain("forward-looking handoff");
     expect(tool.promptGuidelines.join(" ")).toContain("future self");
     expect(tool.promptGuidelines.join(" ")).toContain("do not recap");
+    expect(tool.promptGuidelines.join(" ").toLowerCase()).toContain("stop");
+    expect(tool.promptGuidelines.join(" ")).toContain("next output");
   });
 
   it("rejects below the 50% eligibility gate without changing pending state", async () => {
@@ -129,13 +130,13 @@ describe("self_compact tool", () => {
     });
   });
 
-  it("allows manual /blackhole requests below threshold and consumes the request", async () => {
-    const { tool, ctx, runtime } = setup([messageEntry("small", 10)]);
-    runtime.manualCompactionRequest = { sessionId: "session-1", requestedAt: Date.now() };
+  it("rejects below threshold even when compaction mode is manual", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("small", 10)], {
+      compaction: "manual",
+    });
     const result = await call(tool, { summary: "manual summary" }, ctx);
-    expect(result.details).toMatchObject({ accepted: true });
-    expect(runtime.pendingSelfCompact.manual).toBe(true);
-    expect(runtime.manualCompactionRequest).toBeUndefined();
+    expect(result.details).toMatchObject({ accepted: false, reason: "threshold_not_reached" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
   });
 
   it("rejects in pi-default engine mode", async () => {

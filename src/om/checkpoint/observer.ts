@@ -18,7 +18,7 @@ import {
 } from "../provider-stream.js";
 import { workerCacheKey } from "../worker-cache-key.js";
 import { runWorkerAttempt } from "../worker-attempt.js";
-import { effectiveContextWindow } from "../model-budget.js";
+import { autoCompactThreshold, effectiveContextWindow } from "../model-budget.js";
 import { boundedMaxTokens, AGENT_LOOP_MAX_TOKENS } from "../model-budget.js";
 import {
   captureStreamEventUsage,
@@ -27,10 +27,14 @@ import {
   type WorkerCallUsage,
   WorkerUsageTracker,
 } from "../worker-usage.js";
-import { checkpointObserverBudget } from "./budget.js";
+import { checkpointObserverBudget, checkpointSummaryBudgetTokens } from "./budget.js";
 import { workerStaticPromptTokens } from "../prompt-budget.js";
 import { trimSerializedPrefix } from "../source-chunking.js";
-import { serializeSourceAddressedBranchEntries } from "../serialize.js";
+import { estimateStringTokens } from "../tokens.js";
+import {
+  DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS,
+  serializeSourceAddressedBranchEntries,
+} from "../serialize.js";
 import { isStaleExtensionContextError, WorkerStreamError } from "../retryable-error.js";
 import { debugLog, withDebugLogContext } from "../debug-log.js";
 import type { Entry, WorkerUsage } from "../ledger/types.js";
@@ -47,6 +51,7 @@ import {
   emptyCheckpointState,
   normalizeCheckpointDelta,
   normalizeCheckpointState,
+  normalizeStringArray,
   CHECKPOINT_NOTE_CUSTOM_TYPE,
   OM_CHECKPOINT_RECORDED,
   type CheckpointDelta,
@@ -111,6 +116,7 @@ export interface CheckpointObserverAgentResult {
   delta: CheckpointDelta;
   sourceEntryIds: string[];
   complete: boolean;
+  supersededConstraints?: string[];
   usage?: WorkerUsage;
 }
 
@@ -165,7 +171,7 @@ ${args.priorStateText}
 NEW CONVERSATION CHUNK:
 ${args.chunk}
 
-Write a forward-looking handoff for the resuming future assistant: prioritize next actions, blockers, constraints, rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta, and exact sourceEntryIds from the chunk. Set complete=true.`;
+Update ONLY what this chunk changes. The previous canonical state is authoritative; keep still-valid facts, revise changed facts, and list exact revoked prior constraints in state.supersededConstraints (never silently drop them or keep stale ones). Ignore transient meta/preload instructions and obsolete instructions this chunk supersedes. Tool-result truncation/repetition markers mean omitted bytes exist in recall: do not invent their contents. Write a compact forward-looking handoff for the resuming future assistant: ordered next actions, blockers, active constraints, decisions with rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta (only new facts), and exact sourceEntryIds from the chunk. Set complete=true.`;
 
   const prompts: Message[] = [
     {
@@ -245,11 +251,13 @@ Write a forward-looking handoff for the resuming future assistant: prioritize ne
   }
   const params = captured.params;
   const usage = usageTracker.snapshot();
+  const supersededConstraints = normalizeStringArray(params.state.supersededConstraints);
   return {
     state: normalizeCheckpointState(params.state),
     delta: normalizeCheckpointDelta(params.delta),
     sourceEntryIds: captured.sourceEntryIds,
     complete: params.complete !== false,
+    ...(supersededConstraints.length > 0 ? { supersededConstraints } : {}),
     ...(usage.calls > 0 ? { usage } : {}),
   };
 }
@@ -271,20 +279,37 @@ export function sendCheckpointBoundaryNote(
     if (typeof pi.sendMessage !== "function") return;
     const location = anchor || `entry ${record.coversUpToId}`;
     const text =
-      `Checkpoint ${record.sequence} saved (${location}). Earlier work is already captured; if you call self_compact, ` +
-      `hand off only what changed since here — prioritize next steps, blockers, constraints, decisions/rationale, and ` +
-      `rejected approaches rather than recapping code or git-discoverable details.`;
+      `Checkpoint ${record.sequence} saved (${location}). Earlier work is already captured; do not re-summarize it. ` +
+      `When compaction is near, STOP new work and make your next action self_compact with only changes since here: ` +
+      `ordered next steps, blockers, active constraints, decisions/rationale, and rejected approaches. ` +
+      `Retire revoked constraints explicitly via state.supersededConstraints; skip code/git/recall-discoverable details.`;
     pi.sendMessage(
       {
         customType: CHECKPOINT_NOTE_CUSTOM_TYPE,
         content: text,
         display: false,
       },
-      { deliverAs: "nextTurn" },
+      { deliverAs: "steer" },
     );
   } catch {
     // Boundary note is a best-effort context hint; never break a checkpoint commit.
   }
+}
+
+function branchStillAllowsObserverCommit(snapshot: Entry[], live: Entry[]): boolean {
+  if (live.length < snapshot.length) return false;
+  for (let index = 0; index < snapshot.length; index++) {
+    if (snapshot[index]?.id !== live[index]?.id) return false;
+  }
+  // Any compaction or checkpoint appended after our snapshot is a competing
+  // writer: discard this result rather than regressing canonical state/sequence.
+  for (let index = snapshot.length; index < live.length; index++) {
+    const entry = live[index];
+    if (!entry) continue;
+    if (entry.type === "compaction") return false;
+    if (entry.type === "custom" && entry.customType === OM_CHECKPOINT_RECORDED) return false;
+  }
+  return true;
 }
 
 export async function runCheckpointObserverPass(
@@ -297,7 +322,7 @@ export async function runCheckpointObserverPass(
   runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
   let entries: Entry[];
   try {
-    entries = ctx.sessionManager.getBranch() as Entry[];
+    entries = [...(ctx.sessionManager.getBranch() as Entry[])];
   } catch (error) {
     if (isStaleExtensionContextError(error)) return { ok: false, reason: "stale_ctx" };
     throw error;
@@ -311,160 +336,259 @@ export async function runCheckpointObserverPass(
     return { ok: false, skipped: true, reason: "stale_generation" };
   }
 
+  const observerRun = runtime.beginCheckpointObserver(sessionId);
+  if (!observerRun) return { ok: false, skipped: true, reason: "observer_in_flight" };
+  const observerSignal = observerRun.controller.signal;
+  const forwardAbort = () => {
+    if (!observerRun.controller.signal.aborted) {
+      observerRun.controller.abort(activeGeneration.signal.reason);
+    }
+  };
+  activeGeneration.signal.addEventListener("abort", forwardAbort, { once: true });
+  if (activeGeneration.signal.aborted) forwardAbort();
+  const cancelledResult = (): CheckpointObserverPassResult => ({
+    ok: false,
+    skipped: true,
+    reason: !runtime.isGenerationActive(activeGeneration)
+      ? "stale_generation"
+      : "observer_cancelled",
+  });
   const runId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
-  return withDebugLogContext(
-    { enabled: runtime.config.debugLog === true, cwd: ctx.cwd, runId },
-    async () => {
-      let lastError: unknown;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (!runtime.isGenerationActive(activeGeneration)) {
-          return { ok: false, skipped: true, reason: "stale_generation" };
-        }
-        const resolved = await runtime.resolveModel(
-          {
-            model: ctx.model,
-            modelRegistry: ctx.modelRegistry,
-            hasUI: ctx.hasUI,
-            ui: ctx.ui,
-            stageModel: runtime.config.observerModel,
-            stageFallbacks: runtime.config.observerFallbackModels ?? [],
-          },
-          activeGeneration.signal,
-        );
-        if (!resolved.ok) {
-          return { ok: false, reason: resolved.reason };
-        }
-        const candidateConfig =
-          resolved.source === "candidate" ? resolved.candidateConfig : runtime.config.observerModel;
-        const window = effectiveContextWindow(
-          resolved.model,
-          resolved.source === "candidate" ? resolved.candidateConfig : undefined,
-        );
-        const priorStateText = renderObserverPreamble(entries);
-        const budget = checkpointObserverBudget({
-          window,
-          model: resolved.model,
-          staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
-          priorStateText,
-        });
-        runtime.lastObserverBudget = {
-          window,
-          inputBudget: budget.inputBudget,
-          outputAllowance: budget.outputAllowance,
-          usableChunkTokens: budget.usableChunkTokens,
-        };
-        if (budget.usableChunkTokens <= 0) {
-          return { ok: false, reason: "observer_input_budget_exhausted" };
-        }
-        const delivered = trimSerializedPrefix(uncovered, budget.usableChunkTokens);
-        const serialized = serializeSourceAddressedBranchEntries(delivered);
-        if (serialized.sourceEntryIds.length === 0) {
-          return { ok: false, reason: "no_serializable_source_entries" };
-        }
-        const thinking = stageThinking(runtime, candidateConfig);
-        const modelId = modelIdentity(resolved.model);
-        const headers = withProviderAttributionHeaders(resolved.model, resolved.headers, sessionId);
-        try {
-          const runAgent = deps?.runAgent ?? runCheckpointObserverAgent;
-          const result = await runWorkerAttempt(
-            "observer",
-            runtime.config.workerAttemptTimeoutMs,
-            activeGeneration.signal,
-            (signal) =>
-              runAgent({
-                model: resolved.model,
-                apiKey: resolved.apiKey,
-                headers,
-                env: resolved.env,
-                priorStateText,
-                chunk: serialized.text,
-                allowedSourceEntryIds: serialized.sourceEntryIds,
-                signal,
-                maxTurns: 4,
-                maxOutputTokens: budget.outputAllowance,
-                thinkingLevel: thinking,
-                providerIdleTimeoutMs: runtime.config.providerIdleTimeoutMs,
+  try {
+    return await withDebugLogContext(
+      { enabled: runtime.config.debugLog === true, cwd: ctx.cwd, runId },
+      async () => {
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 5; attempt++) {
+          if (!runtime.isGenerationActive(activeGeneration)) {
+            return { ok: false, skipped: true, reason: "stale_generation" };
+          }
+          if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
+            return cancelledResult();
+          }
+          let resolved: Awaited<ReturnType<Runtime["resolveModel"]>>;
+          try {
+            resolved = await runtime.resolveModel(
+              {
+                model: ctx.model,
                 modelRegistry: ctx.modelRegistry,
-                sessionId,
-                cacheKey: workerCacheKey("observer", sessionId),
-                cacheRetention: runtime.config.cacheRetention,
-              }),
+                hasUI: ctx.hasUI,
+                ui: ctx.ui,
+                stageModel: runtime.config.observerModel,
+                stageFallbacks: runtime.config.observerFallbackModels ?? [],
+              },
+              observerSignal,
+            );
+          } catch (error) {
+            if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
+              return cancelledResult();
+            }
+            throw error;
+          }
+          if (!runtime.isGenerationActive(activeGeneration)) {
+            return { ok: false, skipped: true, reason: "stale_generation" };
+          }
+          if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
+            return cancelledResult();
+          }
+          if (!resolved.ok) {
+            return { ok: false, reason: resolved.reason };
+          }
+          const candidateConfig =
+            resolved.source === "candidate"
+              ? resolved.candidateConfig
+              : runtime.config.observerModel;
+          const window = effectiveContextWindow(
+            resolved.model,
+            resolved.source === "candidate" ? resolved.candidateConfig : undefined,
           );
-          if (!runtime.isGenerationActive(activeGeneration)) {
-            return { ok: false, skipped: true, reason: "stale_generation" };
+          const priorStateText = renderObserverPreamble(entries);
+          const summaryBudgetTokens = checkpointSummaryBudgetTokens({
+            threshold: autoCompactThreshold(runtime.config, ctx.model as any),
+            configured: runtime.config.checkpointSummaryMaxTokens,
+          });
+          const budget = checkpointObserverBudget({
+            window,
+            model: resolved.model,
+            staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
+            priorStateText,
+            summaryBudgetTokens,
+          });
+          runtime.lastObserverBudget = {
+            window,
+            inputBudget: budget.inputBudget,
+            outputAllowance: budget.outputAllowance,
+            usableChunkTokens: budget.usableChunkTokens,
+          };
+          if (budget.usableChunkTokens <= 0) {
+            return { ok: false, reason: "observer_input_budget_exhausted" };
           }
-          const coverage = buildCoverageRange(uncovered, serialized.sourceEntryIds, {
-            fullChunk: result.complete,
-            citedIds: result.sourceEntryIds,
-          });
-          if (!coverage) {
-            throw new WorkerStreamError(
-              "Checkpoint observer: produced no coverable source range",
-              0,
-              false,
-              false,
-            );
+          const serializeOptions = {
+            toolResultMaxChars:
+              runtime.config.observerToolResultMaxChars ?? DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS,
+            collapseRepeatedToolResults: true,
+          };
+          const delivered = trimSerializedPrefix(
+            uncovered,
+            budget.usableChunkTokens,
+            serializeOptions,
+          );
+          const serialized = serializeSourceAddressedBranchEntries(delivered, serializeOptions);
+          if (serialized.sourceEntryIds.length === 0) {
+            return { ok: false, reason: "no_serializable_source_entries" };
           }
-          // Harness-side carry-forward guard: an observer may rewrite the
-          // narrative state, but earlier completed milestones and user
-          // constraints are unioned so a forgetful pass cannot silently erase
-          // them across compaction cycles.
-          const previousState = latestCheckpoint(entries)?.record.state ?? emptyCheckpointState();
-          const state = applyStatePatch(previousState, result.state);
-          const record = makeObserverCheckpoint({
-            entries,
-            state,
-            delta: result.delta,
-            coverage,
-            model: modelId,
-            thinking,
-            ...(result.usage ? { usage: result.usage } : {}),
-          });
-          pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
-          sendCheckpointBoundaryNote(pi, record);
-          debugLog("checkpoint.recorded", {
-            id: record.id,
-            sequence: record.sequence,
-            source: record.source,
-            coversFromId: record.coversFromId,
-            coversUpToId: record.coversUpToId,
-            sourceEntryCount: record.sourceEntryIds.length,
-            model: modelId,
-          });
-          runtime.lastObserverError = undefined;
-          return { ok: true, record };
-        } catch (error) {
-          lastError = error;
-          if (!runtime.isGenerationActive(activeGeneration)) {
-            return { ok: false, skipped: true, reason: "stale_generation" };
+          const serializedTokens = estimateStringTokens(serialized.text);
+          if (serializedTokens > budget.usableChunkTokens) {
+            const message =
+              `Checkpoint observer: oversized head source entry (~${serializedTokens} tokens) ` +
+              `exceeds usable chunk budget (${budget.usableChunkTokens} tokens)`;
+            runtime.lastObserverError = message;
+            runtime.markConsolidationError();
+            return { ok: false, reason: "oversized_source_entry", error: message };
           }
-          const message = error instanceof Error ? error.message : String(error);
-          debugLog("checkpoint.observer_attempt_error", {
-            attempt,
-            model: modelId,
-            message,
-          });
-          if (resolved.source === "candidate") {
-            runtime.recordRetryableError(resolved.candidateConfig, error, "observer");
-          } else {
-            runtime.recordDeterministicError(
-              resolved.model,
-              error,
+          const thinking = stageThinking(runtime, candidateConfig);
+          const modelId = modelIdentity(resolved.model);
+          const headers = withProviderAttributionHeaders(
+            resolved.model,
+            resolved.headers,
+            sessionId,
+          );
+          try {
+            const runAgent = deps?.runAgent ?? runCheckpointObserverAgent;
+            const result = await runWorkerAttempt(
               "observer",
-              runtime.config.observerModel,
+              runtime.config.workerAttemptTimeoutMs,
+              observerSignal,
+              (signal) =>
+                runAgent({
+                  model: resolved.model,
+                  apiKey: resolved.apiKey,
+                  headers,
+                  env: resolved.env,
+                  priorStateText,
+                  chunk: serialized.text,
+                  allowedSourceEntryIds: serialized.sourceEntryIds,
+                  signal,
+                  maxTurns: runtime.config.agentMaxTurns ?? 4,
+                  maxOutputTokens: budget.outputAllowance,
+                  thinkingLevel: thinking,
+                  providerIdleTimeoutMs: runtime.config.providerIdleTimeoutMs,
+                  modelRegistry: ctx.modelRegistry,
+                  sessionId,
+                  cacheKey: workerCacheKey("observer", sessionId),
+                  cacheRetention: runtime.config.cacheRetention,
+                }),
             );
-          }
-          if (isStaleExtensionContextError(error)) {
-            return { ok: false, reason: "stale_ctx", error: message };
+            if (!runtime.isGenerationActive(activeGeneration)) {
+              return { ok: false, skipped: true, reason: "stale_generation" };
+            }
+            if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
+              return cancelledResult();
+            }
+            const coverage = buildCoverageRange(uncovered, serialized.sourceEntryIds, {
+              fullChunk: result.complete,
+              citedIds: result.sourceEntryIds,
+            });
+            if (!coverage) {
+              throw new WorkerStreamError(
+                "Checkpoint observer: incomplete result has no cited head prefix",
+                0,
+                false,
+                false,
+              );
+            }
+            // Rebase sequence/state against the live branch immediately before
+            // the synchronous append. Any competing compaction/checkpoint
+            // appended while the observer awaited the model discards this run;
+            // ordinary new source entries appended meanwhile remain uncovered.
+            let liveEntries: Entry[];
+            try {
+              liveEntries = ctx.sessionManager.getBranch() as Entry[];
+            } catch (error) {
+              if (isStaleExtensionContextError(error)) {
+                return {
+                  ok: false,
+                  reason: "stale_ctx",
+                  error: error instanceof Error ? error.message : String(error),
+                };
+              }
+              throw error;
+            }
+            if (!branchStillAllowsObserverCommit(entries, liveEntries)) {
+              return { ok: false, skipped: true, reason: "branch_changed" };
+            }
+            // Harness-side carry-forward guard: an observer may rewrite the
+            // narrative state, but earlier completed milestones and user
+            // constraints are unioned unless explicitly superseded.
+            const previousState =
+              latestCheckpoint(liveEntries)?.record.state ?? emptyCheckpointState();
+            const state = applyStatePatch(previousState, {
+              ...result.state,
+              ...(result.supersededConstraints
+                ? { supersededConstraints: result.supersededConstraints }
+                : {}),
+            });
+            const record = makeObserverCheckpoint({
+              entries: liveEntries,
+              state,
+              delta: result.delta,
+              coverage,
+              model: modelId,
+              thinking,
+              ...(result.usage ? { usage: result.usage } : {}),
+            });
+            pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
+            sendCheckpointBoundaryNote(pi, record);
+            debugLog("checkpoint.recorded", {
+              id: record.id,
+              sequence: record.sequence,
+              source: record.source,
+              coversFromId: record.coversFromId,
+              coversUpToId: record.coversUpToId,
+              sourceEntryCount: record.sourceEntryIds.length,
+              model: modelId,
+            });
+            runtime.lastObserverError = undefined;
+            return { ok: true, record };
+          } catch (error) {
+            lastError = error;
+            if (!runtime.isGenerationActive(activeGeneration)) {
+              return { ok: false, skipped: true, reason: "stale_generation" };
+            }
+            if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
+              return cancelledResult();
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            debugLog("checkpoint.observer_attempt_error", {
+              attempt,
+              model: modelId,
+              message,
+            });
+            if (resolved.source === "candidate") {
+              runtime.recordRetryableError(resolved.candidateConfig, error, "observer");
+            } else {
+              runtime.recordDeterministicError(
+                resolved.model,
+                error,
+                "observer",
+                runtime.config.observerModel,
+              );
+            }
+            if (isStaleExtensionContextError(error)) {
+              return { ok: false, reason: "stale_ctx", error: message };
+            }
           }
         }
-      }
-      const message = lastError instanceof Error ? lastError.message : String(lastError);
-      runtime.lastObserverError = message;
-      runtime.markConsolidationError();
-      return { ok: false, error: message, reason: "observer_failed" };
-    },
-  );
+        const message = lastError instanceof Error ? lastError.message : String(lastError);
+        runtime.lastObserverError = message;
+        runtime.markConsolidationError();
+        return { ok: false, error: message, reason: "observer_failed" };
+      },
+    );
+  } finally {
+    activeGeneration.signal.removeEventListener("abort", forwardAbort);
+    runtime.endCheckpointObserver(observerRun);
+  }
 }
 
 export async function ensureCheckpointCoverageBeforeCompaction(

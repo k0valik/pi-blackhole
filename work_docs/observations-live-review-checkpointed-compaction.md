@@ -85,6 +85,18 @@ Checked current code while planning the next iteration:
 5. **Implement observer digest/truncation + threshold-relative summary budget** after comparing baseline output, then evaluate quality/latency/token usage against the preserved fixture.
 6. **Address live-confirmed structural issues before relying on multi-cycle quality:** writer serialization/observer grace timeout on self_compact, fail-closed partial coverage, and constraint supersession/session capacity caps.
 
+## Iteration 5 update (2026-12-20)
+
+The structural items above are now implemented in the working tree and covered by unit tests (full verification pending after docs edits):
+
+- **Coverage fail-closed:** incomplete chunks without a cited contiguous head prefix produce no coverage.
+- **Writer serialization + observer grace:** active observer runs are tracked; compaction paths wait up to `observerGraceTimeoutMs` (default 30s, 0 cancels immediately), cancel on timeout, reject competing checkpoint/compaction writes, and rebase observer commits against the live branch. A grace-completed observer covering all entries still preserves the queued agent handoff. Overlapping automatic observer launches are suppressed during compaction/pending `self_compact`.
+- **Constraint lifecycle + caps:** `state.supersededConstraints` removes exact prior constraints (even if repeated incoming; unknown harmless). Canonical state caps: completed 20 newest, inProgress 8, blocked 8, nextActions 12, constraints 24 newest. Delta caps: decisions 12, rejectedApproaches 8, importantEvents 12 newest, filesChanged 24, openQuestions 8, verification 8 per list newest; enforced for observer and agent checkpoints (agent narrative included in importantEvents).
+- **Observer digest + budgets:** `observerToolResultMaxChars` default 4000 (0 disables), head/tail excerpts with omitted counts + recall pointers, repeated large results collapsed; oversized single entry fails with `oversized_source_entry`; observer honors `agentMaxTurns`. `checkpointSummaryMaxTokens` default 0 derives 12% of threshold clamped 1500..40000 (fallback 6000); caps canonical state (~45%), history (~20%, default 6000), total rendered summary/fallback, and observer output allowance. Collapsed history max 8 detailed skeletons + aggregate recall line; highlights 600 chars.
+- **Config/schedule/medium fixes:** `checkpointFractions` default [0.3, 0.55] (env override, sorted/deduped); idle/grace timers bounded by Node max; `midRunCompaction: "off"` still runs the hard-threshold inline backstop.
+- **Steering/timing:** notice, boundary notes, and continuation use `deliverAs: "steer"` while urgent stop/next-action prompt wording tells the agent to make its next action `self_compact` alone. Manual `/blackhole` waits for an active observer, runs a due observer, compacts immediately with checkpoints/VCC fallback, and sends `blackhole-compaction-continue` (or supplied follow-up prompt) only in `onComplete`; pre-compaction steering and manual self_compact bypass were removed.
+- **Still pending live evaluation:** empty-seed 256k baseline, same-session 512k continuation with 2–3 observer runs around ~400k, prompt/thinking/cost tuning, giant latest-user-message tail, image serialization #228, and user-assisted host/rewind/subagent validation.
+
 ## Future plan: image blocks in observer/worker serialization
 
 Tracked in [#228](https://github.com/k0valik/pi-blackhole/issues/228) (applies to the checkpoint path and legacy Observer/Reflector/Dropper paths on `dev`/`main`).

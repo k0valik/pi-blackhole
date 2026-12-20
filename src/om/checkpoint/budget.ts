@@ -24,6 +24,12 @@ export const OBSERVER_MIN_OUTPUT_ALLOWANCE_TOKENS = MIN_WORKER_OUTPUT_ALLOWANCE_
 /** Floor for observer chunk fitting when enough budget exists. */
 export const OBSERVER_MIN_CHUNK_TOKENS = 512;
 
+/** Rendered checkpoint summary budget relative to the effective threshold. */
+export const CHECKPOINT_SUMMARY_BUDGET_FRACTION = 0.12;
+export const MIN_CHECKPOINT_SUMMARY_BUDGET_TOKENS = 1_500;
+export const MAX_CHECKPOINT_SUMMARY_BUDGET_TOKENS = 40_000;
+export const DEFAULT_CHECKPOINT_SUMMARY_BUDGET_TOKENS = 6_000;
+
 export function observerOutputReserveTokens(model: Model<any> | undefined): number {
   return workerOutputReserveTokens(model);
 }
@@ -50,6 +56,8 @@ export interface CheckpointObserverBudgetInput {
   priorStateTokens?: number;
   safetyMarginTokens?: number;
   turnHeadroomTokens?: number;
+  /** Threshold-relative cap for observer generation output, when known. */
+  summaryBudgetTokens?: number;
 }
 
 export interface CheckpointObserverBudget {
@@ -70,11 +78,14 @@ export function checkpointObserverBudget(
   const window = Number.isFinite(input.window) && input.window > 0 ? input.window : 128_000;
   const safetyMarginTokens = input.safetyMarginTokens ?? OBSERVER_SAFETY_MARGIN_TOKENS;
   const turnHeadroomTokens = input.turnHeadroomTokens ?? OBSERVER_TURN_HEADROOM_TOKENS;
-  const outputAllowance = observerOutputAllowance(window, input.model);
-  const inputBudget =
-    input.safetyMarginTokens === undefined
-      ? observerInputBudget(window, input.model)
-      : Math.max(0, window - outputAllowance - safetyMarginTokens);
+  const modelAllowance = observerOutputAllowance(window, input.model);
+  const outputAllowance =
+    typeof input.summaryBudgetTokens === "number" &&
+    Number.isFinite(input.summaryBudgetTokens) &&
+    input.summaryBudgetTokens > 0
+      ? Math.max(1, Math.min(modelAllowance, Math.floor(input.summaryBudgetTokens)))
+      : modelAllowance;
+  const inputBudget = Math.max(0, window - outputAllowance - safetyMarginTokens);
   const priorStateTokens =
     input.priorStateTokens ?? estimateStringTokens(input.priorStateText ?? "");
   const usableChunkTokens = Math.max(
@@ -102,4 +113,60 @@ export function observerSpacingTokens(
   budget: Pick<CheckpointObserverBudget, "usableChunkTokens">,
 ): number | undefined {
   return budget.usableChunkTokens > 0 ? budget.usableChunkTokens : undefined;
+}
+
+/**
+ * Resolve the rendered checkpoint summary budget. An explicit positive setting
+ * wins; otherwise derive a threshold-relative target so larger-window sessions
+ * can carry richer handoffs while small windows stay tight and safe.
+ */
+export function checkpointSummaryBudgetTokens(input: {
+  threshold?: number;
+  configured?: number;
+}): number {
+  const configured = input.configured;
+  if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) {
+    return Math.floor(configured);
+  }
+  const threshold = input.threshold;
+  if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold <= 0) {
+    return DEFAULT_CHECKPOINT_SUMMARY_BUDGET_TOKENS;
+  }
+  return Math.min(
+    MAX_CHECKPOINT_SUMMARY_BUDGET_TOKENS,
+    Math.max(
+      MIN_CHECKPOINT_SUMMARY_BUDGET_TOKENS,
+      Math.floor(threshold * CHECKPOINT_SUMMARY_BUDGET_FRACTION),
+    ),
+  );
+}
+
+/**
+ * Hard deterministic bound for a rendered section/summary: when over budget,
+ * keep a leading prefix that fits and append a recall/truncation marker.
+ */
+export function fitTextToTokens(text: string, maxTokens: number, marker: string): string {
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0 || estimateStringTokens(text) <= maxTokens) {
+    return text;
+  }
+  const suffix = `\n${marker}`;
+  if (estimateStringTokens(suffix) > maxTokens) {
+    // Degenerate budget smaller than the marker itself: truncate the marker.
+    let lo = 0;
+    let hi = suffix.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (estimateStringTokens(marker.slice(0, mid)) <= maxTokens) lo = mid;
+      else hi = mid - 1;
+    }
+    return marker.slice(0, lo).trim();
+  }
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (estimateStringTokens(text.slice(0, mid) + suffix) <= maxTokens) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${text.slice(0, lo).replace(/\s+$/, "")}${suffix}`;
 }

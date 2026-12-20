@@ -39,6 +39,25 @@ function makeEnv(entries: Entry[], resolveModels?: any[]) {
     ensureConfig: vi.fn(),
     captureGeneration: () => generation,
     isGenerationActive: () => true,
+    activeCheckpointObserver: undefined as any,
+    beginCheckpointObserver(sessionId: string) {
+      if (this.activeCheckpointObserver) return undefined;
+      const controller = new AbortController();
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const run = { sessionId, controller, startedAt: Date.now(), done, resolveDone };
+      this.activeCheckpointObserver = run;
+      return run;
+    },
+    isCheckpointObserverRunActive(run: any) {
+      return this.activeCheckpointObserver === run && !run.controller.signal.aborted;
+    },
+    endCheckpointObserver(run: any) {
+      if (this.activeCheckpointObserver === run) this.activeCheckpointObserver = undefined;
+      run.resolveDone();
+    },
     resolveModel: vi.fn(async () => {
       if (queue) return queue.shift() ?? { ok: false, reason: "none" };
       return {
@@ -119,6 +138,56 @@ describe("runCheckpointObserverPass", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]!.message.customType).toBe("blackhole-checkpoint");
     expect(messages[0]!.message.content).toContain("self_compact");
+    expect(messages[0]!.message.content).toContain("supersededConstraints");
+    expect(messages[0]!.options).toMatchObject({ deliverAs: "steer" });
+  });
+
+  it("fails closed when an incomplete chunk has no cited head prefix", async () => {
+    const entries = [messageEntry("a"), messageEntry("b"), messageEntry("c")];
+    const { pi, runtime, ctx, appended } = makeEnv(entries);
+    const runAgent = vi.fn(async () => ({
+      state,
+      delta,
+      sourceEntryIds: ["b"],
+      complete: false,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("observer_failed");
+    expect(appended).toHaveLength(0);
+  });
+
+  it("rejects an oversized single source entry instead of sending it over budget", async () => {
+    const entries = [messageEntry("a", 40_000)];
+    const model = {
+      ok: true as const,
+      source: "candidate" as const,
+      candidateConfig: { provider: "test", id: "small" },
+      model: { provider: "test", id: "small", contextWindow: 12_000 },
+      apiKey: "key",
+    };
+    const { pi, runtime, ctx, appended } = makeEnv(entries, [model]);
+    const runAgent = vi.fn();
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result).toMatchObject({ ok: false, reason: "oversized_source_entry" });
+    expect(result.error).toContain("oversized");
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+  });
+
+  it("honors agentMaxTurns for the observer loop", async () => {
+    const entries = [messageEntry("a")];
+    const { pi, runtime, ctx, appended } = makeEnv(entries);
+    runtime.config.agentMaxTurns = 7;
+    let seenMaxTurns: unknown;
+    const runAgent = vi.fn(async (args: any) => {
+      seenMaxTurns = args.maxTurns;
+      return { state, delta, sourceEntryIds: ["a"], complete: true };
+    });
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(seenMaxTurns).toBe(7);
+    expect(appended).toHaveLength(1);
   });
 
   it("commits only the cited head prefix when the agent marks the chunk incomplete", async () => {

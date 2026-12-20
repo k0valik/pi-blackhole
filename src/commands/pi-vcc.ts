@@ -39,6 +39,10 @@ const manualRefusalMessage = (reason: CompactionIneligibility): string =>
     ? "blackhole: already compacted — nothing new to compact since the last summary"
     : "blackhole: nothing to compact yet — Pi's keep-recent budget still covers this branch";
 
+const COMPACTION_CONTINUE_MESSAGE =
+  "Compaction is complete. Continue the work started: review the updated session state and " +
+  "next actions, then proceed without waiting for a new user message.";
+
 export const registerPiVccCommand = (pi: ExtensionAPI, runtime: Runtime) => {
   const prefixMatch = (value: string, prefix: string): boolean => {
     return value.toLowerCase().startsWith(prefix.toLowerCase());
@@ -183,38 +187,34 @@ export const registerPiVccCommand = (pi: ExtensionAPI, runtime: Runtime) => {
         return;
       }
 
-      // Manual `/blackhole` flow: when an observer checkpoint is due, run it
-      // now and compact; otherwise emit a prefix-compaction steering message
-      // telling the agent to stop other work and submit its summary through
-      // `self_compact`, then let the compaction trigger compact when it settles.
+      // Serialize `/blackhole` compaction with an already-started observer:
+      // let a paid observer finish within the configured grace period before
+      // evaluating/compacting. Manual compaction runs immediately with existing
+      // checkpoints (or the VCC fallback); when an observer checkpoint is due,
+      // run it first. The continuation steer must land only after `ctx.compact`
+      // finishes so the branch order is tail -> compaction summary -> steer.
+      const waitForActiveObserverGrace = async (): Promise<void> => {
+        if (
+          runtime.activeCheckpointObserver?.sessionId === sessionId &&
+          typeof runtime.waitForActiveCheckpointObserver === "function"
+        ) {
+          await runtime.waitForActiveCheckpointObserver(
+            sessionId,
+            runtime.config.observerGraceTimeoutMs,
+          );
+        }
+      };
+      await waitForActiveObserverGrace();
       if (
         runtime.config.compaction === "manual" &&
-        typeof pi.sendMessage === "function" &&
-        typeof ctx.sessionManager?.getBranch === "function"
+        typeof ctx.sessionManager?.getBranch === "function" &&
+        typeof (runtime as any).resolveModel === "function"
       ) {
         const entries = ctx.sessionManager.getBranch() as Entry[];
         const due = nextCheckpointDue(entries, runtime.config, ctx.model);
-        if (due.due && typeof (runtime as any).resolveModel === "function") {
+        if (due.due) {
           await runCheckpointObserverPass(pi, runtime, ctx as any);
-        } else if (!due.due) {
-          runtime.manualCompactionRequest = {
-            sessionId,
-            ...(followUpPrompt ? { followUpPrompt } : {}),
-            requestedAt: Date.now(),
-          };
-          pi.sendMessage(
-            {
-              customType: "blackhole-prefix-compaction",
-              content:
-                "blackhole prefix-compaction started. Stop other work and write a forward-looking handoff for your " +
-                "future self now: call self_compact with ordered next steps, blockers, constraints, decisions and " +
-                "rationale, rejected approaches, and non-obvious context — avoid recapping code/git-discoverable details. " +
-                "The harness will wait for your handoff, compact at a safe boundary, and continue.",
-              display: true,
-            },
-            { triggerTurn: true, deliverAs: "steer" },
-          );
-          return;
+          await waitForActiveObserverGrace();
         }
       }
 
@@ -262,42 +262,66 @@ export const registerPiVccCommand = (pi: ExtensionAPI, runtime: Runtime) => {
         ctx.ui.notify("Observational memory: pending entries flushed", "info");
       }
 
-      ctx.compact({
-        customInstructions: PI_VCC_COMPACT_INSTRUCTION,
-        onComplete: () => {
-          const stats = runtime.compactionStats;
-          if (stats) {
-            ctx.ui.notify(formatCompactionStats(stats), "info");
-          } else {
-            ctx.ui.notify("Compacted with blackhole", "info");
-          }
-          notifyMigrationReminder(sessionId, (msg, level) => ctx.ui.notify(msg, level as any));
+      runtime.compactInFlight = true;
+      try {
+        ctx.compact({
+          customInstructions: PI_VCC_COMPACT_INSTRUCTION,
+          onComplete: () => {
+            runtime.compactInFlight = false;
+            const stats = runtime.compactionStats;
+            if (stats) {
+              ctx.ui.notify(formatCompactionStats(stats), "info");
+            } else {
+              ctx.ui.notify("Compacted with blackhole", "info");
+            }
+            notifyMigrationReminder(sessionId, (msg, level) => ctx.ui.notify(msg, level as any));
 
-          // Fire follow-up prompt after compaction completes
-          if (followUpPrompt) {
-            try {
-              void Promise.resolve(pi.sendUserMessage(followUpPrompt)).catch(() => {});
-            } catch {}
-          }
-        },
-        onError: (err) => {
-          const message = String(err?.message ?? err);
-          // A refusal that slipped past the pre-check (our probe and the host's
-          // can disagree — Pi resolves per-model keepRecentTokens overrides) is
-          // still a refusal, not a failure.
-          if (message.startsWith("Nothing to compact")) {
-            ctx.ui.notify(manualRefusalMessage("too_small"), "info");
-          } else if (message === "Already compacted") {
-            ctx.ui.notify(manualRefusalMessage("already_compacted"), "info");
-          } else if (message === "Compaction cancelled") {
-            // Our own-cut guard already named the specific reason before
-            // returning { cancel: true }, and Pi renders "Compaction cancelled"
-            // itself for manual aborts. A second toast adds nothing.
-          } else {
-            ctx.ui.notify(`Compaction failed: ${message}`, "error");
-          }
-        },
-      });
+            // Fire follow-up prompt after compaction completes
+            if (followUpPrompt) {
+              try {
+                void Promise.resolve(pi.sendUserMessage(followUpPrompt)).catch(() => {});
+              } catch {}
+            } else if (
+              runtime.config.compaction === "manual" &&
+              typeof pi.sendMessage === "function"
+            ) {
+              // Manual `/blackhole`: trigger continuation only after the
+              // compaction summary pipeline has finished and rendered.
+              try {
+                pi.sendMessage(
+                  {
+                    customType: "blackhole-compaction-continue",
+                    content: COMPACTION_CONTINUE_MESSAGE,
+                    display: false,
+                  },
+                  { triggerTurn: true, deliverAs: "steer" },
+                );
+              } catch {}
+            }
+          },
+          onError: (err) => {
+            runtime.compactInFlight = false;
+            const message = String(err?.message ?? err);
+            // A refusal that slipped past the pre-check (our probe and the host's
+            // can disagree — Pi resolves per-model keepRecentTokens overrides) is
+            // still a refusal, not a failure.
+            if (message.startsWith("Nothing to compact")) {
+              ctx.ui.notify(manualRefusalMessage("too_small"), "info");
+            } else if (message === "Already compacted") {
+              ctx.ui.notify(manualRefusalMessage("already_compacted"), "info");
+            } else if (message === "Compaction cancelled") {
+              // Our own-cut guard already named the specific reason before
+              // returning { cancel: true }, and Pi renders "Compaction cancelled"
+              // itself for manual aborts. A second toast adds nothing.
+            } else {
+              ctx.ui.notify(`Compaction failed: ${message}`, "error");
+            }
+          },
+        });
+      } catch (error) {
+        runtime.compactInFlight = false;
+        throw error;
+      }
     },
   });
 };

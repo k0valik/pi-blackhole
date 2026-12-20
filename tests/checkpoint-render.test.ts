@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_COLLAPSED_SKELETONS,
   renderCheckpointCompactionSummary,
   renderCompactionIndicator,
+  renderCanonicalState,
   renderObserverPreamble,
 } from "../src/om/checkpoint/render.js";
+import { estimateStringTokens } from "../src/om/tokens.js";
 import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
 import {
   OM_CHECKPOINT_RECORDED,
@@ -265,5 +268,74 @@ describe("checkpoint summary rendering", () => {
     expect(preamble).toContain("Objective: ship feature 1");
     expect(preamble).toContain("Checkpoint 1 (observer):");
     expect(renderObserverPreamble([a])).toBe("No previous checkpoint state exists.");
+  });
+});
+
+describe("checkpoint summary bounds", () => {
+  it("caps collapsed skeletons and aggregates older checkpoints deterministically", () => {
+    const records: CheckpointRecord[] = [];
+    const branch: Entry[] = [];
+    for (let i = 1; i <= MAX_COLLAPSED_SKELETONS + 5; i++) {
+      const m = messageEntry(`m${i}`, `payload ${i}`);
+      branch.push(m);
+      const rec = makeRecord([...branch], i, m.id);
+      records.push(rec);
+      branch.push(checkpointEntry(rec));
+    }
+    const text = renderCheckpointCompactionSummary({ entries: branch, historyBudgetTokens: 1 })!;
+    expect(text).toContain("[Checkpoint History — collapsed]");
+    expect(text).toContain("older checkpoint");
+    // newest skeleton remains, oldest detailed collapsed lines are aggregated
+    expect(text).toContain(`Checkpoint ${records.length} (observer)`);
+    const collapsedSection = text.slice(text.indexOf("[Checkpoint History — collapsed]"));
+    const skeletonLines = collapsedSection
+      .split("\n")
+      .filter((line) => line.startsWith("- Checkpoint "));
+    expect(skeletonLines.length).toBeLessThanOrEqual(MAX_COLLAPSED_SKELETONS);
+  });
+
+  it("bounds canonical state and total rendered summary by maxSummaryTokens", () => {
+    const a = messageEntry("a");
+    const manyCompleted = Array.from(
+      { length: 80 },
+      (_, i) => `completed milestone ${i} ${"z".repeat(80)}`,
+    );
+    const manyActions = Array.from({ length: 80 }, (_, i) => `next action ${i} ${"y".repeat(80)}`);
+    const record = makeObserverCheckpoint({
+      entries: [a],
+      coverage: { coversFromId: "a", coversUpToId: "a", sourceEntryIds: ["a"] },
+      state: {
+        objective: "ship release " + "x".repeat(1000),
+        currentState: "state " + "w".repeat(1000),
+        completed: manyCompleted,
+        inProgress: [],
+        blocked: [],
+        nextActions: manyActions,
+        constraints: ["keep recall parsing"],
+      },
+      delta: normalizeCheckpointDelta({
+        decisions: Array.from({ length: 40 }, (_, i) => `decision ${i} ${"d".repeat(60)}`),
+        rejectedApproaches: [],
+        importantEvents: [],
+        filesChanged: [],
+        verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },
+        openQuestions: [],
+      }),
+    });
+    const entries = [a, checkpointEntry(record)];
+    const bounded = renderCanonicalState([{ entry: entries[1]!, record, index: 1 }], {
+      maxTokens: 120,
+    });
+    expect(estimateStringTokens(bounded)).toBeLessThanOrEqual(140);
+    expect(bounded).toContain("truncated");
+    const text = renderCheckpointCompactionSummary({
+      entries,
+      maxSummaryTokens: 400,
+      vccSummary: VCC,
+      gitSnapshot: "Branch: dev\nHEAD: abc1234\nWorking tree: clean",
+    })!;
+    expect(estimateStringTokens(text)).toBeLessThanOrEqual(400);
+    expect(text).toContain("[Session State]");
+    expect(text).toContain("truncated");
   });
 });
