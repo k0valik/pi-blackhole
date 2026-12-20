@@ -16,6 +16,35 @@ function msg(id: string, role: "user" | "assistant", content: string): Entry {
   };
 }
 
+let toolCallCounter = 0;
+function toolPair(name: string, path: string): Entry[] {
+  const callId = `call-${++toolCallCounter}`;
+  return [
+    {
+      id: `${callId}-call`,
+      type: "message",
+      timestamp: "2026-12-19T10:00:00.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: callId, name, arguments: { path } }],
+      },
+    } as Entry,
+    {
+      id: `${callId}-result`,
+      type: "message",
+      timestamp: "2026-12-19T10:00:01.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: callId,
+        toolName: name,
+        content: [{ type: "text", text: "ok" }],
+        isError: false,
+        timestamp: 1,
+      },
+    } as Entry,
+  ];
+}
+
 function checkpointFor(entries: Entry[], coversUpToId: string): Entry {
   const sourceEntryIds = entries.map((entry) => entry.id);
   const record = makeObserverCheckpoint({
@@ -88,15 +117,22 @@ function createHarness(configOverrides: Record<string, unknown> = {}) {
   registerBeforeCompactHook(pi, runtime as any);
   const ui = { notify: vi.fn() };
   return {
-    invoke: (branchEntries: Entry[], customInstructions = PI_VCC_COMPACT_INSTRUCTION) =>
-      handler!(
+    invoke: (
+      branchEntries: Entry[],
+      options?: { customInstructions?: string; previousSummary?: string },
+    ) => {
+      const customInstructions =
+        options && "customInstructions" in options
+          ? options.customInstructions
+          : PI_VCC_COMPACT_INSTRUCTION;
+      return handler!(
         {
           type: "session_before_compact",
           reason: "threshold",
           customInstructions,
           branchEntries,
           preparation: {
-            previousSummary: undefined,
+            previousSummary: options?.previousSummary,
             fileOps: { read: [], written: [], edited: [] },
             tokensBefore: 1000,
             settings: { reserveTokens: 2000 },
@@ -109,9 +145,14 @@ function createHarness(configOverrides: Record<string, unknown> = {}) {
           sessionManager: { getEntries: () => branchEntries },
           ui,
         },
-      ),
+      );
+    },
     ui,
   };
+}
+
+function resultDetailsVersion(result: any): unknown {
+  return result.compaction?.details?.version;
 }
 
 describe("checkpoint summary integration in before-compact", () => {
@@ -159,6 +200,43 @@ describe("checkpoint summary integration in before-compact", () => {
     expect(summary).toContain("CHECKPOINT_OBJECTIVE_TOKEN");
     expect(summary).toContain("[Fallback Summary]");
     expect(summary).toContain("[Session Goal]");
+  });
+
+  it("uses fresh append-mode file ranking for segments while keeping the full replacement fallback", () => {
+    const { invoke } = createHarness({ compactionSummaryMode: "append" });
+    const m1 = msg("m1", "user", "work on files");
+    const tools = [...toolPair("edit", "src/a.ts"), ...toolPair("edit", "src/b.ts")];
+    const branch = [m1, ...tools];
+    const cp = checkpointFor(branch, branch.at(-1)!.id);
+    const first = invoke([...branch, cp], { customInstructions: undefined });
+    expect(resultDetailsVersion(first)).toBe(2);
+    const firstSegment = first.compaction.details.segment.summary;
+    expect(firstSegment).toContain("[Files — ");
+    expect(firstSegment).toContain("src/a.ts");
+    expect(first.compaction.summary).toContain("src/a.ts");
+
+    const c1 = {
+      id: "c1",
+      type: "compaction",
+      timestamp: "2026-12-19T10:01:00.000Z",
+      ...first.compaction,
+    };
+    const newEntries = [
+      msg("m2", "user", "more work"),
+      ...toolPair("edit", "src/c.ts"),
+      ...toolPair("edit", "src/d.ts"),
+    ];
+    const cp2 = checkpointFor(newEntries, newEntries.at(-1)!.id);
+    const second = invoke([...branch, cp, c1, ...newEntries, cp2], {
+      customInstructions: undefined,
+      previousSummary: first.compaction.summary,
+    });
+    expect(resultDetailsVersion(second)).toBe(2);
+    const secondSegment = second.compaction.details.segment.summary;
+    expect(secondSegment).toContain("already shown in prior segments");
+    expect(secondSegment).toContain("src/c.ts");
+    expect(secondSegment).not.toContain("src/a.ts");
+    expect(second.compaction.summary).toContain("src/a.ts");
   });
 
   it("does not include checkpoint content when memory is disabled", () => {

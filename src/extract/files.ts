@@ -35,7 +35,7 @@ const FILE_CREATE_TOOLS = new Set<string>();
  * summary reads the same on macOS, Linux, and Windows (drive-relative
  * paths that escape the cwd fall back to absolute).
  */
-const displayPath = (abs: string, cwd?: string): string => {
+export const displayPath = (abs: string, cwd?: string): string => {
   if (cwd) {
     const rel = path.relative(cwd, abs);
     if (rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
@@ -135,7 +135,7 @@ const seedFromTouched = (act: FileActivity, touched: FilesTouchedEntry[]): void 
   }
 };
 
-const toLookupPath = (p: string, cwd?: string): string => {
+export const toLookupPath = (p: string, cwd?: string): string => {
   // Clean raw tool-arg strings first (quotes, trailing punctuation, editor
   // `:line`/`:start-end`/`#L` suffixes) so they resolve to the same absolute
   // form the file-touch collector produces.

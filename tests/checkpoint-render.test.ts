@@ -30,6 +30,35 @@ function checkpointEntry(record: CheckpointRecord): Entry {
   };
 }
 
+let renderToolCallCounter = 0;
+function toolPair(name: string, path: string): Entry[] {
+  const callId = `render-call-${++renderToolCallCounter}`;
+  return [
+    {
+      type: "message",
+      id: `${callId}-call`,
+      timestamp: "2026-12-19T10:00:00.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: callId, name, arguments: { path } }],
+      },
+    } as Entry,
+    {
+      type: "message",
+      id: `${callId}-result`,
+      timestamp: "2026-12-19T10:00:01.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: callId,
+        toolName: name,
+        content: [{ type: "text", text: "ok" }],
+        isError: false,
+        timestamp: 1,
+      },
+    } as Entry,
+  ];
+}
+
 function makeRecord(entries: Entry[], seq: number, coversUpTo: string): CheckpointRecord {
   return makeObserverCheckpoint({
     entries,
@@ -110,7 +139,9 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("Checkpoint 2 (observer)");
     expect(text).toContain("Decisions");
     expect(text).toContain("decision 1 with rationale");
-    expect(text).toContain("Files changed:\n  - src/module-1.ts");
+    // File pointers are owned by the deterministic appendix, not repeated in
+    // historical checkpoint deltas.
+    expect(text).not.toContain("Files changed:");
     expect(text).toContain("[Deterministic State]");
     expect(text).toContain("Working directory: /tmp/demo");
     expect(text).toContain("Branch: dev");
@@ -172,6 +203,57 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("Checkpoint 8 (observer)");
     // old checkpoints are represented by collapsed skeletons, not full blocks
     expect(text).not.toContain("### Checkpoint 1 (observer)");
+  });
+
+  it("renders deterministic hot/pinned files and skips VCC file duplication when branch tool entries exist", () => {
+    const a = messageEntry("a");
+    const b = messageEntry("b");
+    const toolEntries = [
+      ...toolPair("read", "docs/plan.md"),
+      ...toolPair("edit", "src/hot.ts"),
+      ...toolPair("edit", "src/hot.ts"),
+      ...toolPair("read", "src/pinned.ts"),
+    ];
+    const entriesWithTools: Entry[] = [a, b, ...toolEntries];
+    const record = makeObserverCheckpoint({
+      entries: entriesWithTools,
+      coverage: {
+        coversFromId: entriesWithTools[0]!.id,
+        coversUpToId: entriesWithTools.at(-1)!.id,
+        sourceEntryIds: entriesWithTools.map((entry) => entry.id),
+      },
+      state: {
+        objective: "continue from src/pinned.ts",
+        currentState: "hot work remains",
+        completed: [],
+        inProgress: [],
+        blocked: [],
+        nextActions: ["inspect src/pinned.ts"],
+        constraints: [],
+      },
+      delta: normalizeCheckpointDelta({
+        decisions: [],
+        rejectedApproaches: [],
+        importantEvents: [],
+        filesChanged: ["src/hot.ts"],
+        verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },
+        openQuestions: [],
+      }),
+    });
+    const text = renderCheckpointCompactionSummary({
+      entries: [...entriesWithTools, checkpointEntry(record)],
+      vccSummary: VCC,
+      cwd: "/repo",
+      gitTags: new Map(),
+      gitSnapshot: "Branch: dev\nHEAD: abc1234\nWorking tree: clean",
+      fileIndex: undefined,
+    })!;
+    expect(text).toContain("[Files — ");
+    expect(text).toContain("src/hot.ts");
+    expect(text).toContain("src/pinned.ts [pinned]");
+    expect(text).toContain("docs/plan.md [anchor]");
+    expect(text).not.toContain("[Files And Changes]");
+    expect(text).toContain("[Commits]");
   });
 
   it("renders observer preamble with latest state and recent deltas", () => {

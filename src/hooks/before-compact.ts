@@ -52,6 +52,7 @@ import { observedPrefixIndex } from "../core/observation-boundary.js";
 import { selectPressureTail } from "../core/context-pressure.js";
 import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
 import { renderCheckpointCompactionSummary } from "../om/checkpoint/render.js";
+import { collectCheckpointFileIndex } from "../om/checkpoint/files.js";
 import { uncoveredSourceEntries } from "../om/checkpoint/store.js";
 
 /**
@@ -991,35 +992,51 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       cwd: ctx.cwd ?? process.cwd(),
       gitTags,
     });
-    let checkpointSummary = omRuntime.isMemoryEnabled(ctx)
-      ? renderCheckpointCompactionSummary({
-          entries: branchEntries as Entry[],
-          indexByEntryId: globalIndexById,
-          lineageEntryIds: memoryRenderEnvironment.lineageEntryIds,
-          vccSummary,
-          cwd: ctx.cwd ?? process.cwd(),
+    const checkpointEntries = branchEntries as Entry[];
+    const checkpointCwd = ctx.cwd ?? process.cwd();
+    const memoryEnabled = omRuntime.isMemoryEnabled(ctx);
+    const checkpointFileIndex = memoryEnabled
+      ? collectCheckpointFileIndex({
+          entries: checkpointEntries,
+          cwd: checkpointCwd,
+          gitTags,
         })
       : undefined;
-    if (
-      checkpointSummary &&
-      omRuntime.isMemoryEnabled(ctx) &&
-      uncoveredSourceEntries(branchEntries as Entry[]).length > 0
-    ) {
-      const vccFallback = stripRecallNotes(stripOMContent(vccSummary)).trim() || vccSummary.trim();
-      if (vccFallback) {
-        checkpointSummary += `\n\n[Fallback Summary]\n${vccFallback}`;
-      }
-    }
+    const renderCheckpoint = (mode: "replace" | "append") =>
+      renderCheckpointCompactionSummary({
+        entries: checkpointEntries,
+        indexByEntryId: globalIndexById,
+        lineageEntryIds: memoryRenderEnvironment.lineageEntryIds,
+        vccSummary,
+        cwd: checkpointCwd,
+        gitTags,
+        fileIndex: checkpointFileIndex,
+        files: { mode },
+      });
+    let checkpointSummary = memoryEnabled ? renderCheckpoint("replace") : undefined;
+    const uncovered = memoryEnabled ? uncoveredSourceEntries(checkpointEntries).length > 0 : false;
+    const vccFallback =
+      checkpointSummary && uncovered
+        ? stripRecallNotes(stripOMContent(vccSummary)).trim() || vccSummary.trim()
+        : "";
+    const withFallback = (summary: string | undefined): string | undefined =>
+      summary && vccFallback ? `${summary}\n\n[Fallback Summary]\n${vccFallback}` : summary;
+    checkpointSummary = withFallback(checkpointSummary);
+    const appendCheckpointSummary =
+      memoryEnabled && omRuntime.config.compactionSummaryMode === "append"
+        ? withFallback(renderCheckpoint("append"))
+        : undefined;
     const summary = checkpointSummary ?? vccSummary;
     const freshSegmentSummary =
       omRuntime.config.compactionSummaryMode === "append"
-        ? (checkpointSummary ??
+        ? (appendCheckpointSummary ??
+          checkpointSummary ??
           compileSegment({
             messages,
             fileOps,
             sourceIndices,
             touchMessages: agentMessages,
-            cwd: ctx.cwd ?? process.cwd(),
+            cwd: checkpointCwd,
             gitTags,
           }))
         : "";

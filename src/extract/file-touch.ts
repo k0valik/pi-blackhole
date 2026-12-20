@@ -22,12 +22,24 @@ import type { Message } from "@earendil-works/pi-ai";
 
 export type FileTouchOperation = "read" | "write" | "edit" | "move" | "delete";
 
+export type FileTouchCounts = Record<FileTouchOperation, number>;
+
 export interface FilesTouchedEntry {
   path: string;
   operations: Set<FileTouchOperation>;
+  /** Number of observed touch events per operation. */
+  counts: FileTouchCounts;
   /** Operation applied most recently — used to drop files deleted later in the session. */
   lastOperation: FileTouchOperation;
+  firstTimestamp: number;
   lastTimestamp: number;
+  /** Monotonic touch order (first/last event), independent of wall-clock timestamps. */
+  firstSeen: number;
+  lastSeen: number;
+}
+
+function emptyTouchCounts(): FileTouchCounts {
+  return { read: 0, write: 0, edit: 0, move: 0, delete: 0 };
 }
 
 type FileMove = {
@@ -1037,11 +1049,61 @@ function parseRpExecActions(cmd: string): FileTrackingAction[] {
   return actions;
 }
 
-function getTrackedToolActions(name: string, args: Record<string, unknown>): FileTrackingAction[] {
-  const pathLikeArg = firstDefinedString(args.path, args.file_path, args.filePath, args.file);
+const PATH_LIKE_KEYS = [
+  "path",
+  "file_path",
+  "filePath",
+  "filepath",
+  "file",
+  "targetPath",
+  "target_path",
+] as const;
 
-  if ((name === "read" || name === "write" || name === "edit") && pathLikeArg) {
-    return [{ kind: "touch", path: pathLikeArg, operation: name }];
+const MUTATING_TOOL_NAME_RE =
+  /(?:write|edit|replace|patch|apply|create|delete|remove|move|rename|update|save|insert|append|upload|put|copy|truncate)/i;
+const CONTENT_BEARING_KEYS = [
+  "content",
+  "contents",
+  "body",
+  "edits",
+  "oldText",
+  "newText",
+  "patch",
+  "diff",
+  "replacement",
+  "replacement_lines",
+  "changes",
+] as const;
+
+function findPathLikeArg(args: Record<string, unknown>, depth = 0): string | null {
+  const direct = firstDefinedString(...PATH_LIKE_KEYS.map((key) => args[key]));
+  if (direct) return direct;
+  if (depth >= 2) return null;
+  for (const nestedKey of ["args", "input", "params", "arguments"] as const) {
+    const nested = args[nestedKey];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const found = findPathLikeArg(nested as Record<string, unknown>, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function hasContentBearingArgs(args: Record<string, unknown>): boolean {
+  for (const key of CONTENT_BEARING_KEYS) {
+    const value = args[key];
+    if (typeof value === "string" && value.length > 0) return true;
+    if (Array.isArray(value) && value.length > 0) return true;
+  }
+  return false;
+}
+
+function getTrackedToolActions(name: string, args: Record<string, unknown>): FileTrackingAction[] {
+  const pathLikeArg = findPathLikeArg(args);
+  const lowerName = name.toLowerCase();
+
+  if ((lowerName === "read" || lowerName === "write" || lowerName === "edit") && pathLikeArg) {
+    return [{ kind: "touch", path: pathLikeArg, operation: lowerName }];
   }
 
   if (name === "rp") {
@@ -1088,6 +1150,18 @@ function getTrackedToolActions(name: string, args: Record<string, unknown>): Fil
   if (name === "bash") {
     const command = typeof args.command === "string" ? args.command : "";
     return parseBashActions(command);
+  }
+
+  // Arbitrary MCP/custom tools: a path-like argument is evidence of a file
+  // touch even when the tool name is unknown. Classify obvious mutations as
+  // edits/writes; otherwise record read activity rather than dropping it.
+  if (pathLikeArg) {
+    const mutating = MUTATING_TOOL_NAME_RE.test(name) || hasContentBearingArgs(args);
+    let operation: FileTouchOperation = "read";
+    if (/delete|remove/i.test(name)) operation = "delete";
+    else if (mutating && /write|create|append|upload|put|copy/i.test(name)) operation = "write";
+    else if (mutating) operation = "edit";
+    return [{ kind: "touch", path: pathLikeArg, operation }];
   }
 
   return [];
@@ -1228,6 +1302,23 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
   const touches: TrackedTouchRecord[] = [];
   const moves: FileMove[] = [];
 
+  const pushActions = (
+    actions: FileTrackingAction[] | undefined,
+    timestamp: number,
+    skipEdit = false,
+  ): void => {
+    if (!actions || actions.length === 0) return;
+    for (const action of actions) {
+      if (action.kind === "move") {
+        moves.push({ from: action.from, to: action.to });
+        touches.push({ path: action.to, operation: "move", timestamp });
+        continue;
+      }
+      if (skipEdit && action.operation === "edit") continue;
+      touches.push({ path: action.path, operation: action.operation, timestamp });
+    }
+  };
+
   for (const msg of messages) {
     // bashExecution is a pi session role not present in pi-ai's Message union —
     // widen the role check so TS doesn't narrow it away.
@@ -1237,14 +1328,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       const command = typeof bashMsg.command === "string" ? bashMsg.command : "";
       const actions = parseBashActions(command);
       const timestamp = typeof bashMsg.timestamp === "number" ? bashMsg.timestamp : 0;
-      for (const action of actions) {
-        if (action.kind === "move") {
-          moves.push({ from: action.from, to: action.to });
-          touches.push({ path: action.to, operation: "move", timestamp });
-        } else {
-          touches.push({ path: action.path, operation: action.operation, timestamp });
-        }
-      }
+      pushActions(actions, timestamp);
       continue;
     }
 
@@ -1252,6 +1336,24 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       continue;
     }
     const toolResultMsg = msg as Extract<Message, { role: "toolResult" }>;
+    const timestamp = msg.timestamp ?? 0;
+
+    // Nested calls (e.g. codemode) are bounded metadata on the result — their
+    // arguments may carry paths for arbitrary MCP tools; scan those too.
+    const nestedCalls = (
+      toolResultMsg as unknown as {
+        nestedCalls?: { calls?: Array<{ name?: unknown; arguments?: unknown; status?: unknown }> };
+      }
+    ).nestedCalls?.calls;
+    if (Array.isArray(nestedCalls)) {
+      for (const call of nestedCalls) {
+        if (call?.status === "error" || typeof call?.name !== "string") continue;
+        const args = call.arguments;
+        if (!args || typeof args !== "object" || Array.isArray(args)) continue;
+        pushActions(getTrackedToolActions(call.name, args as Record<string, unknown>), timestamp);
+      }
+    }
+
     if (toolResultMsg.isError) {
       continue;
     }
@@ -1262,40 +1364,29 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
     }
 
     let actions = toolCalls.get(toolCallId);
-    const toolResultText = extractTextFromContent(msg.content);
-    const isNoOpEdit = NOOP_EDIT_RE.test(toolResultText);
+    let isNoOpEdit = false;
 
-    if ((!actions || actions.length === 0) && !isNoOpEdit) {
-      // Anchor-based edit tools carry no path in args — recover it from the
-      // result text.
+    // Only materialize tool-result content for mutating results that need
+    // no-op/path recovery. A huge read result (e.g. tens of MB JSON) must
+    // never be joined into a string just to discover a path we already know.
+    if (actions?.some((action) => action.kind === "touch" && action.operation === "edit")) {
+      const toolResultText = extractTextFromContent(msg.content);
+      isNoOpEdit = NOOP_EDIT_RE.test(toolResultText);
+    }
+
+    if (
+      (!actions || actions.length === 0) &&
+      RESULT_FALLBACK_TOOL_RE.test(toolResultMsg.toolName)
+    ) {
+      const toolResultText = extractTextFromContent(msg.content);
       actions = extractTouchActionsFromResultText(toolResultMsg.toolName, toolResultText);
+      isNoOpEdit = isNoOpEdit || NOOP_EDIT_RE.test(toolResultText);
     }
     if (!actions || actions.length === 0) {
       continue;
     }
 
-    const timestamp = msg.timestamp ?? 0;
-    for (const action of actions) {
-      if (action.kind === "move") {
-        moves.push({ from: action.from, to: action.to });
-        touches.push({
-          path: action.to,
-          operation: "move",
-          timestamp,
-        });
-        continue;
-      }
-
-      if (isNoOpEdit && action.operation === "edit") {
-        continue;
-      }
-
-      touches.push({
-        path: action.path,
-        operation: action.operation,
-        timestamp,
-      });
-    }
+    pushActions(actions, timestamp, isNoOpEdit);
   }
 
   const currentRoot = getCurrentRootInfo(cwd);
@@ -1318,10 +1409,15 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
     string,
     {
       operations: Set<FileTouchOperation>;
+      counts: FileTouchCounts;
+      firstTimestamp: number;
       lastTimestamp: number;
+      firstSeen: number;
+      lastSeen: number;
       lastOperation: FileTouchOperation;
     }
   >();
+  let order = 0;
   for (const touch of touches) {
     const normalizedPath = normalizeTrackedPath(
       touch.path,
@@ -1334,19 +1430,27 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       continue;
     }
 
+    order += 1;
     const existing = merged.get(canonicalPath);
     if (existing) {
       existing.operations.add(touch.operation);
-      if (touch.timestamp >= existing.lastTimestamp) {
-        existing.lastTimestamp = touch.timestamp;
-        existing.lastOperation = touch.operation;
-      }
+      existing.counts[touch.operation] += 1;
+      existing.firstTimestamp = Math.min(existing.firstTimestamp, touch.timestamp);
+      existing.lastTimestamp = Math.max(existing.lastTimestamp, touch.timestamp);
+      existing.lastSeen = order;
+      existing.lastOperation = touch.operation;
       continue;
     }
 
+    const counts = emptyTouchCounts();
+    counts[touch.operation] = 1;
     merged.set(canonicalPath, {
       operations: new Set([touch.operation]),
+      counts,
+      firstTimestamp: touch.timestamp,
       lastTimestamp: touch.timestamp,
+      firstSeen: order,
+      lastSeen: order,
       lastOperation: touch.operation,
     });
   }
@@ -1357,11 +1461,20 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       return {
         path: resolvedPath,
         operations: value.operations,
+        counts: value.counts,
         lastOperation: value.lastOperation,
+        firstTimestamp: value.firstTimestamp,
         lastTimestamp: value.lastTimestamp,
+        firstSeen: value.firstSeen,
+        lastSeen: value.lastSeen,
       };
     })
-    .sort((left, right) => right.lastTimestamp - left.lastTimestamp);
+    .sort(
+      (left, right) =>
+        right.lastSeen - left.lastSeen ||
+        right.lastTimestamp - left.lastTimestamp ||
+        left.path.localeCompare(right.path),
+    );
 
   return prepared;
 }

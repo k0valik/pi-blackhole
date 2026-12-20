@@ -6,10 +6,12 @@
  * collapsed deterministically to recall-pointing skeletons — never re-summarized
  * by an LLM.
  */
+import { collectActiveSegments } from "../../core/compaction-chain.js";
 import { formatSourceAnchors } from "../../core/source-anchors.js";
 import { estimateStringTokens } from "../tokens.js";
 import type { Entry } from "../ledger/types.js";
 import { buildDeterministicAppendix } from "./deterministic.js";
+import { parseSummaryFilePaths, type DeterministicFileIndex } from "./files.js";
 import { collectCheckpoints, type StoredCheckpoint } from "./store.js";
 import type { CheckpointRecord } from "./types.js";
 
@@ -92,7 +94,9 @@ function renderDeltaLines(record: CheckpointRecord): string[] {
   lines.push(...bulletLines("Decisions", delta.decisions));
   lines.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
   lines.push(...bulletLines("Important events", delta.importantEvents));
-  lines.push(...bulletLines("Files changed", delta.filesChanged));
+  // File pointers live in the deterministic file index, not repeated in
+  // every historical delta. The latest delta's filesChanged still feeds
+  // pinned-file detection in checkpointPinnedText().
   const v = delta.verification;
   if (v.testsPassed.length > 0) lines.push(`- Tests passed: ${v.testsPassed.join("; ")}`);
   if (v.testsFailed.length > 0) lines.push(`- Tests failed: ${v.testsFailed.join("; ")}`);
@@ -180,9 +184,63 @@ export interface RenderCompactionSummaryInput {
   vccSummary?: string;
   cwd?: string;
   gitSnapshot?: string;
+  gitTags?: ReadonlyMap<string, string>;
+  fileIndex?: DeterministicFileIndex;
+  files?: {
+    mode?: "replace" | "append";
+    previousVisiblePaths?: readonly string[];
+    maxFiles?: number;
+    maxPinned?: number;
+    maxAnchors?: number;
+  };
   historyBudgetTokens?: number;
   /** 1-based ordinal of the compaction being rendered; defaults to prior + 1. */
   compactionNumber?: number;
+}
+
+function checkpointPinnedText(records: readonly StoredCheckpoint[]): string {
+  const latest = records.at(-1);
+  if (!latest) return "";
+  const state = latest.record.state;
+  const delta = latest.record.delta;
+  return [
+    state.objective,
+    state.currentState,
+    ...state.completed,
+    ...state.inProgress,
+    ...state.blocked,
+    ...state.nextActions,
+    ...state.constraints,
+    ...delta.decisions,
+    ...delta.rejectedApproaches,
+    ...delta.importantEvents,
+    ...delta.filesChanged,
+    ...delta.openQuestions,
+    latest.record.narrative ?? "",
+  ].join("\n");
+}
+
+function previousVisiblePathsFromBranch(entries: Entry[]): string[] {
+  const compactions = entries.filter((entry) => entry?.type === "compaction");
+  if (compactions.length === 0) return [];
+  const chain = collectActiveSegments(entries as any);
+  const summaries: string[] = [];
+  if (chain.ok) {
+    for (const item of chain.segments) summaries.push(item.segment.summary);
+  } else {
+    const latest = compactions[compactions.length - 1];
+    if (typeof latest?.summary === "string") summaries.push(latest.summary);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const summary of summaries) {
+    for (const filePath of parseSummaryFilePaths(summary)) {
+      if (seen.has(filePath)) continue;
+      seen.add(filePath);
+      out.push(filePath);
+    }
+  }
+  return out;
 }
 
 /**
@@ -216,6 +274,9 @@ export function renderCheckpointCompactionSummary(
     indexByEntryId: input.indexByEntryId,
     lineageEntryIds: input.lineageEntryIds,
   };
+  const files = input.files ?? {};
+  const previousFilePaths =
+    files.previousVisiblePaths ?? previousVisiblePathsFromBranch(input.entries);
   const sections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records),
@@ -224,6 +285,15 @@ export function renderCheckpointCompactionSummary(
       cwd: input.cwd,
       vccSummary: input.vccSummary,
       gitSnapshot: input.gitSnapshot,
+      gitTags: input.gitTags,
+      entries: input.entries,
+      fileIndex: input.fileIndex,
+      fileMode: files.mode,
+      previousFilePaths,
+      pinnedText: checkpointPinnedText(records),
+      fileMax: files.maxFiles,
+      fileMaxPinned: files.maxPinned,
+      fileMaxAnchors: files.maxAnchors,
     }),
   ].filter((section) => section.trim().length > 0);
   return sections.join("\n\n");

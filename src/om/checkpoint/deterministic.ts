@@ -5,8 +5,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { extractSection } from "../../core/summarize.js";
-import { gitEnv } from "../../extract/git-status.js";
+import { gitEnv, loadGitFileTags } from "../../extract/git-status.js";
+import type { Entry } from "../ledger/types.js";
 import { nowTimestamp } from "../serialize.js";
+import { renderDeterministicFiles, type DeterministicFileIndex } from "./files.js";
 
 const MAX_GIT_SNAPSHOT_CHARS = 4_000;
 const MAX_DETERMINISTIC_SECTION_CHARS = 4_000;
@@ -74,19 +76,52 @@ function sectionFromVcc(summary: string, header: string): string {
  * touched files, commits, git state, timestamp, cwd. Everything here is
  * derived from session entries/tools or git, never from an LLM.
  */
-export function buildDeterministicAppendix(input: {
+export interface DeterministicAppendixOptions {
   cwd?: string;
   vccSummary?: string;
   gitSnapshot?: string;
-}): string {
+  gitTags?: ReadonlyMap<string, string>;
+  entries?: Entry[];
+  fileIndex?: DeterministicFileIndex;
+  fileMode?: "replace" | "append";
+  previousFilePaths?: readonly string[];
+  pinnedText?: string;
+  fileMax?: number;
+  fileMaxPinned?: number;
+  fileMaxAnchors?: number;
+}
+
+export function buildDeterministicAppendix(input: DeterministicAppendixOptions): string {
   const parts: string[] = [];
   parts.push(`Timestamp: ${nowTimestamp()}`);
   if (input.cwd) parts.push(`Working directory: ${capSection(input.cwd, "Working directory")}`);
   const gitState = input.gitSnapshot ?? (input.cwd ? loadGitSnapshot(input.cwd) : undefined);
   if (gitState) parts.push(`Git:\n${capSection(gitState, "Git")}`);
-  if (input.vccSummary) {
+
+  const hasFileInput = input.fileIndex !== undefined || (input.entries?.length ?? 0) > 0;
+  const renderedFiles = hasFileInput
+    ? renderDeterministicFiles({
+        entries: input.entries ?? [],
+        index: input.fileIndex,
+        cwd: input.cwd,
+        gitTags: input.gitTags ?? (input.cwd ? loadGitFileTags(input.cwd) : undefined),
+        maxFiles: input.fileMax,
+        maxPinned: input.fileMaxPinned,
+        maxAnchors: input.fileMaxAnchors,
+        mode: input.fileMode,
+        pinnedText: input.pinnedText,
+        previousVisiblePaths: input.previousFilePaths,
+      })
+    : undefined;
+  if (renderedFiles?.section) {
+    parts.push(renderedFiles.section);
+  } else if (input.vccSummary) {
+    // Fallback when no branch messages/tool calls are available: retain the
+    // compiled VCC file section rather than dropping file context entirely.
     const files = sectionFromVcc(input.vccSummary, "Files And Changes");
     if (files) parts.push(files);
+  }
+  if (input.vccSummary) {
     const commits = sectionFromVcc(input.vccSummary, "Commits");
     if (commits) parts.push(commits);
   }
