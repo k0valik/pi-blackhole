@@ -378,10 +378,16 @@ async function resolveRefs(
           });
           const budget =
             context.maxChars && context.maxChars > 0 ? Math.max(1_000, context.maxChars - 400) : 0;
-          blocks.push({
-            kind: "memory",
-            body: budget > 0 && full.length > budget ? clip(full, budget) : full,
-          });
+          let body = full;
+          if (budget > 0 && full.length > budget) {
+            const clipped = clip(full, Math.max(1, budget - 240));
+            const omittedChars = Math.max(0, full.length - clipped.length);
+            body =
+              `${clipped}\n\n… [checkpoint record truncated: ${omittedChars} chars omitted to fit ` +
+              `recall response budget; record ${checkpoint.record.id}; increase ` +
+              `recallResponseMaxChars to inspect the full persisted record.] …`;
+          }
+          blocks.push({ kind: "memory", body });
           validCount++;
           visibleCount++;
           continue;

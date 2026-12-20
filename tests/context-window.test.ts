@@ -112,7 +112,12 @@ describe("detectContextWindow", () => {
   });
 
   it("keeps tail-projected entries recallable for omitted content", () => {
+    const projectedMessage = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "original hidden thinking" }],
+    };
     const branch = [
+      { id: "m1", type: "message", message: structuredClone(projectedMessage) },
       {
         id: "c1",
         type: "compaction",
@@ -140,13 +145,101 @@ describe("detectContextWindow", () => {
       buildSessionProjection: () => ({
         entries: [
           { sourceEntry: { id: "m0" }, messages: [{ role: "user", content: "live" }] },
-          { sourceEntry: { id: "m1" }, messages: [{ role: "assistant", content: "partial" }] },
+          { sourceEntry: { id: "m1" }, messages: [structuredClone(projectedMessage)] },
         ],
       }),
     };
     expect(detectContextWindow(manager)).toEqual({
       status: "available",
       entryIds: new Set(["m0"]),
+    });
+  });
+
+  it("keeps unmatched tail-projected entries live when replay skips the edit", () => {
+    const branch = [
+      {
+        id: "m1",
+        type: "message",
+        message: { role: "assistant", content: [{ type: "thinking", thinking: "branch" }] },
+      },
+      {
+        id: "c1",
+        type: "compaction",
+        details: {
+          retainedTailProjection: {
+            version: 1,
+            budgetTokens: 10,
+            beforeTokens: 20,
+            afterTokens: 8,
+            omittedTokens: 12,
+            edits: [
+              {
+                entryId: "m1",
+                blockIndex: 0,
+                kind: "thinking",
+                marker: "[omitted]",
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const manager = {
+      getBranch: () => branch,
+      buildSessionProjection: () => ({
+        entries: [
+          { sourceEntry: { id: "m1" }, messages: [{ role: "assistant", content: "partial" }] },
+        ],
+      }),
+    };
+    expect(detectContextWindow(manager)).toEqual({
+      status: "available",
+      entryIds: new Set(["m1"]),
+    });
+  });
+
+  it("keeps ambiguous duplicate tail targets live", () => {
+    const message = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "same" }],
+    };
+    const branch = [
+      { id: "m1", type: "message", message },
+      { id: "m2", type: "message", message: structuredClone(message) },
+      {
+        id: "c1",
+        type: "compaction",
+        details: {
+          retainedTailProjection: {
+            version: 1,
+            budgetTokens: 10,
+            beforeTokens: 20,
+            afterTokens: 8,
+            omittedTokens: 12,
+            edits: [
+              {
+                entryId: "m1",
+                blockIndex: 0,
+                kind: "thinking",
+                marker: "[omitted]",
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const manager = {
+      getBranch: () => branch,
+      buildSessionProjection: () => ({
+        entries: [
+          { sourceEntry: { id: "m1" }, messages: [structuredClone(message)] },
+          { sourceEntry: { id: "m2" }, messages: [structuredClone(message)] },
+        ],
+      }),
+    };
+    expect(detectContextWindow(manager)).toEqual({
+      status: "available",
+      entryIds: new Set(["m1", "m2"]),
     });
   });
 });

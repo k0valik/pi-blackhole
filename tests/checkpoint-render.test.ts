@@ -323,6 +323,39 @@ describe("checkpoint summary rendering", () => {
     expect(preamble).toContain("truncated");
     expect(preamble).toContain("recall");
   });
+
+  it("keeps a bounded slice of the newest delta when it alone exceeds the background budget", () => {
+    const branch: Entry[] = [];
+    const records: CheckpointRecord[] = [];
+    for (let i = 1; i <= 2; i++) {
+      const m = messageEntry(`newest-${i}`, `slice ${i}`);
+      branch.push(m);
+      const record = makeRecord([...branch], i, m.id);
+      record.delta.decisions =
+        i === 1 ? ["OLDER_DECISION_TOKEN"] : ["NEWEST_DELTA_TOKEN_" + "x".repeat(50_000)];
+      records.push(record);
+      branch.push(checkpointEntry(record));
+    }
+    const preamble = renderObserverPreamble(branch, { maxTokens: 500 });
+    expect(estimateStringTokens(preamble)).toBeLessThanOrEqual(500);
+    expect(preamble).toContain("NEWEST_DELTA_TOKEN_");
+    expect(preamble).not.toContain("OLDER_DECISION_TOKEN");
+    expect(preamble).toContain(records[0]!.id);
+    expect(preamble).toContain(records[1]!.id);
+    expect(preamble).toMatch(/truncated|omitted/);
+  });
+
+  it("renders an agent narrative once instead of duplicating it as an important event", () => {
+    const a = messageEntry("narrative-a");
+    const record = makeRecord([a], 1, "narrative-a");
+    record.narrative = "UNIQUE_AGENT_NARRATIVE_TOKEN";
+    record.delta.importantEvents = ["UNIQUE_AGENT_NARRATIVE_TOKEN", "SEPARATE_EVENT_TOKEN"];
+    const branch: Entry[] = [a, checkpointEntry(record)];
+    const summary = renderCheckpointCompactionSummary({ entries: branch })!;
+    const occurrences = summary.split("UNIQUE_AGENT_NARRATIVE_TOKEN").length - 1;
+    expect(occurrences).toBe(1);
+    expect(summary).toContain("SEPARATE_EVENT_TOKEN");
+  });
 });
 
 describe("checkpoint summary bounds", () => {

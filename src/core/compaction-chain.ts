@@ -5,7 +5,11 @@ import {
   isRetainedToolOutputProjection,
   type RetainedToolOutputProjection,
 } from "./tool-output-budget.js";
-import type { RetainedTailProjection } from "./tail-retention.js";
+import {
+  applyRetainedTailProjection,
+  isRetainedTailProjection,
+  type RetainedTailProjection,
+} from "./tail-retention.js";
 import {
   buildSessionContext,
   convertToLlm,
@@ -215,6 +219,11 @@ export function projectChainTokens(
       ?.retainedToolOutputProjection;
     if (isRetainedToolOutputProjection(persisted)) {
       projected = applyRetainedToolOutputProjection(projected, branch, persisted);
+    }
+    const persistedTail = (latest?.details as { retainedTailProjection?: unknown } | undefined)
+      ?.retainedTailProjection;
+    if (isRetainedTailProjection(persistedTail)) {
+      projected = applyRetainedTailProjection(projected, branch, persistedTail).messages;
     }
     return visibleTokens(projected);
   };

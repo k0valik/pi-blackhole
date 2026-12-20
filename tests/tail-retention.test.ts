@@ -195,8 +195,14 @@ describe("retained tail projection", () => {
     );
   });
 
-  it("preserves non-text blocks when a tool-result text block is omitted", () => {
+  it("middle-truncates a tool-result text block and preserves non-text blocks", () => {
     const image = { type: "image", data: "BASE64_IMAGE_BYTES", mimeType: "image/png" };
+    const originalToolText =
+      "OLD_TOOL_HEAD_" +
+      "z".repeat(40_000) +
+      "_OLD_TOOL_MIDDLE_" +
+      "z".repeat(40_000) +
+      "_OLD_TOOL_TAIL";
     const entries = [
       userEntry("u1", "LAST_USER"),
       assistantEntry("a1", [{ type: "text", text: "LAST_OUTPUT" }]),
@@ -204,7 +210,7 @@ describe("retained tail projection", () => {
         role: "toolResult",
         toolCallId: "call-1",
         toolName: "read",
-        content: [{ type: "text", text: "OLD_TOOL_TEXT_" + "z".repeat(80_000) }, image],
+        content: [{ type: "text", text: originalToolText }, image],
         isError: false,
       }),
     ];
@@ -216,15 +222,308 @@ describe("retained tail projection", () => {
     });
 
     expect(projection).toBeDefined();
+    expect(projection!.afterTokens).toBeLessThanOrEqual(2_500);
     const replay = applyRetainedTailProjection(
       entries.map((entry) => structuredClone(entry.message)),
       entries,
       projection!,
     );
     const content = (replay.messages[2] as any).content as any[];
-    expect(content[0].text).toContain("recall #3");
-    expect(content[0].text).not.toContain("OLD_TOOL_TEXT_");
+    const toolText = content[0].text as string;
+    expect(toolText).toContain("OLD_TOOL_HEAD_");
+    expect(toolText).toContain("_OLD_TOOL_TAIL");
+    expect(toolText).toContain("tool output truncated");
+    expect(toolText).toContain("recall #3");
+    expect(toolText).not.toContain("_OLD_TOOL_MIDDLE_");
     expect(content[1]).toEqual(image);
+    // Source entries remain untouched.
+    expect((entries[2]!.message as any).content[0].text).toBe(originalToolText);
+  });
+
+  it("middle-truncates oversized tool-call arguments while preserving path and schema", () => {
+    const originalToolCallContent =
+      "CALL_HEAD_" + "c".repeat(40_000) + "_CALL_MIDDLE_" + "c".repeat(40_000) + "_CALL_TAIL";
+    const entries = [
+      userEntry("u1", "LAST_USER"),
+      assistantEntry("a1", [
+        { type: "text", text: "LAST_OUTPUT" },
+        {
+          type: "toolCall",
+          id: "call-write",
+          name: "write",
+          arguments: {
+            path: "src/huge.ts",
+            encoding: "utf8",
+            content: originalToolCallContent,
+          },
+        },
+      ]),
+    ];
+    const projection = buildRetainedTailProjection({
+      entries,
+      firstKeptEntryId: "u1",
+      maxTokens: 5_000,
+      indexByEntryId: new Map([["a1", 2]]),
+    });
+
+    expect(projection).toBeDefined();
+    expect(projection!.afterTokens).toBeLessThanOrEqual(5_000);
+    const edit = projection!.edits.find((candidate) => candidate.kind === "toolCall");
+    expect(edit).toEqual(
+      expect.objectContaining({ entryId: "a1", blockIndex: 1, kind: "toolCall" }),
+    );
+    expect(edit!.argumentEdits).toEqual([expect.objectContaining({ path: ["content"] })]);
+    const replay = applyRetainedTailProjection(
+      entries.map((entry) => structuredClone(entry.message)),
+      entries,
+      projection!,
+    );
+    const toolCall = ((replay.messages[1] as any).content as any[])[1];
+    expect(toolCall.arguments.path).toBe("src/huge.ts");
+    expect(toolCall.arguments.encoding).toBe("utf8");
+    expect(toolCall.arguments.content).toContain("CALL_HEAD_");
+    expect(toolCall.arguments.content).toContain("_CALL_TAIL");
+    expect(toolCall.arguments.content).toContain("tool-call arguments truncated");
+    expect(toolCall.arguments.content).toContain("recall #2");
+    expect(toolCall.arguments.content).not.toContain("_CALL_MIDDLE_");
+    expect(((entries[1]!.message as any).content as any[])[1].arguments.content).toBe(
+      originalToolCallContent,
+    );
+  });
+
+  it("truncates oversized nested tool-call argument strings at their JSON path", () => {
+    const entries = [
+      userEntry("u1", "LAST_USER"),
+      assistantEntry("a1", [
+        {
+          type: "toolCall",
+          id: "call-edit",
+          name: "edit",
+          arguments: {
+            path: "src/app.ts",
+            edits: [
+              {
+                oldText: "OLD_HEAD_" + "o".repeat(40_000) + "_OLD_TAIL",
+                newText: "NEW_HEAD_" + "n".repeat(80_000) + "_NEW_TAIL",
+              },
+            ],
+          },
+        },
+      ]),
+    ];
+    const projection = buildRetainedTailProjection({
+      entries,
+      firstKeptEntryId: "u1",
+      maxTokens: 15_000,
+      indexByEntryId: new Map([["a1", 2]]),
+    });
+    expect(projection!.afterTokens).toBeLessThanOrEqual(15_000);
+    const replay = applyRetainedTailProjection(
+      entries.map((entry) => structuredClone(entry.message)),
+      entries,
+      projection!,
+    );
+    const args = ((replay.messages[1] as any).content as any[])[0].arguments;
+    expect(args.path).toBe("src/app.ts");
+    expect(args.edits[0].oldText).toContain("OLD_HEAD_");
+    expect(args.edits[0].oldText).toContain("_OLD_TAIL");
+    expect(args.edits[0].newText).toContain("NEW_HEAD_");
+    expect(args.edits[0].newText).toContain("_NEW_TAIL");
+    expect(args.edits[0].newText).toContain("tool-call arguments truncated");
+  });
+
+  it("replaces whole tool-call arguments with a recall marker when string leaves cannot be reduced", () => {
+    const entries = [
+      userEntry("u1", "LAST_USER"),
+      assistantEntry("a1", [
+        {
+          type: "toolCall",
+          id: "call-many",
+          name: "batch",
+          arguments: {
+            items: Array.from({ length: 400 }, (_, index) => `item-${index}-` + "x".repeat(40)),
+          },
+        },
+      ]),
+    ];
+    const projection = buildRetainedTailProjection({
+      entries,
+      firstKeptEntryId: "u1",
+      maxTokens: 500,
+      indexByEntryId: new Map([["a1", 2]]),
+    });
+    expect(projection).toBeDefined();
+    expect(projection!.afterTokens).toBeLessThanOrEqual(500);
+    const edit = projection!.edits.find((candidate) => candidate.kind === "toolCall");
+    expect(edit).toEqual(expect.objectContaining({ entryId: "a1", kind: "toolCall" }));
+    expect(edit!.argumentEdits).toBeUndefined();
+    const replay = applyRetainedTailProjection(
+      entries.map((entry) => structuredClone(entry.message)),
+      entries,
+      projection!,
+    );
+    const toolCall = ((replay.messages[1] as any).content as any[])[0];
+    expect(toolCall.arguments).toEqual({
+      __pi_blackhole_arguments_truncated: edit!.marker,
+    });
+    expect(edit!.marker).toContain("recall #2");
+  });
+
+  it("leaves arguments unchanged when a persisted string-edit path is missing", () => {
+    const message = {
+      role: "assistant",
+      content: [
+        {
+          type: "toolCall",
+          id: "call-missing",
+          name: "write",
+          arguments: { path: "src/app.ts", content: "original" },
+        },
+      ],
+    };
+    const entries = [
+      {
+        id: "a1",
+        type: "message",
+        message,
+      },
+    ] as Entry[];
+    const projection: RetainedTailProjection = {
+      version: 1,
+      budgetTokens: 10,
+      beforeTokens: 20,
+      afterTokens: 10,
+      omittedTokens: 10,
+      edits: [
+        {
+          entryId: "a1",
+          blockIndex: 0,
+          kind: "toolCall",
+          marker: "truncated",
+          argumentEdits: [{ path: ["missing"], headChars: 1, tailChars: 1, marker: "omitted" }],
+        },
+      ],
+    };
+    const replay = applyRetainedTailProjection([structuredClone(message)], entries, projection);
+    expect(replay.replacedIndices.size).toBe(0);
+    expect(((replay.messages[0] as any).content as any[])[0].arguments).toEqual({
+      path: "src/app.ts",
+      content: "original",
+    });
+  });
+
+  it("leaves tool-call arguments at or below 2k tokens intact", () => {
+    const entries = [
+      userEntry("u1", "USER_HEAD_" + "u".repeat(20_000) + "_USER_TAIL"),
+      assistantEntry("a1", [
+        { type: "text", text: "LAST_OUTPUT" },
+        {
+          type: "toolCall",
+          id: "call-small",
+          name: "write",
+          arguments: { path: "src/small.ts", content: "SMALL_CALL_" + "s".repeat(6_000) },
+        },
+      ]),
+    ];
+    const projection = buildRetainedTailProjection({
+      entries,
+      firstKeptEntryId: "u1",
+      maxTokens: 2_500,
+      indexByEntryId: new Map([
+        ["u1", 1],
+        ["a1", 2],
+      ]),
+    });
+    expect(projection).toBeDefined();
+    expect(projection!.afterTokens).toBeLessThanOrEqual(2_500);
+    expect(projection!.edits.some((edit) => edit.kind === "toolCall")).toBe(false);
+    const replay = applyRetainedTailProjection(
+      entries.map((entry) => structuredClone(entry.message)),
+      entries,
+      projection!,
+    );
+    const toolCall = ((replay.messages[1] as any).content as any[])[1];
+    expect(toolCall.arguments).toEqual(
+      ((entries[1]!.message as any).content as any[])[1].arguments,
+    );
+  });
+
+  it("truncates tool results before oversized tool-call arguments", () => {
+    const entries = [
+      userEntry("u1", "LAST_USER"),
+      assistantEntry("a1", [
+        {
+          type: "toolCall",
+          id: "call-order",
+          name: "write",
+          arguments: { path: "src/order.ts", content: "CALL_" + "c".repeat(80_000) },
+        },
+      ]),
+      messageEntry("t1", {
+        role: "toolResult",
+        toolCallId: "call-order",
+        toolName: "write",
+        content: "RESULT_HEAD_" + "r".repeat(80_000) + "_RESULT_TAIL",
+        isError: false,
+      }),
+      assistantEntry("a2", [{ type: "text", text: "LAST_OUTPUT" }]),
+    ];
+    const projection = buildRetainedTailProjection({
+      entries,
+      firstKeptEntryId: "u1",
+      maxTokens: 8_000,
+      indexByEntryId: new Map([
+        ["t1", 3],
+        ["a1", 2],
+      ]),
+    });
+    expect(projection).toBeDefined();
+    expect(projection!.afterTokens).toBeLessThanOrEqual(8_000);
+    expect(projection!.edits[0]).toEqual(expect.objectContaining({ entryId: "t1", kind: "text" }));
+    expect(projection!.edits[0]!.marker).toContain("tool output truncated");
+    expect(projection!.edits.some((edit) => edit.kind === "toolCall")).toBe(true);
+    const replay = applyRetainedTailProjection(
+      entries.map((entry) => structuredClone(entry.message)),
+      entries,
+      projection!,
+    );
+    const replayedCall = ((replay.messages[1] as any).content as any[])[0];
+    expect(replayedCall.arguments.path).toBe("src/order.ts");
+    expect(replayedCall.arguments.content).toContain("tool-call arguments truncated");
+  });
+
+  it("middle-truncates oversized bashExecution output and updates its output field on replay", () => {
+    const entries = [
+      userEntry("u1", "LAST_USER"),
+      assistantEntry("a1", [{ type: "text", text: "LAST_OUTPUT" }]),
+      messageEntry("b1", {
+        role: "bashExecution",
+        command: "build",
+        output: "BASH_HEAD_" + "b".repeat(80_000) + "_BASH_TAIL",
+        exitCode: 1,
+      }),
+    ];
+    const projection = buildRetainedTailProjection({
+      entries,
+      firstKeptEntryId: "u1",
+      maxTokens: 2_500,
+      indexByEntryId: new Map([["b1", 3]]),
+    });
+    expect(projection!.afterTokens).toBeLessThanOrEqual(2_500);
+    const edit = projection!.edits.find((candidate) => candidate.entryId === "b1");
+    expect(edit).toEqual(expect.objectContaining({ blockIndex: null, field: "output" }));
+    const replay = applyRetainedTailProjection(
+      entries.map((entry) => structuredClone(entry.message)),
+      entries,
+      projection!,
+    );
+    const replayBash = replay.messages[2] as any;
+    expect(replayBash.command).toBe("build");
+    expect(replayBash.exitCode).toBe(1);
+    expect(replayBash.output).toContain("BASH_HEAD_");
+    expect(replayBash.output).toContain("_BASH_TAIL");
+    expect(replayBash.output).toContain("tool output truncated");
+    expect(replayBash.output).toContain("recall #3");
   });
 
   it("uses effective tool-output omissions as the prior token baseline", () => {
@@ -324,12 +623,55 @@ describe("retained tail projection", () => {
       ],
     };
     expect(isRetainedTailProjection(valid)).toBe(true);
+    const validToolCall: RetainedTailProjection = {
+      ...valid,
+      edits: [
+        {
+          entryId: "a1",
+          blockIndex: 1,
+          kind: "toolCall",
+          marker: "truncated",
+          argumentEdits: [
+            {
+              path: ["edits", 0, "newText"],
+              headChars: 2,
+              tailChars: 3,
+              marker: "truncated args",
+            },
+          ],
+        },
+      ],
+    };
+    expect(isRetainedTailProjection(validToolCall)).toBe(true);
     expect(isRetainedTailProjection({ ...valid, version: 2 })).toBe(false);
     expect(isRetainedTailProjection({ ...valid, edits: [{ entryId: "a1" }] })).toBe(false);
     expect(
       isRetainedTailProjection({
         ...valid,
         edits: [{ ...valid.edits[0], blockIndex: -1 }],
+      }),
+    ).toBe(false);
+    expect(
+      isRetainedTailProjection({
+        ...validToolCall,
+        edits: [{ ...validToolCall.edits[0], blockIndex: null }],
+      }),
+    ).toBe(false);
+    expect(
+      isRetainedTailProjection({
+        ...validToolCall,
+        edits: [{ ...validToolCall.edits[0], argumentEdits: [] }],
+      }),
+    ).toBe(false);
+    expect(
+      isRetainedTailProjection({
+        ...validToolCall,
+        edits: [
+          {
+            ...validToolCall.edits[0],
+            argumentEdits: [{ path: ["content"], headChars: -1, tailChars: 0, marker: "x" }],
+          },
+        ],
       }),
     ).toBe(false);
   });

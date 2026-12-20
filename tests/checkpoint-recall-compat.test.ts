@@ -180,6 +180,41 @@ describe("checkpoint compaction recall compatibility", () => {
     }
   });
 
+  it("marks oversized checkpoint records truncated instead of silently clipping them", async () => {
+    const m0 = message("m0", "user", "large record source");
+    const record = makeObserverCheckpoint({
+      entries: [m0],
+      coverage: { coversFromId: "m0", coversUpToId: "m0", sourceEntryIds: ["m0"] },
+      state: {
+        ...emptyCheckpointState(),
+        objective: "LARGE_OBJECTIVE_" + "o".repeat(20_000),
+      },
+      delta: normalizeCheckpointDelta({
+        decisions: ["LATE_DECISION_TOKEN_" + "d".repeat(4_000)],
+      }),
+    });
+    const branch: Entry[] = [m0, checkpointEntry(record)];
+    const { dir, file } = sessionFile(branch);
+    try {
+      const opened = await runRecall(
+        { refs: [record.id] },
+        {
+          sessionFile: file,
+          branchEntries: branch,
+          lineageEntryIds: new Set(["m0"]),
+          maxChars: 2_000,
+        },
+      );
+      expect(opened).toContain(`[Checkpoint Record ${record.id}]`);
+      expect(opened).toContain("checkpoint record truncated");
+      expect(opened).toContain(record.id);
+      expect(opened).toContain("recallResponseMaxChars");
+      expect(opened.length).toBeLessThanOrEqual(2_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps legacy om.folded compaction details/aliases working alongside checkpoint output", async () => {
     const observation = {
       id: "a1b2c3d4e5f6",

@@ -136,7 +136,7 @@ export function renderObserverPreamble(
     return fitTextToTokens(stateSection, Math.floor(max), truncatedMarker);
   }
 
-  for (let count = blocks.length - 1; count >= 0; count--) {
+  for (let count = blocks.length - 1; count >= 1; count--) {
     const omitted = records.slice(0, records.length - count);
     const included = blocks.slice(records.length - count);
     const parts = [stateSection, "", deltaHeader];
@@ -151,6 +151,30 @@ export function renderObserverPreamble(
     if (estimateStringTokens(candidate) <= max) return candidate;
   }
 
+  // Always keep a bounded slice of the newest delta rather than dropping every
+  // delta when that single delta alone exceeds the remaining budget. Rationale,
+  // rejected approaches, and questions may exist only in that newest delta.
+  const newest = records.at(-1)!;
+  const older = records.slice(0, -1);
+  const prefixParts = [stateSection, "", deltaHeader];
+  if (older.length > 0) {
+    const ids = listCheckpointRecordIds(older.map((item) => item.record.id));
+    prefixParts.push(
+      `Older ${older.length} checkpoint delta${older.length === 1 ? "" : "s"} omitted for token budget; recall checkpoint record ids: ${ids} for full history.`,
+    );
+  }
+  const prefix = `${prefixParts.join("\n")}\n`;
+  const newestBlock = blocks.at(-1)!;
+  const newestMarker = `[Newest checkpoint delta truncated to token budget; recall ${newest.record.id} for full delta.]`;
+  let available = Math.floor(max) - estimateStringTokens(prefix);
+  for (let attempt = 0; attempt < 4 && available > 0; attempt++) {
+    const bounded = fitTextToTokens(newestBlock, available, newestMarker);
+    const candidate = `${prefix}${bounded}`;
+    const over = estimateStringTokens(candidate) - Math.floor(max);
+    if (over <= 0) return candidate;
+    available -= over + 1;
+  }
+
   const allIds = listCheckpointRecordIds(records.map((item) => item.record.id));
   const fallback = `${stateSection}\n\nOlder ${records.length} checkpoint delta${records.length === 1 ? "" : "s"} omitted for token budget; recall checkpoint record ids: ${allIds} for full history.`;
   if (estimateStringTokens(fallback) <= max) return fallback;
@@ -159,20 +183,24 @@ export function renderObserverPreamble(
 
 function renderDeltaLines(record: CheckpointRecord): string[] {
   const delta = record.delta;
-  const lines: string[] = [];
-  if (record.narrative?.trim()) lines.push(`- Narrative: ${record.narrative.trim()}`);
-  lines.push(...bulletLines("Decisions", delta.decisions));
-  lines.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
-  lines.push(...bulletLines("Important events", delta.importantEvents));
+  const body: string[] = [];
+  const narrative = record.narrative?.trim();
+  if (narrative) body.push(`- Narrative: ${narrative}`);
+  body.push(...bulletLines("Decisions", delta.decisions));
+  body.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
+  const events = narrative
+    ? delta.importantEvents.filter((event) => event.trim() !== narrative)
+    : delta.importantEvents;
+  body.push(...bulletLines("Important events", events));
   // File pointers live in the deterministic file index, not repeated in
   // every historical delta. The latest delta's filesChanged still feeds
   // pinned-file detection in checkpointPinnedText().
   const v = delta.verification;
-  if (v.testsPassed.length > 0) lines.push(`- Tests passed: ${v.testsPassed.join("; ")}`);
-  if (v.testsFailed.length > 0) lines.push(`- Tests failed: ${v.testsFailed.join("; ")}`);
-  if (v.testsNotRun.length > 0) lines.push(`- Tests not run: ${v.testsNotRun.join("; ")}`);
-  lines.push(...bulletLines("Open questions", delta.openQuestions));
-  return lines;
+  if (v.testsPassed.length > 0) body.push(`- Tests passed: ${v.testsPassed.join("; ")}`);
+  if (v.testsFailed.length > 0) body.push(`- Tests failed: ${v.testsFailed.join("; ")}`);
+  if (v.testsNotRun.length > 0) body.push(`- Tests not run: ${v.testsNotRun.join("; ")}`);
+  body.push(...bulletLines("Open questions", delta.openQuestions));
+  return body;
 }
 
 function renderHistoryBlock(
@@ -197,10 +225,14 @@ function listCheckpointRecordIds(ids: readonly string[]): string {
 function renderFullDeltaLines(record: CheckpointRecord): string[] {
   const delta = record.delta;
   const lines: string[] = [];
-  if (record.narrative?.trim()) lines.push(`- Narrative: ${record.narrative.trim()}`);
+  const narrative = record.narrative?.trim();
+  if (narrative) lines.push(`- Narrative: ${narrative}`);
   lines.push(...bulletLines("Decisions", delta.decisions));
   lines.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
-  lines.push(...bulletLines("Important events", delta.importantEvents));
+  const events = narrative
+    ? delta.importantEvents.filter((event) => event.trim() !== narrative)
+    : delta.importantEvents;
+  lines.push(...bulletLines("Important events", events));
   lines.push(...bulletLines("Files changed", delta.filesChanged));
   const v = delta.verification;
   lines.push(...bulletLines("Tests passed", v.testsPassed));

@@ -885,4 +885,78 @@ describe("retained output accounting after upstream integration", () => {
     expect(result.decision.appendTotal - result.decision.rebaseTotal).toBe(result.decision.saving);
     expect(branchEntries).toEqual(original);
   });
+
+  it("charges persisted retained-tail edits in baseline and both candidates", async () => {
+    const { buildSessionContext, estimateTokens } = await import("@earendil-works/pi-coding-agent");
+    const { applyRetainedTailProjection } = await import("../src/core/tail-retention.js");
+    const input = accountingInput();
+    const oldProjection = {
+      version: 1 as const,
+      budgetTokens: 100,
+      beforeTokens: 200,
+      afterTokens: 40,
+      omittedTokens: 160,
+      edits: [
+        {
+          entryId: "old-tail",
+          blockIndex: null,
+          kind: "text" as const,
+          marker: "OLD TAIL OMITTED",
+          headChars: 2,
+          tailChars: 2,
+        },
+      ],
+    };
+    const newProjection = {
+      version: 1 as const,
+      budgetTokens: 100,
+      beforeTokens: 200,
+      afterTokens: 40,
+      omittedTokens: 160,
+      edits: [
+        {
+          entryId: "kept",
+          blockIndex: null,
+          kind: "text" as const,
+          marker: "NEW TAIL OMITTED",
+          headChars: 3,
+          tailChars: 2,
+        },
+      ],
+    };
+    const branchEntries = input.branchEntries.map((entry) => {
+      if (entry.id === "c1")
+        return {
+          ...entry,
+          details: { ...entry.details, retainedTailProjection: oldProjection },
+        };
+      return entry;
+    });
+    const original = structuredClone(branchEntries);
+    const result = buildAppendOnlyDetails({
+      ...input,
+      branchEntries,
+      retainedTailProjection: newProjection,
+    });
+    const baseline = branchEntries.slice(0, 5);
+    const candidate = linked([
+      ...branchEntries,
+      {
+        ...compactionEntry("c2", "fallback 2", result.details, 20),
+        firstKeptEntryId: "kept",
+      },
+    ]);
+    const tokens = (branch: typeof branchEntries, projection: typeof oldProjection) => {
+      const messages = projectAppendOnlyContext(buildSessionContext(branch).messages, branch);
+      return convertToLlm(
+        applyRetainedTailProjection(messages, branch, projection).messages,
+      ).reduce((total, message) => total + estimateTokens(message), 0);
+    };
+    expect(result.decision.method).toBe("usage-residual");
+    expect(result.decision.rebaseTotal).toBe(
+      100000 - tokens(baseline, oldProjection) + tokens(candidate, newProjection),
+    );
+    expect(result.decision.appendTotal - result.decision.rebaseTotal).toBe(result.decision.saving);
+    expect(branchEntries).toEqual(original);
+  });
 });

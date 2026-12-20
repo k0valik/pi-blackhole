@@ -7,6 +7,7 @@ vi.mock("../src/om/checkpoint/observer.js", async (original) => ({
 }));
 
 import { registerPiVccCommand } from "../src/commands/pi-vcc.js";
+import { observerSpacingForTrigger } from "../src/om/checkpoint/trigger.js";
 import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
 import {
   emptyCheckpointDelta,
@@ -115,6 +116,20 @@ describe("/blackhole manual compaction steering", () => {
 
     ctx.compact.mock.calls[0]![0].onComplete();
     expect(pi.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("uses the configured observer window when no cached observer budget exists", async () => {
+    observerPass.mockClear();
+    const entries = entriesWithCheckpoint();
+    const { runtime, ctx, handler } = setup(entries);
+    runtime.config.compactAfterTokens = 1_000_000;
+    runtime.config.observerModel = { provider: "test", id: "obs", contextWindow: 20_000 };
+    const spacing = observerSpacingForTrigger(runtime, entries, ctx.model);
+    expect(typeof spacing).toBe("number");
+    expect(spacing!).toBeGreaterThan(0);
+    entries.push(messageEntry("configured-window-spaced", (spacing! + 10) * 4));
+    await handler("", ctx);
+    expect(observerPass).toHaveBeenCalledOnce();
   });
 
   it("runs a due observer via spacing even below the threshold fractions", async () => {

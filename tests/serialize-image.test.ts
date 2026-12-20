@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { normalize } from "../src/core/normalize.js";
 import {
   collectToolCallPaths,
+  renderRecallSourceEntries,
   renderRecallSourceEntry,
   serializeBranchEntries,
   serializeConversation,
@@ -166,6 +167,71 @@ describe("worker serialization image references", () => {
     expect(branchText).toContain("[image: shots/final.png (image/png)]");
     expect(recallText).toContain("[image: shots/final.png (image/png)]");
     expect(branchText).not.toContain(SECRET_IMAGE_BYTES);
+    expect(recallText).not.toContain(SECRET_IMAGE_BYTES);
+  });
+
+  it("does not inherit a tool-call path for non-read image results", () => {
+    const entries = [
+      messageEntry("a1", {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "call-generate-1",
+            name: "generate_image",
+            arguments: { path: "src/input.ts" },
+          },
+        ],
+      }),
+      messageEntry("t1", {
+        role: "toolResult",
+        toolCallId: "call-generate-1",
+        toolName: "generate_image",
+        content: [
+          { type: "image", data: SECRET_IMAGE_BYTES, mimeType: "image/png" },
+          {
+            type: "image",
+            data: SECRET_IMAGE_BYTES,
+            mimeType: "image/jpeg",
+            path: "assets/generated.jpg",
+          },
+        ],
+        isError: false,
+      }),
+    ];
+    const serialized = serializeSourceAddressedBranchEntries(entries as any);
+    const resultBlock = serialized.text
+      .split("\n\n")
+      .find((block) => block.includes("[Tool result for generate_image"));
+    expect(resultBlock).toContain("[image: image/png]");
+    expect(resultBlock).toContain("[image: assets/generated.jpg (image/jpeg)]");
+    expect(resultBlock).not.toContain("src/input.ts");
+    expect(resultBlock).not.toContain(SECRET_IMAGE_BYTES);
+  });
+
+  it("resolves read image paths across recall source entries", () => {
+    const entries = [
+      messageEntry("a1", {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "call-recall-image",
+            name: "read",
+            arguments: { path: "docs/recall.png" },
+          },
+        ],
+      }),
+      messageEntry("t1", {
+        role: "toolResult",
+        toolCallId: "call-recall-image",
+        toolName: "read",
+        content: [{ type: "image", data: SECRET_IMAGE_BYTES, mimeType: "image/png" }],
+        isError: false,
+      }),
+    ];
+    const recallText = renderRecallSourceEntries(entries as any);
+    expect(recallText).toContain("[image: docs/recall.png (image/png)]");
     expect(recallText).not.toContain(SECRET_IMAGE_BYTES);
   });
 

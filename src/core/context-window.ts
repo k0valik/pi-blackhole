@@ -17,7 +17,8 @@ import {
   isRetainedToolOutputProjection,
   replayRetainedToolOutputProjection,
 } from "./tool-output-budget.js";
-import { isRetainedTailProjection } from "./tail-retention.js";
+import { applyRetainedTailProjection, isRetainedTailProjection } from "./tail-retention.js";
+import type { Entry } from "../om/ledger/types.js";
 
 export interface ContextProjectionEntryLike {
   sourceEntry?: { id?: unknown; type?: unknown; targetId?: unknown };
@@ -91,30 +92,35 @@ function omittedRetainedEntryIds(
   const omitted = new Set<string>();
   if (!Array.isArray(branch)) return omitted;
   const persisted = latestRetainedProjection(branch);
-  if (isRetainedToolOutputProjection(persisted)) {
-    const projectedMessages: unknown[] = [];
-    const owners: Array<string | undefined> = [];
-    for (const projected of projectedEntries) {
-      if (!Array.isArray(projected.messages)) continue;
-      const id = projected.sourceEntry?.id;
-      const owner = typeof id === "string" && id.length > 0 ? id : undefined;
-      for (const message of projected.messages) {
-        projectedMessages.push(message);
-        owners.push(owner);
-      }
+  let projectedMessages: unknown[] = [];
+  const owners: Array<string | undefined> = [];
+  for (const projected of projectedEntries) {
+    if (!Array.isArray(projected.messages)) continue;
+    const id = projected.sourceEntry?.id;
+    const owner = typeof id === "string" && id.length > 0 ? id : undefined;
+    for (const message of projected.messages) {
+      projectedMessages.push(message);
+      owners.push(owner);
     }
-    const replay = replayRetainedToolOutputProjection(projectedMessages, branch, persisted);
+  }
+  if (isRetainedToolOutputProjection(persisted)) {
+    const replay = replayRetainedToolOutputProjection(
+      projectedMessages,
+      branch as Entry[],
+      persisted,
+    );
     for (const index of replay.replacedIndices) {
       const owner = owners[index];
       if (owner) omitted.add(owner);
     }
+    projectedMessages = replay.messages;
   }
   const persistedTail = latestRetainedTailProjection(branch);
   if (isRetainedTailProjection(persistedTail)) {
-    for (const edit of persistedTail.edits) {
-      if (typeof edit.entryId === "string" && edit.entryId.length > 0) {
-        omitted.add(edit.entryId);
-      }
+    const replay = applyRetainedTailProjection(projectedMessages, branch as Entry[], persistedTail);
+    for (const index of replay.replacedIndices) {
+      const owner = owners[index];
+      if (owner) omitted.add(owner);
     }
   }
   return omitted;
