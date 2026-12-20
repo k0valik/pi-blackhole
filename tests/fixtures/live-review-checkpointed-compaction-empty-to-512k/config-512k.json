@@ -1,0 +1,34 @@
+{
+  "compaction": "auto",
+  "compactionEngine": "blackhole",
+  "compactionSummaryMode": "append",
+  "memory": true,
+  "compactAfterTokens": 512000,
+  "compactAfterRatio": 0.9,
+  "compactReserveTokens": 1,
+  "compactAfterPreset": "default",
+  "model": {
+    "provider": "opencode-go",
+    "id": "step-5",
+    "contextWindow": 1000000
+  },
+  "observerModel": {
+    "provider": "stepfun",
+    "id": "step-5",
+    "thinking": "low",
+    "contextWindow": 512000
+  },
+  "observerFallbackModels": [],
+  "checkpointFractions": [0.65, 0.74, 0.82],
+  "observerGraceTimeoutMs": 30000,
+  "observerToolResultMaxChars": 4000,
+  "checkpointSummaryMaxTokens": 0,
+  "sessionFallback": false,
+  "agentMaxTurns": 4,
+  "debug": false,
+  "debugLog": false,
+  "idleCompaction": false,
+  "midRunCompaction": "off",
+  "statusBar": false,
+  "showPreCompactionMessage": false
+}

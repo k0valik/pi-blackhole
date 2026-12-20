@@ -114,9 +114,9 @@ describe("idle compaction configuration", () => {
     });
     write({ checkpointFractions: [2], observerGraceTimeoutMs: 2_147_483_648 });
     expect(loadUnifiedConfig(dir)).toMatchObject({
-      checkpointFractions: [0.3, 0.55],
+      checkpointFractions: [0.35, 0.55],
       observerGraceTimeoutMs: 30_000,
-      observerToolResultMaxChars: 4_000,
+      observerToolResultMaxChars: 10_000,
       checkpointSummaryMaxTokens: 0,
     });
     process.env.PI_BLACKHOLE_CHECKPOINT_FRACTIONS = "0.6,0.35";

@@ -1,0 +1,11 @@
+Continue the independent, read-only bug review of `feat/checkpointed-compaction` in this temp workspace (HEAD `62ec084`; diff vs `daea673` is in `REVIEW_DIFF.patch`).
+
+You have only non-mutative tools: `read`, `grep`, `find`, `ls`, `recall`, and `self_compact`. No shell, edits, or writes. The earlier part of this session was compacted at the 256k threshold; the current context contains the canonical session state, checkpoint history, and retained tail, and the session is now configured for a 512k experiment. The previous pass stopped before delivering its final review. Use `recall` if you need older raw conversation details.
+
+Complete the review thoroughly and critically:
+- Verify every candidate finding in the current handoff against exact source and test lines: uncovered-tail truncation order in `before-compact`/`render`; unbounded checkpoint scalar strings and agent narrative versus observer input budgets; collapsed checkpoint history versus recall access to `om.checkpoint.recorded` custom records; `complete=true` coverage semantics versus cited-only docs; same-session branch switching/PendingSelfCompact; manual-mode observer-spacing bypass; `no_new_content` near threshold; legacy provider usage across model switches; global runtime single-flight across sessions; and file-attribution limitations.
+- Inspect the remaining relevant implementation, tests, and docs directly rather than relying only on the handoff. Look for additional real correctness, concurrency/lifecycle, config, context-budget, history-carry, recall-compatibility, and documentation/test mismatches. Follow suspicious paths to exact file/line evidence.
+- If a compaction notice or checkpoint boundary note arrives, follow its instructions; when calling `self_compact`, call it alone (not in parallel with any other tool call) with a concise forward-looking handoff. `self_compact` is registered and available in this harness.
+- If compaction runs, continue the review to completion from the updated state. Do not stop merely because compaction happened.
+
+Deliver the final review response with these sections: `Blocking issues`, `Medium concerns`, `Test gaps`, `Verdict`. Include concrete file and line references, distinguish statically verified findings from unverified runtime risks, and explicitly state what was not run. Do not edit or write anything.

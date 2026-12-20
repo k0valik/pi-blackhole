@@ -147,13 +147,14 @@ export interface UnifiedConfig {
 
   /** Checkpoint-observer scheduling fractions of the effective compaction
    *  threshold, sorted ascending; each checkpoint in a cycle consumes the next
-   *  slot, then observer-budget spacing applies. Default [0.30, 0.55]. */
+   *  slot, then observer-budget spacing applies. Default [0.35, 0.55]. */
   checkpointFractions: number[];
   /** Milliseconds to let an already-started observer checkpoint finish before
    *  compaction proceeds; 0 cancels it immediately. Default 30000. */
   observerGraceTimeoutMs: number;
-  /** Max characters retained per observer-visible tool result (head/tail
-   *  digest). 0 disables truncation. Default 4000. */
+  /** Character threshold above which observer-visible tool results are
+   *  shortened to their leading/trailing ~20% edges. 0 disables truncation.
+   *  Default 10000. */
   observerToolResultMaxChars: number;
   /** Max estimated tokens for a rendered checkpoint summary; 0 derives a
    *  threshold-relative budget (12% of effective threshold, clamped to
@@ -355,9 +356,9 @@ export const DEFAULTS: UnifiedConfig = {
   idleCompaction: false,
   idleCompactionMinFraction: 0.85,
   idleCompactionAfterMs: undefined,
-  checkpointFractions: [0.3, 0.55],
+  checkpointFractions: [0.35, 0.55],
   observerGraceTimeoutMs: 30_000,
-  observerToolResultMaxChars: 4_000,
+  observerToolResultMaxChars: 10_000,
   checkpointSummaryMaxTokens: 0,
 
   observeAfterTokens: 15_000,

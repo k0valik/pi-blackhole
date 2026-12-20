@@ -30,9 +30,9 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "idleCompaction": false,       // opt-in idle/cache-aware compaction (default: false)
   "idleCompactionMinFraction": 0.85, // arm idle timer at this fraction of the effective threshold
   "idleCompactionAfterMs": 0,    // explicit idle delay in ms; 0/unset derives from model.promptCache TTL
-  "checkpointFractions": [0.3, 0.55], // observer checkpoint schedule fractions of the effective threshold
+  "checkpointFractions": [0.35, 0.55], // observer checkpoint schedule fractions of the effective threshold
   "observerGraceTimeoutMs": 30000, // wait for an already-started observer checkpoint before compacting; 0 cancels immediately
-  "observerToolResultMaxChars": 4000, // observer-only per-tool-result digest cap; 0 disables truncation
+  "observerToolResultMaxChars": 10000, // observer-only tool-result truncation threshold; keeps leading/trailing ~20%; 0 disables
   "checkpointSummaryMaxTokens": 0, // rendered checkpoint summary cap; 0 derives 12% of threshold clamped to 1500..40000
   "compactionSummaryMode": "append", // "default" | "append" (default: "append")
   "compactAfterTokens": 0,        // Optional absolute cap for the composed threshold. 0 = not set. Never exactly 81000 (legacy residue — dropped)
@@ -276,11 +276,11 @@ The delay prefers an explicit `idleCompactionAfterMs`; when unset it uses the ac
 
 ### `checkpointFractions`
 
-Observer checkpoint schedule within each compaction cycle, expressed as fractions of the effective compaction threshold. Default `[0.3, 0.55]`. Values must be numbers in `(0, 1]`; the loader filters invalid entries, deduplicates, and sorts ascending. Each committed checkpoint in a cycle consumes the next fraction slot; once all slots are consumed, the background trigger can still run early when uncovered tokens reach the observer's usable input budget (`observerSpacingTokens`). The preparation notice stays at `0.68` and `self_compact` eligibility at `0.50` (code constants, not part of this array). Automatic checkpoint scheduling is suppressed in `compaction: "manual"`/`"off"` and `compactionEngine: "pi-default"`; manual `/blackhole` runs the observer first when `nextCheckpointDue` reports due, then compacts with available checkpoints (or VCC fallback).
+Observer checkpoint schedule within each compaction cycle, expressed as fractions of the effective compaction threshold. Default `[0.35, 0.55]`. Values must be numbers in `(0, 1]`; the loader filters invalid entries, deduplicates, and sorts ascending. Each committed checkpoint in a cycle consumes the next fraction slot; once all slots are consumed, the background trigger can still run early when uncovered tokens reach the observer's usable input budget (`observerSpacingTokens`). The preparation notice stays at `0.68` and `self_compact` eligibility at `0.50` (code constants, not part of this array). Automatic checkpoint scheduling is suppressed in `compaction: "manual"`/`"off"` and `compactionEngine: "pi-default"`; manual `/blackhole` runs the observer first when `nextCheckpointDue` reports due, then compacts with available checkpoints (or VCC fallback).
 
 | Type | Default | Range |
 |------|---------|-------|
-| number[] | `[0.3, 0.55]` | valid values in `(0, 1]`, sorted and deduplicated |
+| number[] | `[0.35, 0.55]` | valid values in `(0, 1]`, sorted and deduplicated |
 
 Environment override `PI_BLACKHOLE_CHECKPOINT_FRACTIONS` accepts comma-separated fractions (for example `0.35,0.6`); invalid/empty values fall back to the configured/default value.
 
@@ -296,11 +296,11 @@ Environment override: `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS`.
 
 ### `observerToolResultMaxChars`
 
-Per-tool-result character cap for the **observer-only** serialization path. Default `4000`; `0` disables truncation. Long tool results keep a head/tail excerpt with an omitted character (~token) count and a `recall` pointer; identical large tool results repeated within the same serialized observer chunk are collapsed to an omission marker instead of duplicated bytes. Main-session serialization is unchanged. The observer still checks the serialized chunk against its usable budget and rejects an oversized single head source entry with `oversized_source_entry` rather than dispatching an over-budget prompt.
+Character threshold for the **observer-only** serialization path. Default `10000`; `0` disables truncation. Tool results larger than the threshold are shortened to their leading and trailing ~20% (roughly 15–20% from each end, preserving the beginning and ending where important context usually lives), with an omitted character (~token) count and a `recall` pointer between the kept edges. Identical large tool results repeated within the same serialized observer chunk are collapsed to an omission marker instead of duplicated bytes. Main-session serialization is unchanged. The observer still checks the serialized chunk against its usable budget and rejects an oversized single head source entry with `oversized_source_entry` rather than dispatching an over-budget prompt.
 
 | Type | Default | Range |
 |------|---------|-------|
-| number | `4000` | `0` (disabled) or positive integer |
+| number | `10000` | `0` (disabled) or positive integer |
 
 Environment override: `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS`.
 
@@ -811,7 +811,7 @@ Boolean parsing accepts `1`, `true`, `yes`, `on` (and `0`, `false`, `no`, `off`)
 | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` (ms) | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS=600000` |
 | `PI_BLACKHOLE_CHECKPOINT_FRACTIONS` | `checkpointFractions` (comma-separated fractions) | `PI_BLACKHOLE_CHECKPOINT_FRACTIONS=0.35,0.6` |
 | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS` | `observerGraceTimeoutMs` (ms) | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS=15000` |
-| `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` (chars) | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS=4000` |
+| `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` (chars) | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS=10000` |
 | `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS` | `checkpointSummaryMaxTokens` (tokens) | `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS=8000` |
 | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE` | `showPreCompactionMessage` (`true` \| `false`) | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE=off` |
 | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE` | `compactionSummaryMode` (`default` \| `append`) | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE=append` |

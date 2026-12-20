@@ -134,7 +134,7 @@ describe("checkpoint store", () => {
       compactAfterPreset: "default",
     };
     const model = { provider: "test", id: "m", contextWindow: 100_000 };
-    expect(CHECKPOINT_FRACTIONS[0]).toBe(0.3);
+    expect(CHECKPOINT_FRACTIONS[0]).toBe(0.35);
     expect(CHECKPOINT_FRACTIONS[1]).toBe(0.55);
     expect(nextCheckpointDue(entries, config, model).due).toBe(false);
     // Build a synthetic branch whose raw text is large enough to cross 30k.
@@ -142,15 +142,15 @@ describe("checkpoint store", () => {
     const big = [messageEntry("big", bigText)];
     expect(nextCheckpointDue(big, config, model).due).toBe(true);
     const due = nextCheckpointDue(big, config, model);
-    expect(due.fraction).toBe(0.3);
+    expect(due.fraction).toBe(0.35);
   });
 
   it("honors configured checkpoint fractions and normalizes invalid values", () => {
-    expect(resolveCheckpointFractions()).toEqual([0.3, 0.55]);
+    expect(resolveCheckpointFractions()).toEqual([0.35, 0.55]);
     expect(resolveCheckpointFractions({ checkpointFractions: [0.7, 0.4, 0.4] })).toEqual([
       0.4, 0.7,
     ]);
-    expect(resolveCheckpointFractions({ checkpointFractions: [0, -1, 2] })).toEqual([0.3, 0.55]);
+    expect(resolveCheckpointFractions({ checkpointFractions: [0, -1, 2] })).toEqual([0.35, 0.55]);
     const entries = [messageEntry("a", "x".repeat(4000))];
     const config = {
       compactAfterTokens: 1000,
@@ -162,17 +162,40 @@ describe("checkpoint store", () => {
     expect(due).toMatchObject({ due: true, fraction: 0.7, reason: "fraction" });
   });
 
+  it("derives checkpoint fractions from the capped effective threshold, not the raw window", () => {
+    const config = {
+      compactAfterTokens: 472_000,
+      compactAfterRatio: 1,
+      compactAfterPreset: "default",
+      checkpointFractions: [0.35, 0.55],
+    };
+    const model = { provider: "test", id: "m", contextWindow: 1_000_000 };
+    const first = nextCheckpointDue([messageEntry("big", "x".repeat(680_000))], config, model);
+    expect(first.threshold).toBe(472_000);
+    expect(first.tokens).toBeLessThan(350_000);
+    expect(first).toMatchObject({ due: true, fraction: 0.35, reason: "fraction" });
+
+    const a = messageEntry("a", "small");
+    const firstCheckpoint = observerRecord([a], "a", 1);
+    const b = messageEntry("b", "x".repeat(1_080_000));
+    const second = nextCheckpointDue([a, checkpointEntry(firstCheckpoint), b], config, model);
+    expect(second.threshold).toBe(472_000);
+    expect(second.tokens).toBeGreaterThanOrEqual(259_600);
+    expect(second.tokens).toBeLessThan(550_000);
+    expect(second).toMatchObject({ due: true, fraction: 0.55, reason: "fraction" });
+  });
+
   it("triggers on observer chunk spacing before the percentage threshold", () => {
     const entries = [messageEntry("a", "x".repeat(4000))];
     const config = { compactAfterTokens: 100_000, compactAfterPreset: "default" };
     const model = { provider: "test", id: "m", contextWindow: 1_000_000 };
     const due = nextCheckpointDue(entries, config, model, { observerSpacingTokens: 1000 });
-    expect(due.tokens).toBeLessThan(Math.floor(due.threshold * 0.3));
+    expect(due.tokens).toBeLessThan(Math.floor(due.threshold * 0.35));
     expect(due.uncoveredTokens).toBeGreaterThanOrEqual(1000);
     expect(due).toMatchObject({
       due: true,
       reason: "observer_budget",
-      fraction: 0.3,
+      fraction: 0.35,
       observerSpacingTokens: 1000,
     });
   });

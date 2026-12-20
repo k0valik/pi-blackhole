@@ -88,11 +88,13 @@ function textOnly(content: unknown): string {
     .join("\n");
 }
 
-export const DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS = 4_000;
+export const DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS = 10_000;
+/** Keep this fraction from both the beginning and the end of oversized tool results. */
+export const OBSERVER_TOOL_RESULT_EDGE_FRACTION = 0.2;
 const MIN_REPEAT_COLLAPSE_CHARS = 256;
 
 export interface SerializeConversationOptions {
-  /** Max characters per tool result (head/tail digest); <=0/undefined leaves full text. */
+  /** Threshold above which a tool result is shortened to its leading/trailing ~20% edges; <=0/undefined leaves full text. */
   toolResultMaxChars?: number;
   /** Collapse identical large tool results repeated within one serialized chunk. */
   collapseRepeatedToolResults?: boolean;
@@ -106,18 +108,15 @@ function newSerializeState(): SerializeState {
   return { seenToolResults: new Map() };
 }
 
-function truncateToolResultText(text: string, maxChars: number): string {
-  if (!Number.isFinite(maxChars) || maxChars <= 0 || text.length <= maxChars) return text;
-  const initialMarker = `\n… [tool output truncated: ${text.length} chars omitted; use recall for full entry] …\n`;
-  const budget = maxChars - initialMarker.length - 32;
-  if (budget <= 64) {
-    return `${text.slice(0, Math.max(0, maxChars))}… [tool output truncated]`;
+function truncateToolResultText(text: string, thresholdChars: number): string {
+  if (!Number.isFinite(thresholdChars) || thresholdChars <= 0 || text.length <= thresholdChars) {
+    return text;
   }
-  const headChars = Math.ceil(budget * 0.75);
-  const tailChars = Math.max(0, budget - headChars);
-  const head = text.slice(0, headChars);
-  const tail = tailChars > 0 ? text.slice(-tailChars) : "";
-  const omitted = Math.max(0, text.length - headChars - tailChars);
+  const edgeChars = Math.max(1, Math.ceil(text.length * OBSERVER_TOOL_RESULT_EDGE_FRACTION));
+  if (text.length <= edgeChars * 2) return text;
+  const head = text.slice(0, edgeChars);
+  const tail = text.slice(-edgeChars);
+  const omitted = Math.max(0, text.length - head.length - tail.length);
   const omittedTokens = Math.max(
     0,
     estimateStringTokens(text) - estimateStringTokens(head) - estimateStringTokens(tail),

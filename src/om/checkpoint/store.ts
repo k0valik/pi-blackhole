@@ -25,7 +25,7 @@ export interface StoredCheckpoint {
 }
 
 /** Default scheduling fractions of the effective compaction threshold. */
-export const CHECKPOINT_FRACTIONS = [0.3, 0.55] as const;
+export const CHECKPOINT_FRACTIONS = [0.35, 0.55] as const;
 
 export function resolveCheckpointFractions(config?: {
   checkpointFractions?: readonly number[];
