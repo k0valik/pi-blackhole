@@ -13,7 +13,6 @@ import {
 } from "../src/om/checkpoint/store.js";
 import {
   OM_CHECKPOINT_RECORDED,
-  CHECKPOINT_STRING_LIMITS,
   applyStatePatch,
   isCheckpointRecord,
   normalizeCheckpointDelta,
@@ -347,69 +346,64 @@ describe("checkpoint store", () => {
     expect(merged.nextActions[0]).toBe("next-0");
   });
 
-  it("caps checkpoint scalar, list-item, and narrative strings deterministically", () => {
+  it("preserves full scalar, list-item, and narrative strings in persisted checkpoints", () => {
     const a = messageEntry("a");
-    const oversized = (tag: string, chars: number) => `${tag} ${"q".repeat(chars)}`;
+    const longValue = (tag: string, chars: number) => `${tag} ${"q".repeat(chars)}`;
+    // Live fixture checkpoints from 256k/512k runs contain narrative/event items
+    // up to ~2,910 chars; creation must preserve the stored source of truth.
+    const objective = longValue("OBJ", 5_000);
+    const currentState = longValue("STATE", 5_000);
+    const completed = longValue("DONE", 1_500);
+    const decision = longValue("DECISION", 1_500);
+    const event = longValue("EVENT", 2_910);
     const record = makeObserverCheckpoint({
       entries: [a],
       coverage: { coversFromId: "a", coversUpToId: "a", sourceEntryIds: ["a"] },
       state: {
-        objective: oversized("OBJ", 5_000),
-        currentState: oversized("STATE", 5_000),
-        completed: [oversized("DONE", 1_500)],
-        inProgress: [oversized("PROG", 1_500)],
-        blocked: [oversized("BLOCK", 1_500)],
-        nextActions: [oversized("NEXT", 1_500)],
-        constraints: [oversized("CONSTRAINT", 1_500)],
+        objective,
+        currentState,
+        completed: [completed],
+        inProgress: [longValue("PROG", 1_500)],
+        blocked: [longValue("BLOCK", 1_500)],
+        nextActions: [longValue("NEXT", 1_500)],
+        constraints: [longValue("CONSTRAINT", 1_500)],
       },
       delta: normalizeCheckpointDelta({
-        decisions: [oversized("DECISION", 1_500)],
-        rejectedApproaches: [oversized("REJECT", 1_500)],
-        importantEvents: [oversized("EVENT", 1_500)],
-        filesChanged: [oversized("FILE", 1_500)],
+        decisions: [decision],
+        rejectedApproaches: [longValue("REJECT", 1_500)],
+        importantEvents: [event],
+        filesChanged: [longValue("FILE", 1_500)],
         verification: {
-          testsPassed: [oversized("PASS", 1_500)],
-          testsFailed: [oversized("FAIL", 1_500)],
-          testsNotRun: [oversized("SKIP", 1_500)],
+          testsPassed: [longValue("PASS", 1_500)],
+          testsFailed: [longValue("FAIL", 1_500)],
+          testsNotRun: [longValue("SKIP", 1_500)],
         },
-        openQuestions: [oversized("QUESTION", 1_500)],
+        openQuestions: [longValue("QUESTION", 1_500)],
       }),
     });
-    expect(record.state.objective.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.objective);
-    expect(record.state.currentState.length).toBeLessThanOrEqual(
-      CHECKPOINT_STRING_LIMITS.currentState,
-    );
-    expect(record.state.objective).toContain("[truncated]");
-    for (const value of [
-      ...record.state.completed,
-      ...record.state.inProgress,
-      ...record.state.blocked,
-      ...record.state.nextActions,
-      ...record.state.constraints,
-      ...record.delta.decisions,
-      ...record.delta.rejectedApproaches,
-      ...record.delta.importantEvents,
-      ...record.delta.filesChanged,
-      ...record.delta.verification.testsPassed,
-      ...record.delta.verification.testsFailed,
-      ...record.delta.verification.testsNotRun,
-      ...record.delta.openQuestions,
-    ]) {
-      expect(value.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.item);
-    }
+    expect(record.state.objective).toBe(objective);
+    expect(record.state.currentState).toBe(currentState);
+    expect(record.state.completed).toEqual([completed]);
+    expect(record.delta.decisions).toEqual([decision]);
+    expect(record.delta.importantEvents).toEqual([event]);
+    expect(record.delta.importantEvents[0]).toContain("q".repeat(2_900));
+    expect(record.delta.importantEvents[0]).not.toContain("[truncated]");
     const b = messageEntry("b");
+    const agentObjective = longValue("AGENT_OBJ", 5_000);
+    const agentDecision = longValue("AGENT_DECISION", 1_500);
+    const narrative = longValue("NARRATIVE", 8_000);
     const agent = buildAgentCheckpoint([a, checkpointEntry(record), b], {
-      id: "sc-oversized",
+      id: "sc-long",
       sessionId: "s",
       createdAt: Date.now(),
-      summary: oversized("NARRATIVE", 8_000),
-      state: { objective: oversized("AGENT_OBJ", 5_000) },
-      delta: { decisions: [oversized("AGENT_DECISION", 1_500)] },
+      summary: narrative,
+      state: { objective: agentObjective },
+      delta: { decisions: [agentDecision] },
     });
-    expect(agent?.narrative?.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.narrative);
-    expect(agent?.narrative).toContain("[truncated]");
-    expect(agent?.state.objective.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.objective);
-    expect(agent?.delta.decisions[0]?.length).toBeLessThanOrEqual(CHECKPOINT_STRING_LIMITS.item);
+    expect(agent?.narrative).toBe(narrative);
+    expect(agent?.state.objective).toBe(agentObjective);
+    expect(agent?.delta.decisions).toEqual([agentDecision]);
+    expect(agent?.delta.importantEvents).toContain(narrative);
   });
 
   it("bounds agent delta lists and narrative events deterministically", () => {

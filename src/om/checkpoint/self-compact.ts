@@ -16,8 +16,6 @@ import type { Runtime } from "../runtime.js";
 import { contextAccountingDebug, measureContextUsage } from "../context-accounting.js";
 import { latestCheckpoint, uncoveredSourceEntries } from "./store.js";
 import {
-  CHECKPOINT_STRING_LIMITS,
-  capCheckpointString,
   normalizeStringArray,
   type CheckpointDeltaPatch,
   type CheckpointStatePatch,
@@ -316,7 +314,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
             },
           };
         }
-        const summary = capCheckpointString(params.summary, CHECKPOINT_STRING_LIMITS.narrative);
+        const summary = params.summary.trim();
         if (!summary) {
           return {
             content: [

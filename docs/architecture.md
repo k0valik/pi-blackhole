@@ -141,7 +141,7 @@ interface CheckpointRecord {
 }
 ```
 
-`CheckpointState` carries objective/currentState plus deterministically capped lists and per-string limits on `completed`, `inProgress`, `blocked`, `nextActions`, and `constraints` (newest kept at caps; oldest evicted). A state patch may also carry `supersededConstraints` to remove exact prior constraints. Deltas carry capped/string-limited lists of decisions, rejected approaches, important events, file pointers, verification status, and open questions. Validators fail closed; malformed entries are ignored by `collectCheckpoints`, and checkpoint record ids are resolvable through `recall`.
+`CheckpointState` carries objective/currentState plus deterministically capped lists on `completed`, `inProgress`, `blocked`, `nextActions`, and `constraints` (newest kept at caps; oldest evicted). String contents inside checkpoints are preserved verbatim in persisted records; only rendered prompts/summaries are bounded at read time with recall pointers to the intact record. A state patch may also carry `supersededConstraints` to remove exact prior constraints. Deltas carry capped lists of decisions, rejected approaches, important events, file pointers, verification status, and open questions. Validators fail closed; malformed entries are ignored by `collectCheckpoints`, and checkpoint record ids are resolvable through `recall`.
 
 ### Context accounting
 

@@ -9,11 +9,9 @@ import { measureContextUsage, type ContextUsageMeasurement } from "../context-ac
 import type { CompactThresholdConfig, SessionWindowConfig } from "../model-budget.js";
 import { hashId } from "../ids.js";
 import {
-  CHECKPOINT_STRING_LIMITS,
   OM_CHECKPOINT_RECORDED,
   applyDeltaPatch,
   applyStatePatch,
-  capCheckpointString,
   emptyCheckpointState,
   isCheckpointRecord,
   normalizeCheckpointDelta,
@@ -224,9 +222,7 @@ export function buildAgentCheckpoint(
   const state = normalizeCheckpointState(
     applyStatePatch(previous?.record.state ?? emptyCheckpointState(), pending.state),
   );
-  const narrative = pending.summary
-    ? capCheckpointString(pending.summary, CHECKPOINT_STRING_LIMITS.narrative)
-    : undefined;
+  const narrative = pending.summary.trim() || undefined;
   const delta = applyDeltaPatch(pending.delta, narrative);
   const createdAt = new Date().toISOString();
   const base = {
