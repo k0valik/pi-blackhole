@@ -1,5 +1,7 @@
 # Append Compaction
 
+> **Branch follow-up (experimental):** The 10-compaction review found that repeating cumulative state, checkpoint history, and growing file lists inside every immutable segment defeats append mode's benefit. See [`work_docs/observations-append-compaction-and-durable-decisions.md`](../work_docs/observations-append-compaction-and-durable-decisions.md) for measured findings and the proposed incremental-segment + bottom-overlay / old-segment coverage-stub direction. The current doc describes the implementation present on the branch until that redesign lands.
+
 `compactionSummaryMode` controls how Blackhole exposes VCC summaries after compaction.
 
 ```json

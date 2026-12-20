@@ -4,6 +4,8 @@ The observational-memory layer on this branch (`feat/checkpointed-compaction`) r
 
 The old three-worker implementation and its detailed contracts remain in the source tree for historical ledger/recall compatibility and tests, but `index.ts` does not register that pipeline. Current runtime behavior lives in `src/om/checkpoint/`.
 
+> **Open follow-up design (2026-12-21):** Append-mode semantics and canonical durable decisions are planned for revision based on the 10-compaction analysis. See [`work_docs/observations-append-compaction-and-durable-decisions.md`](../work_docs/observations-append-compaction-and-durable-decisions.md).
+
 ## Core principle: forward-looking handoff
 
 Compaction output is written for the future assistant with no transcript, not as a changelog or implementation diary:

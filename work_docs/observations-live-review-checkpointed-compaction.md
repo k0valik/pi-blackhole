@@ -4,6 +4,8 @@
 **Branch:** `feat/checkpointed-compaction`  
 **Purpose:** Live-test the experimental checkpoint observer, `self_compact`, compaction rendering, continuation, and extraction scripts with a real provider, while getting an independent read-only review of the branch from `stepfun/step-5`.
 
+**Follow-up design:** [`observations-append-compaction-and-durable-decisions.md`](observations-append-compaction-and-durable-decisions.md) records the later 10-compaction analysis of append-mode duplication and canonical durable decisions.
+
 ## Setup
 
 - Temp workspace clone: `/tmp/pi-blackhole-review/workspace` (project-local config, no global config changes).

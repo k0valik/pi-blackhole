@@ -2,6 +2,8 @@
 
 pi-blackhole is a Pi extension that replaces LLM-based context compaction with deterministic assembly plus **checkpointed session-state reconstruction**. This branch (`feat/checkpointed-compaction`) is an experimental rework of the older Observer → Reflector → Dropper observational-memory pipeline. Legacy ledger/worker modules still exist in the tree for historical recall/export compatibility and tests; they are not registered by `index.ts`.
 
+> **Open follow-up design (2026-12-21):** Append-mode semantics and canonical durable decisions are planned for revision based on the 10-compaction analysis. See [`work_docs/observations-append-compaction-and-durable-decisions.md`](../work_docs/observations-append-compaction-and-durable-decisions.md).
+
 The entry point is `index.ts` (default export factory registered via `pi.extensions`).
 
 ## Startup loading

@@ -4,6 +4,8 @@
 **Input:** `.pi/preplan-rework.md` plus review of blackhole docs/source and `pi-prefix-cache-compaction` (cloned to `/tmp/pi-prefix-cache-compaction`).  
 **Related prior art:** `work_docs/plan-agent-cooperative-compaction.md` covers Pi host constraints for tool-triggered mid-run compaction (inline continuation, tool-result pairing, session/branch keying) and should be consulted during Phase 0 and Phase 4, even though this plan replaces the surrounding pipeline.
 
+**Follow-up append-mode / durable-decision design:** [`work_docs/observations-append-compaction-and-durable-decisions.md`](observations-append-compaction-and-durable-decisions.md) records the 10-compaction empirical analysis, proposed incremental-segment + bottom-overlay append semantics, old-segment coverage stubs, and canonical durable decisions/rejected approaches.
+
 ## Goal
 
 Replace the current observational-memory pipeline (Observer -> Reflector -> Dropper) with checkpointed session-state reconstruction:
