@@ -5,6 +5,7 @@ import {
   fitTextToTokens,
   observerInputBudget,
   observerOutputAllowance,
+  observerPreambleBudgetTokens,
   observerSpacingTokens,
 } from "../src/om/checkpoint/budget.js";
 import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS } from "../src/om/checkpoint/observer.js";
@@ -52,6 +53,16 @@ describe("checkpoint observer budget", () => {
     });
     expect(budget.usableChunkTokens).toBe(0);
     expect(observerSpacingTokens(budget)).toBeUndefined();
+  });
+});
+
+describe("observer background preamble budget", () => {
+  it("scales with the observer window instead of hard-capping at 8k tokens", () => {
+    expect(observerPreambleBudgetTokens(200_000)).toBe(150_000);
+    expect(observerPreambleBudgetTokens(200_000)).toBeGreaterThan(8_000);
+    expect(observerPreambleBudgetTokens(4_000)).toBe(3_000);
+    expect(observerPreambleBudgetTokens(400)).toBe(200);
+    expect(observerPreambleBudgetTokens(0)).toBe(0);
   });
 });
 

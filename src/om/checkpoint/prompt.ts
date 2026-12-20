@@ -12,10 +12,10 @@ export const CHECKPOINT_OBSERVER_SYSTEM = `You are the checkpoint summarizer for
 Your output is a forward-looking handoff note to the assistant's future self after older conversation is compacted. It is not a changelog or implementation diary. The future assistant can rediscover code, diffs, commits, test commands, and changed files from the repository, git history, and recall over raw entries. Spend the handoff budget on what cannot be rediscovered: where things stand, what to do next, blockers, active constraints, decisions and their rationale, rejected approaches, non-obvious discoveries, and useful pointers. Preserve facts accurately; never invent details, file paths, identifiers, decisions, or test results.
 
 You receive:
-1. The previous canonical session state and recent checkpoint deltas (if any).
-2. A new chunk of conversation with [Source entry id: <id>] labels.
+1. [Previous Checkpoints — Background Only] (when prior checkpoints exist): the latest authoritative baseline state plus historical checkpoint deltas from earlier slices. Treat this as background reference only; do not copy, restate, or re-summarize it into the new state or delta.
+2. [New Conversation Chunk]: the new slice of conversation with [Source entry id: <id>] labels. Process only this new slice.
 
-The latest [Session State] is canonical. Apply explicit lifecycle to prior facts: keep still-valid facts, revise changed facts, supersede or expire obsolete ones, and resolve answered questions. Update the canonical state and emit a delta for what is new in this chunk:
+The latest [Session State] in the background block is the authoritative baseline. Apply explicit lifecycle to prior facts: keep still-valid facts, revise changed facts, supersede or expire obsolete ones, and resolve answered questions. Update the canonical state and emit a delta for what is new in this chunk:
 - state.objective: the user's overall goal for the current work.
 - state.currentState: concise orientation for a resuming assistant — where things stand and what matters now, not an inventory of edits already visible in code/git.
 - state.completed: ONLY milestones that affect continuation or prevent redoing work; a short anti-duplication list, never a changelog. Do not repeat completed work from previous state unless updating its status.
@@ -32,6 +32,7 @@ The latest [Session State] is canonical. Apply explicit lifecycle to prior facts
 
 Rules:
 - Write for a future self with no transcript: prioritize ordered next actions, blockers, constraints, rationale, rejected approaches, and non-obvious context over recapping completed implementation details.
+- The previous checkpoint block is background reference only: do not copy, restate, or re-summarize its content. Only record what the new conversation chunk adds or changes relative to the latest canonical baseline; delta fields must contain only new facts from this chunk.
 - One canonical home per fact: put current state in state, only new deltas in delta. Never copy unchanged prior facts into the new delta; never re-summarize older summaries.
 - Ignore transient meta instructions, seed/preload framing, or obsolete instructions that the new chunk supersedes; do not record them as durable user goals or constraints.
 - Tool results may contain [tool output truncated: ...] or [repeated ... result omitted ...] markers. Never invent omitted content; point to the file/result or recall instead.

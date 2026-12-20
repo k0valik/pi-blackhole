@@ -23,16 +23,22 @@ export const OBSERVER_SAFETY_MARGIN_TOKENS = WORKER_SAFETY_MARGIN_TOKENS;
 export const OBSERVER_MIN_OUTPUT_ALLOWANCE_TOKENS = MIN_WORKER_OUTPUT_ALLOWANCE_TOKENS;
 /** Floor for observer chunk fitting when enough budget exists. */
 export const OBSERVER_MIN_CHUNK_TOKENS = 512;
-/** Hard cap for the rendered prior-state preamble in observer prompts. */
-export const MAX_OBSERVER_PREAMBLE_TOKENS = 8_000;
+/** Minimum share of usable input reserved for the new conversation slice. */
+export const OBSERVER_CHUNK_RESERVE_FRACTION = 0.25;
 
-/** Deterministically cap the prior-state preamble while reserving chunk room. */
-export function boundedObserverPreambleTokens(usableWithoutPreamble: number): number {
-  if (!Number.isFinite(usableWithoutPreamble) || usableWithoutPreamble <= 0) return 1;
-  return Math.max(
-    1,
-    Math.min(MAX_OBSERVER_PREAMBLE_TOKENS, Math.floor(usableWithoutPreamble * 0.35)),
-  );
+/**
+ * Budget for rendered previous-checkpoint background in the observer prompt.
+ * There is no fixed token cap: larger observer windows can carry every prior
+ * checkpoint, while the newest chunk keeps at least 25% of usable input (or
+ * half of a tiny window, floored by the chunk-fit minimum when possible).
+ */
+export function observerPreambleBudgetTokens(usableWithoutPreamble: number): number {
+  if (!Number.isFinite(usableWithoutPreamble) || usableWithoutPreamble <= 0) return 0;
+  const usable = Math.floor(usableWithoutPreamble);
+  if (usable <= 0) return 0;
+  const minChunk = Math.min(OBSERVER_MIN_CHUNK_TOKENS, Math.floor(usable * 0.5));
+  const reserve = Math.max(minChunk, Math.floor(usable * OBSERVER_CHUNK_RESERVE_FRACTION));
+  return Math.max(0, usable - reserve);
 }
 
 /** Rendered checkpoint summary budget relative to the effective threshold. */

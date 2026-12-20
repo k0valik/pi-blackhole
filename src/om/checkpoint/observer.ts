@@ -28,9 +28,9 @@ import {
   WorkerUsageTracker,
 } from "../worker-usage.js";
 import {
-  boundedObserverPreambleTokens,
   checkpointObserverBudget,
   checkpointSummaryBudgetTokens,
+  observerPreambleBudgetTokens,
 } from "./budget.js";
 import { workerStaticPromptTokens } from "../prompt-budget.js";
 import { trimSerializedPrefix } from "../source-chunking.js";
@@ -98,6 +98,8 @@ export interface CheckpointObserverAgentArgs {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   priorStateText: string;
+  /** Whether priorStateText contains persisted background checkpoints. */
+  hasPriorCheckpoints?: boolean;
   chunk: string;
   allowedSourceEntryIds: string[];
   signal?: AbortSignal;
@@ -181,13 +183,23 @@ export async function runCheckpointObserverAgent(
     },
   };
 
-  const userText = `PREVIOUS CANONICAL STATE AND RECENT DELTAS:
+  const hasPriorCheckpoints =
+    args.hasPriorCheckpoints ??
+    args.priorStateText.trim() !== "No previous checkpoint state exists.";
+  const priorHeading = hasPriorCheckpoints
+    ? "PREVIOUS CHECKPOINTS — BACKGROUND ONLY (past context; do not copy, repeat, or re-summarize):"
+    : "PREVIOUS CHECKPOINTS:";
+  const priorInstruction = hasPriorCheckpoints
+    ? "The PREVIOUS CHECKPOINTS block is background reference only: do not copy, repeat, or re-summarize its content. "
+    : "";
+  const userText = `${priorHeading}
 ${args.priorStateText}
 
 NEW CONVERSATION CHUNK:
+PROCESS ONLY THIS SLICE — record only what this new chunk adds or changes.
 ${args.chunk}
 
-Update ONLY what this chunk changes. The previous canonical state is authoritative; keep still-valid facts, revise changed facts, and list exact revoked prior constraints in state.supersededConstraints (never silently drop them or keep stale ones). Ignore transient meta/preload instructions and obsolete instructions this chunk supersedes. Tool-result truncation/repetition markers mean omitted bytes exist in recall: do not invent their contents. Write a compact forward-looking handoff for the resuming future assistant: ordered next actions, blockers, active constraints, decisions with rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta (only new facts), and exact sourceEntryIds from the chunk. Set complete=true.`;
+${priorInstruction}Update ONLY what this new chunk changes. The previous canonical state is the authoritative baseline; keep still-valid facts, revise changed facts, and list exact revoked prior constraints in state.supersededConstraints (never silently drop them or keep stale ones). Ignore transient meta/preload instructions and obsolete instructions this chunk supersedes. Tool-result truncation/repetition markers mean omitted bytes exist in recall: do not invent their contents. Write a compact forward-looking handoff for the resuming future assistant: ordered next actions, blockers, active constraints, decisions with rationale, rejected approaches, and non-obvious context; do not recap implementation details discoverable from code, git, or recall. Call record_checkpoint once with the updated state, new delta (only new facts), and exact sourceEntryIds from the chunk. Set complete=true.`;
 
   const prompts: Message[] = [
     {
@@ -429,8 +441,9 @@ export async function runCheckpointObserverPass(
             summaryBudgetTokens,
           });
           const priorStateText = renderObserverPreamble(entries, {
-            maxTokens: boundedObserverPreambleTokens(baseBudget.usableChunkTokens),
+            maxTokens: observerPreambleBudgetTokens(baseBudget.usableChunkTokens),
           });
+          const hasPriorCheckpoints = collectCheckpoints(entries).length > 0;
           const budget = checkpointObserverBudget({
             window,
             model: resolved.model,
@@ -490,6 +503,7 @@ export async function runCheckpointObserverPass(
                   headers,
                   env: resolved.env,
                   priorStateText,
+                  hasPriorCheckpoints,
                   chunk: serialized.text,
                   allowedSourceEntryIds: serialized.sourceEntryIds,
                   signal,

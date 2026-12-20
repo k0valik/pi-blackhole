@@ -16,9 +16,9 @@ import type { Runtime } from "../runtime.js";
 import type { CheckpointObserverCtx } from "./observer.js";
 import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS, runCheckpointObserverPass } from "./observer.js";
 import {
-  boundedObserverPreambleTokens,
   checkpointObserverBudget,
   checkpointSummaryBudgetTokens,
+  observerPreambleBudgetTokens,
   observerSpacingTokens,
 } from "./budget.js";
 import { renderObserverPreamble } from "./render.js";
@@ -116,7 +116,7 @@ export function observerSpacingForTrigger(
     window: configuredWindow,
     staticPromptTokens: CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
     priorStateText: renderObserverPreamble(entries, {
-      maxTokens: boundedObserverPreambleTokens(baseBudget.usableChunkTokens),
+      maxTokens: observerPreambleBudgetTokens(baseBudget.usableChunkTokens),
     }),
     summaryBudgetTokens,
   });

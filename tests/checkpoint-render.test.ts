@@ -259,18 +259,60 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("[Commits]");
   });
 
-  it("renders observer preamble with latest state and recent deltas", () => {
+  it("renders observer background state with all previous checkpoint deltas and clear separation", () => {
     const a = messageEntry("a");
     const first = makeRecord([a], 1, "a");
     const entries: Entry[] = [a, checkpointEntry(first)];
     const preamble = renderObserverPreamble(entries);
+    expect(preamble).toContain("[Previous Checkpoints — Background Only]");
+    expect(preamble).toContain("Do not copy, repeat, or re-summarize");
+    expect(preamble).toContain("[Previous Canonical State — Authoritative Baseline]");
     expect(preamble).toContain("[Session State]");
     expect(preamble).toContain("Objective: ship feature 1");
-    expect(preamble).toContain("Checkpoint 1 (observer):");
+    expect(preamble).toContain("[Previous Checkpoint Deltas — Background Only]");
+    expect(preamble).toContain(`Past checkpoint 1 (observer, record ${first.id})`);
     expect(renderObserverPreamble([a])).toBe("No previous checkpoint state exists.");
   });
 
-  it("bounds the observer preamble and emits an omission marker", () => {
+  it("includes every previous checkpoint delta when the budget allows", () => {
+    const branch: Entry[] = [];
+    const records: CheckpointRecord[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const m = messageEntry(`m${i}`, `slice ${i}`);
+      branch.push(m);
+      const record = makeRecord([...branch], i, m.id);
+      (record.delta as any).decisions = [`UNIQUE_PRIOR_DECISION_${i}`];
+      records.push(record);
+      branch.push(checkpointEntry(record));
+    }
+    const preamble = renderObserverPreamble(branch);
+    for (let i = 1; i <= 4; i++) {
+      expect(preamble).toContain(`Past checkpoint ${i} (observer, record ${records[i - 1]!.id})`);
+      expect(preamble).toContain(`UNIQUE_PRIOR_DECISION_${i}`);
+    }
+  });
+
+  it("bounds the observer background and drops oldest deltas with a recall marker under budget", () => {
+    const branch: Entry[] = [];
+    const records: CheckpointRecord[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const m = messageEntry(`m${i}`, `slice ${i}`);
+      branch.push(m);
+      const record = makeRecord([...branch], i, m.id);
+      (record.delta as any).decisions = [`PRIOR_DECISION_${i} ${"d".repeat(300)}`];
+      records.push(record);
+      branch.push(checkpointEntry(record));
+    }
+    const preamble = renderObserverPreamble(branch, { maxTokens: 400 });
+    expect(estimateStringTokens(preamble)).toBeLessThanOrEqual(400);
+    expect(preamble).toContain("PRIOR_DECISION_3");
+    expect(preamble).not.toContain("PRIOR_DECISION_1");
+    expect(preamble).toContain("omitted for token budget");
+    expect(preamble).toContain(records[0]!.id);
+    expect(preamble).toContain("recall");
+  });
+
+  it("bounds an oversized canonical baseline with a recall marker", () => {
     const a = messageEntry("a");
     const record = makeRecord([a], 1, "a");
     (record.state as any).objective = "O".repeat(20_000);

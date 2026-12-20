@@ -190,6 +190,44 @@ describe("runCheckpointObserverPass", () => {
     expect(appended).toHaveLength(1);
   });
 
+  it("passes all previous checkpoint deltas as background context and flags prior checkpoints", async () => {
+    const branch: Entry[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const m = messageEntry(`m${i}`, 30);
+      branch.push(m);
+      const prior = makeObserverCheckpoint({
+        entries: [...branch],
+        coverage: { coversFromId: m.id!, coversUpToId: m.id!, sourceEntryIds: [m.id!] },
+        state: { ...state, objective: `objective ${i}` },
+        delta: { ...delta, decisions: [`BACKGROUND_DECISION_${i}`] },
+      });
+      branch.push({
+        type: "custom",
+        id: `cp-${i}`,
+        customType: OM_CHECKPOINT_RECORDED,
+        data: prior,
+      });
+    }
+    const uncovered = messageEntry("m5", 30);
+    branch.push(uncovered);
+    const { pi, runtime, ctx, appended } = makeEnv(branch);
+    let seenPreamble = "";
+    let priorFlag: unknown;
+    const runAgent = vi.fn(async (args: any) => {
+      seenPreamble = args.priorStateText;
+      priorFlag = args.hasPriorCheckpoints;
+      return { state, delta, sourceEntryIds: [uncovered.id!], complete: true };
+    });
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(appended).toHaveLength(1);
+    expect(priorFlag).toBe(true);
+    expect(seenPreamble).toContain("[Previous Checkpoints — Background Only]");
+    for (let i = 1; i <= 4; i++) {
+      expect(seenPreamble).toContain(`BACKGROUND_DECISION_${i}`);
+    }
+  });
+
   it("bounds an oversized prior checkpoint so a smaller observer window still processes source", async () => {
     const a = messageEntry("a", 40);
     const b = messageEntry("b", 40);

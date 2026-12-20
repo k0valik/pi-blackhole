@@ -125,6 +125,32 @@ describe("runCheckpointObserverAgent", () => {
     );
   });
 
+  it("frames prior checkpoints as background-only and new chunk as the only slice to process", async () => {
+    let userText = "";
+    let systemPrompt = "";
+    const loop = fakeAgentLoop(async (prompts, context) => {
+      userText = prompts[0]?.content?.[0]?.text ?? "";
+      const systemEntry = context.messages.find((message: any) => message.role === "system");
+      systemPrompt = systemEntry
+        ? String(systemEntry.content?.[0]?.text ?? systemEntry.content ?? "")
+        : String(context.systemPrompt ?? "");
+      await context.tools[0].execute("tool-1", fullCheckpoint());
+    });
+    await runCheckpointObserverAgent({
+      ...baseArgs,
+      priorStateText:
+        "[Previous Checkpoints — Background Only]\n[Previous Canonical State — Authoritative Baseline]\nPAST_FACT",
+      hasPriorCheckpoints: true,
+      agentLoop: loop,
+    });
+    expect(userText).toContain("PREVIOUS CHECKPOINTS — BACKGROUND ONLY");
+    expect(userText).toContain("do not copy, repeat, or re-summarize");
+    expect(userText).toContain("NEW CONVERSATION CHUNK:");
+    expect(userText).toContain("PROCESS ONLY THIS SLICE");
+    expect(systemPrompt).toContain("background reference only");
+    expect(systemPrompt).toContain("do not copy, restate, or re-summarize");
+  });
+
   it("forwards cacheKey and prompt content to the loop", async () => {
     let userText = "";
     let systemPrompt = "";
@@ -146,6 +172,8 @@ describe("runCheckpointObserverAgent", () => {
     expect(userText).toContain("NEW CONVERSATION CHUNK:");
     expect(userText).toContain("forward-looking handoff");
     expect(userText).toContain("No previous checkpoint state exists.");
+    expect(userText).toContain("PREVIOUS CHECKPOINTS:");
+    expect(userText).not.toContain("PREVIOUS CHECKPOINTS — BACKGROUND ONLY");
     expect(systemPrompt).toContain("Preserve facts accurately");
     expect(systemPrompt).toContain("forward-looking handoff");
     expect(systemPrompt).toContain("not a changelog");

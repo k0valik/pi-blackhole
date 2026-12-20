@@ -94,7 +94,20 @@ export function renderCanonicalState(
   return latest ? renderCanonicalStateText(latest.record, options) : "";
 }
 
-/** Compact state+deltas block for the checkpoint observer prompt. */
+function renderObserverDeltaBlock(item: StoredCheckpoint): string {
+  const delta = renderDeltaLines(item.record);
+  return [
+    `Past checkpoint ${item.record.sequence} (${item.record.source}, record ${item.record.id})`,
+    ...(delta.length > 0 ? delta : ["- (no delta recorded)"]),
+  ].join("\n");
+}
+
+/**
+ * Bounded background block for the checkpoint observer prompt. The latest
+ * canonical state is the authoritative baseline; every earlier checkpoint
+ * delta is included as background when it fits, preserving the newest deltas
+ * under pressure with an explicit omission/recall pointer for dropped ones.
+ */
 export function renderObserverPreamble(
   entries: Entry[],
   options: { maxTokens?: number } = {},
@@ -102,28 +115,46 @@ export function renderObserverPreamble(
   const records = collectCheckpoints(entries);
   if (records.length === 0) return "No previous checkpoint state exists.";
   const latest = records.at(-1)!;
-  const stateLines = renderCanonicalStateText(latest.record);
-  const recent = records.slice(-3);
-  const history: string[] = [];
-  for (const item of recent) {
-    const delta = renderDeltaLines(item.record);
-    if (delta.length > 0) {
-      history.push(`Checkpoint ${item.record.sequence} (${item.record.source}):`, ...delta);
-    }
+  const stateText = renderCanonicalStateText(latest.record);
+  const stateSection = [
+    "[Previous Checkpoints — Background Only]",
+    "Past checkpoints from earlier slices are background context only. Do not copy, repeat, or re-summarize their content in the new checkpoint or delta; process only the new conversation chunk.",
+    "",
+    "[Previous Canonical State — Authoritative Baseline]",
+    stateText,
+  ].join("\n");
+  const deltaHeader = "[Previous Checkpoint Deltas — Background Only]";
+  const blocks = records.map((item) => renderObserverDeltaBlock(item));
+  const full = `${stateSection}\n\n${deltaHeader}\n${blocks.join("\n\n")}`;
+  const max = options.maxTokens;
+  if (max === undefined) return full;
+  if (!Number.isFinite(max) || max <= 0) return "";
+  if (estimateStringTokens(full) <= max) return full;
+
+  const truncatedMarker = `[Observer background truncated to token budget; recall ${latest.record.id} or another checkpoint record id for full state/history.]`;
+  if (estimateStringTokens(stateSection) >= max) {
+    return fitTextToTokens(stateSection, Math.floor(max), truncatedMarker);
   }
-  const full = [
-    stateLines,
-    ...(history.length > 0 ? ["", "Recent checkpoint deltas:", ...history] : []),
-  ]
-    .join("\n")
-    .trim();
-  if (options.maxTokens === undefined) return full;
-  if (!Number.isFinite(options.maxTokens) || options.maxTokens <= 0) return "";
-  return fitTextToTokens(
-    full,
-    Math.floor(options.maxTokens),
-    `[Observer preamble truncated to token budget; recall ${latest.record.id} or another checkpoint record id for full state/history.]`,
-  );
+
+  for (let count = blocks.length - 1; count >= 0; count--) {
+    const omitted = records.slice(0, records.length - count);
+    const included = blocks.slice(records.length - count);
+    const parts = [stateSection, "", deltaHeader];
+    if (omitted.length > 0) {
+      const ids = listCheckpointRecordIds(omitted.map((item) => item.record.id));
+      parts.push(
+        `Older ${omitted.length} checkpoint delta${omitted.length === 1 ? "" : "s"} omitted for token budget; recall checkpoint record ids: ${ids} for full history.`,
+      );
+    }
+    parts.push(...included);
+    const candidate = parts.join("\n");
+    if (estimateStringTokens(candidate) <= max) return candidate;
+  }
+
+  const allIds = listCheckpointRecordIds(records.map((item) => item.record.id));
+  const fallback = `${stateSection}\n\nOlder ${records.length} checkpoint delta${records.length === 1 ? "" : "s"} omitted for token budget; recall checkpoint record ids: ${allIds} for full history.`;
+  if (estimateStringTokens(fallback) <= max) return fallback;
+  return fitTextToTokens(fallback, Math.floor(max), truncatedMarker);
 }
 
 function renderDeltaLines(record: CheckpointRecord): string[] {
