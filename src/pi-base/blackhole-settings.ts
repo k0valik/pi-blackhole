@@ -306,8 +306,8 @@ export const config = new ConfigManager<UnifiedConfig>({
     {
       key: "dropperInputMaxTokens",
       type: "number",
-      label: "Dropper input max",
-      description: "Max prompt tokens for dropper model input (rolling window cap)",
+      label: "Dropper context budget",
+      description: "Budget basis for observation summaries and reflection evidence (20% each)",
       value: cfg.dropperInputMaxTokens,
       min: 1_000,
       max: 500_000,

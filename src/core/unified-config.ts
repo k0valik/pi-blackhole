@@ -233,7 +233,7 @@ export interface UnifiedConfig {
   observationsPoolTargetTokens: number;
   /** Max prompt tokens for reflector model input (rolling window cap). */
   reflectorInputMaxTokens: number;
-  /** Max prompt tokens for dropper model input (rolling window cap). */
+  /** Dropper context budget basis: up to 20% each for summaries and reflection evidence. */
   dropperInputMaxTokens: number;
   /** Fraction of observationsPoolMaxTokens that triggers pressure-driven
    *  dropping without new data. A value of 1 disables pressure.

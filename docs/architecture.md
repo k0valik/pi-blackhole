@@ -122,7 +122,7 @@ The extension intercepts two lifecycle events and provides three user-facing com
       ├──> OM Workers (background, agent_start + turn_end)
       │    Observer → extracts timestamped observations
       │    Reflector → synthesizes durable reflections
-      │    Dropper → prunes low-value observations
+      │    Dropper → prunes low-value observations with bounded, batch-scoped reflection evidence
       │         │
       │         v
       │    [Session Ledger] (observations + reflections)

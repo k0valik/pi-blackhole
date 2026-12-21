@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Dropper requests no longer grow with the entire reflection history.** The prompt shows bounded reflection evidence linked to the candidates in each request. Coverage and ranking continue to use all candidate support links. A provider-reported input overflow now takes the bounded batching path without cooling the model or committing partial pruning.
+
 ---
 
 ## [0.6.0] - 2026-12-15

@@ -84,6 +84,8 @@ Identifies the *safest* active observations to remove from compacted memory; the
 
 **Deterministic budget gate (before the LLM runs)**: the agent computes pool fullness (`observationPoolFullness` = active tokens / budget), urgency (`dropUrgencyForFullness`: `<0.30` low, `<0.60` medium, else high), and `maxDropCountForPool`. If fullness `< 0.10` (`DROP_SKIP_FULLNESS`), `maxDropsAllowed` is 0 and the LLM is **not called at all**. Otherwise the allowed drop ratio interpolates from `0.10` (`DROP_MIN_RATIO`) at fullness 0.10 up to `0.50` (`DROP_MAX_RATIO`) at fullness 1.0, applied to the non-critical observation count (critical observations are excluded from the ratio base).
 
+**Reflection evidence:** the dropper prompt includes only selected reflections that cite candidates in the current request. The reflection text is capped at 20% of both `dropperInputMaxTokens` and the model's estimated input budget. Coverage and final ranking still use all support links for the candidates, including links whose reflection text was not shown.
+
 **Deterministic final selection (after the LLM proposes)**: `selectDropCandidates` re-ranks the proposed ids by `(coverage drop rank, relevance drop rank, timestamp age, proposal order)` and slices to `maxDropsAllowed`. So the LLM proposes candidates, but the deterministic ranker enforces ordering and the hard cap — the LLM cannot exceed the budget or reorder past the safety ranking.
 
 **Validation**: `normalizeDropObservationIds` filters unknown ids (filter pattern). The tool ack reports running candidate count and the hard `maxDropsAllowed` so the model self-regulates.
@@ -269,7 +271,7 @@ Before calling each worker, the pipeline estimates the full first-turn input —
 
 Reflector and dropper turn-cap exhaustion also skips the model only within the current stage, like the observer. This includes a single-item batch that cannot be split further. It never creates a persisted cooldown; incomplete work does not advance coverage, and a later cycle can try the model again. Existing shrink-to-fit retries remain bounded.
 
-An output-length cut in a reflector/dropper batch that cannot be split further is also a size skip, not a model cooldown. The incomplete batched run leaves coverage unchanged; a later cycle or smaller request can use the model again.
+An output-length cut in a reflector/dropper batch that cannot be split further is also a size skip, not a model cooldown. A dropper request rejected by the provider as too large takes the bounded batching path even when the estimate said it fit. If the provider rejects a batch as too large, the dropper splits it; if it cannot split further or hits the batch cap, it commits neither partial drops nor coverage.
 
 A model that cannot hold the input is skipped for the rest of the run. A too-small window is not a broken model, so the skip never writes a persisted cooldown — the model stays available for smaller inputs and later cycles.
 
