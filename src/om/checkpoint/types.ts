@@ -11,7 +11,6 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { WorkerUsage } from "../ledger/types.js";
 
 export const OM_CHECKPOINT_RECORDED = "om.checkpoint.recorded";
-export const CHECKPOINT_NOTE_CUSTOM_TYPE = "blackhole-checkpoint";
 
 export interface CheckpointState {
   objective: string;

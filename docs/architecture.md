@@ -36,7 +36,7 @@ validation. Normal module caching reuses imports on later calls.
       │      configured checkpointFractions or observer-budget spacing due
       │         └─> checkpoint observer (structured record_checkpoint)
       │                └─> om.checkpoint.recorded branch custom entry
-      │                       + steer boundary note ("hand off only what changed since here")
+      │                       (no live model message; rendered only on compaction/recall)
       │
       ├──> main assistant may call self_compact(summary, state?, delta?)
       │      └─> pending intent (idempotent, session-scoped)

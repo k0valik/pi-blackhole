@@ -191,12 +191,12 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
       "Hand off to your future self and compact at the next safe turn boundary. When a compaction notice arrives, " +
       "STOP new exploration/work: your next action must be this tool alone with the forward-looking handoff. " +
       "The harness validates eligibility and compacts at the next safe turn boundary. Arguments may include " +
-      "state/delta patches; submit only work since the last checkpoint boundary note.",
+      "state/delta patches; submit only work since the last checkpoint.",
     promptSnippet:
       "Call self_compact to hand off next steps and continuation context to your future self and compact at a safe boundary",
     promptGuidelines: [
       "When a compaction notice arrives, STOP new work and make your next output/action the self_compact call alone: do not start another tool call, exploration, or long reasoning first.",
-      "Use self_compact when the context is well past halfway to compaction or a checkpoint boundary note asks you to prepare. Write a handoff to your future self: prioritize ordered next steps, blockers, active constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
+      "Use self_compact when the context is well past halfway to compaction or a compaction preparation notice asks you to prepare. Write a handoff to your future self: prioritize ordered next steps, blockers, active constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
       "Use state.supersededConstraints for exact prior constraints explicitly revoked or replaced so stale restrictions do not survive.",
       "Do not call self_compact in parallel with other unfinished tool calls.",
     ],

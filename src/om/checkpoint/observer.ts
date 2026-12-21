@@ -59,7 +59,6 @@ import {
   normalizeCheckpointDelta,
   normalizeCheckpointState,
   normalizeStringArray,
-  CHECKPOINT_NOTE_CUSTOM_TYPE,
   OM_CHECKPOINT_RECORDED,
   type CheckpointDelta,
   type CheckpointRecord,
@@ -300,32 +299,6 @@ export interface CheckpointObserverPassResult {
   reason?: string;
   record?: CheckpointRecord;
   error?: string;
-}
-
-export function sendCheckpointBoundaryNote(
-  pi: ExtensionAPI,
-  record: CheckpointRecord,
-  anchor?: string,
-): void {
-  try {
-    if (typeof pi.sendMessage !== "function") return;
-    const location = anchor || `entry ${record.coversUpToId}`;
-    const text =
-      `Checkpoint ${record.sequence} saved (${location}). Earlier work is already captured; do not re-summarize it. ` +
-      `When compaction is near, STOP new work and make your next action self_compact with only changes since here: ` +
-      `ordered next steps, blockers, active constraints, decisions/rationale, and rejected approaches. ` +
-      `Retire revoked constraints explicitly via state.supersededConstraints; skip code/git/recall-discoverable details.`;
-    pi.sendMessage(
-      {
-        customType: CHECKPOINT_NOTE_CUSTOM_TYPE,
-        content: text,
-        display: false,
-      },
-      { deliverAs: "steer" },
-    );
-  } catch {
-    // Boundary note is a best-effort context hint; never break a checkpoint commit.
-  }
 }
 
 function branchStillAllowsObserverCommit(snapshot: Entry[], live: Entry[]): boolean {
@@ -835,7 +808,6 @@ export async function runCheckpointObserverPass(
               ...(result.usage ? { usage: result.usage } : {}),
             });
             pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
-            sendCheckpointBoundaryNote(pi, record);
             const recordedAt = Date.now();
             const stateMerge = {
               constraintsBefore: previousState.constraints.length,

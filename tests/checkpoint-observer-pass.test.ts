@@ -114,7 +114,7 @@ describe("runCheckpointObserverPass", () => {
     expect(result).toMatchObject({ ok: false, skipped: true, reason: "no_new_content" });
   });
 
-  it("appends a validated observer checkpoint and a boundary note", async () => {
+  it("appends a validated observer checkpoint without injecting a model message", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
     let seenPriorText: unknown = "unset";
@@ -143,11 +143,7 @@ describe("runCheckpointObserverPass", () => {
       state,
       delta,
     });
-    expect(messages).toHaveLength(1);
-    expect(messages[0]!.message.customType).toBe("blackhole-checkpoint");
-    expect(messages[0]!.message.content).toContain("self_compact");
-    expect(messages[0]!.message.content).toContain("supersededConstraints");
-    expect(messages[0]!.options).toMatchObject({ deliverAs: "steer" });
+    expect(messages).toHaveLength(0);
   });
 
   it("fails closed when an incomplete chunk has no cited head prefix", async () => {
@@ -412,7 +408,7 @@ describe("runCheckpointObserverPass", () => {
     expect(appended).toHaveLength(0);
   });
 
-  it("does not append a checkpoint or boundary note when every attempt fails", async () => {
+  it("does not append a checkpoint or inject a message when every attempt fails", async () => {
     const entries = [messageEntry("a")];
     const sameModel = {
       ok: true,
