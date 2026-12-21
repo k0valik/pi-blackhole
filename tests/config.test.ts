@@ -1027,8 +1027,11 @@ describe("compactAfterPreset / compactAfterPresets (window-curve presets)", () =
     });
   });
 
-  it("drops presets with no valid anchors or a non-array body (warn)", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("drops presets with no valid anchors or a non-array body (diag log)", async () => {
+    const diag = vi
+      .spyOn(await import("../src/pi-base/diag-log.js"), "diagLog")
+      .mockImplementation(() => {});
+    const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
     writeConfig({
       compactAfterPresets: {
@@ -1042,8 +1045,19 @@ describe("compactAfterPreset / compactAfterPresets (window-curve presets)", () =
     expect(config.compactAfterPresets).toEqual({
       good: [{ window: 131_072, ratio: 0.7 }],
     });
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
+    expect(diag).toHaveBeenCalledTimes(3);
+    expect(diag).toHaveBeenCalledWith(
+      'blackhole: compactAfterPresets["garbage"] is not an array; dropping preset',
+    );
+    expect(diag).toHaveBeenCalledWith(
+      'blackhole: compactAfterPresets["empty"] has no valid anchors; dropping preset',
+    );
+    expect(diag).toHaveBeenCalledWith(
+      'blackhole: compactAfterPresets["bad"] has no valid anchors; dropping preset',
+    );
+    expect(consoleSpy).not.toHaveBeenCalled();
+    diag.mockRestore();
+    consoleSpy.mockRestore();
   });
 
   it("drops a scaffolded legacy 81000 as default-posture residue", async () => {

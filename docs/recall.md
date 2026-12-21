@@ -224,7 +224,7 @@ All session access goes through `loadAllMessages()` in [[src/core/load-messages.
 - Total retained source bytes capped at 128 MiB, evicting the oldest entries first.
 - mtime-based invalidation.
 - Cache key includes the `allowedEntryIds` set (sorted JSON).
-- Parse errors are logged via `console.warn()` but do not throw.
+- Parse errors are logged to `~/.pi/agent/pi-blackhole/diag.log` via `diagLog()` but do not throw.
 
 ## Content indexing
 

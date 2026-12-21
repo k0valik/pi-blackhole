@@ -109,6 +109,10 @@ The session ledger stores observations and reflections as custom entries appende
 
 Types defined in [[src/om/ledger/types.ts]]. Each observation and reflection has a native 12-char hex identifier. Compaction summaries render a sticky `mN` alias instead; the hex key remains the ledger key and stays resolvable through recall. Type guards (`isObservation`, `isReflection`, etc.) validate data shape.
 
+### Diagnostics files
+
+Background diagnostics use `~/.pi/agent/pi-blackhole/diag.log` (under `PI_CODING_AGENT_DIR` when set), independently of the `debugLog` setting. It records timestamped JSONL messages for config validation warnings, malformed session JSONL, stale-context compaction skips without a UI, and debug-log write failures. The file rotates at 256 KB with one `.1` backup. Diagnostics never write directly to the terminal and silently drop entries if the sink is unavailable; explicit headless CLI output, such as `/blackhole-export`, still uses stdout/stderr.
+
 ### Worker diagnostics on entries
 
 Memory entries may carry optional, entry-level worker diagnostics in the same `data` payload as the content fields:

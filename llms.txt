@@ -542,6 +542,7 @@ These are preserved by `saveUnifiedConfig()` and ignored by the runtime. Good fo
 | `~/.pi/agent/pi-blackhole/pi-blackhole-config.json` | Main config |
 | `~/.pi/agent/pi-blackhole/pi-blackhole-cooldown.json` | Persisted model cooldowns (survives restarts) |
 | `~/.pi/agent/pi-blackhole/<sessionId>-pending.json` | Per-session pending state (manual compaction mode) |
+| `~/.pi/agent/pi-blackhole/diag.log` | Background diagnostics (always on). JSONL, rotated at 256 KB with one `.1` backup. Honors `PI_CODING_AGENT_DIR`; write failures are dropped rather than affecting the session. |
 | `~/.pi/agent/pi-blackhole/debug.ndjson` | Debug logging output (when `debugLog: true`). Rotates at 10 MB (renamed to `.1`, then overwritten). |
 | `/tmp/pi-blackhole-debug.json` | Debug snapshot (when `debug: true`) — overwritten each compaction |
 
