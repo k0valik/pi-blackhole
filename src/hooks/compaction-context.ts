@@ -5,7 +5,7 @@ import {
   isRetainedToolOutputProjection,
 } from "../core/tool-output-budget.js";
 import { applyRetainedTailProjection, isRetainedTailProjection } from "../core/tail-retention.js";
-import { isPiVccCompactionDetailsV2 } from "../details.js";
+import { isPiVccAppendDetails } from "../details.js";
 import { debugLog } from "../om/debug-log.js";
 import type { Runtime } from "../om/runtime.js";
 
@@ -30,7 +30,7 @@ export function registerCompactionContextHook(pi: ExtensionAPI, runtime: Runtime
       return;
     }
 
-    if (isPiVccCompactionDetailsV2(latest?.details) && projected === event.messages) {
+    if (isPiVccAppendDetails(latest?.details) && projected === event.messages) {
       return;
     }
 

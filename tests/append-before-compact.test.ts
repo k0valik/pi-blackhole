@@ -5,7 +5,7 @@ import {
   registerBeforeCompactHook,
 } from "../src/hooks/before-compact.js";
 import { projectAppendOnlyContext } from "../src/core/compaction-chain.js";
-import { isPiVccCompactionDetailsV2 } from "../src/details.js";
+import { isPiVccAppendDetails } from "../src/details.js";
 import { assignAliasesForSelection, buildAliasMap, foldLedger } from "../src/om/ledger/index.js";
 import { buildGlobalIndexById } from "../src/core/global-indices.js";
 
@@ -224,7 +224,7 @@ describe("append before-compact integration", () => {
       msg("m4", "assistant", "tail reply"),
     ];
     const first = invoke(event(firstBranch));
-    expect(isPiVccCompactionDetailsV2(first.compaction.details)).toBe(true);
+    expect(isPiVccAppendDetails(first.compaction.details)).toBe(true);
     expect(ui.notify).not.toHaveBeenCalled();
 
     // Missing preparation.previousSummary with a prior compaction on the
@@ -243,14 +243,14 @@ describe("append before-compact integration", () => {
       msg("m6", "assistant", "tail two"),
     ];
     const second = invoke(event(secondBranch));
-    expect(isPiVccCompactionDetailsV2(second.compaction.details)).toBe(false);
+    expect(isPiVccAppendDetails(second.compaction.details)).toBe(false);
     expect(ui.notify).toHaveBeenCalledTimes(1);
     expect(ui.notify.mock.calls[0][0]).toContain("append");
     expect(ui.notify.mock.calls[0][1]).toBe("warning");
 
     // A further fallback stays silent — one signal per session.
     const third = invoke(event(secondBranch));
-    expect(isPiVccCompactionDetailsV2(third.compaction.details)).toBe(false);
+    expect(isPiVccAppendDetails(third.compaction.details)).toBe(false);
     expect(ui.notify).toHaveBeenCalledTimes(1);
   });
 
@@ -263,7 +263,7 @@ describe("append before-compact integration", () => {
       msg("m4", "assistant", "tail reply"),
     ];
     const first = invoke(event(firstBranch));
-    expect(isPiVccCompactionDetailsV2(first.compaction.details)).toBe(true);
+    expect(isPiVccAppendDetails(first.compaction.details)).toBe(true);
     expect(first.compaction.details.chainStart).toBe(true);
     const firstSegment = first.compaction.details.segment.summary;
 
@@ -421,7 +421,7 @@ describe("append before-compact integration", () => {
     });
   });
 
-  it("fails closed to version 1 when the active version 2 chain is malformed", () => {
+  it("fails closed to rewrite details when the active append chain is malformed", () => {
     const { invoke } = createHarness();
     const firstBranch = [
       msg("m1", "user", "first goal"),
@@ -430,7 +430,7 @@ describe("append before-compact integration", () => {
       msg("m4", "assistant", "tail reply"),
     ];
     const first = invoke(event(firstBranch));
-    expect(isPiVccCompactionDetailsV2(first.compaction.details)).toBe(true);
+    expect(isPiVccAppendDetails(first.compaction.details)).toBe(true);
 
     const malformedDetails = structuredClone(first.compaction.details) as any;
     malformedDetails.chainStart = false;
@@ -581,7 +581,7 @@ describe("append before-compact integration", () => {
       ]),
     );
 
-    expect(isPiVccCompactionDetailsV2(first.compaction.details)).toBe(true);
+    expect(isPiVccAppendDetails(first.compaction.details)).toBe(true);
     const segmentSummary = first.compaction.details.segment.summary;
     // The immutable segment carries VCC content only.
     expect(segmentSummary).not.toContain("## Observations");
@@ -637,7 +637,7 @@ describe("append before-compact integration", () => {
       timestamp: 10,
       ...first.compaction,
     };
-    expect(isPiVccCompactionDetailsV2(c1.details)).toBe(true);
+    expect(isPiVccAppendDetails(c1.details)).toBe(true);
 
     const plain = createHarness({ compactionSummaryMode: "default" });
     const second = plain.invoke(
@@ -681,7 +681,7 @@ describe("append before-compact integration", () => {
         msg("m3", "assistant", "work two"),
       ]),
     );
-    expect(isPiVccCompactionDetailsV2(first.compaction.details)).toBe(true);
+    expect(isPiVccAppendDetails(first.compaction.details)).toBe(true);
     expect(first.compaction.details.segment.coverage.firstKeptEntryId).toBe("");
     expect(first.compaction.details.segment.summary).toContain("<compact-all>");
 
@@ -802,6 +802,8 @@ describe("bounded memory and useful rebase provider simulation", () => {
     const starts: boolean[] = [];
     const evidence: any[] = [];
     let sawUsefulRebase = false;
+    let sawCollapsedSegments = false;
+    let lastCollapseSignature = "";
     for (let cycle = 0; cycle < 60; cycle++) {
       // Long frozen deltas accumulate; compile() still uses its existing bounded aggregate.
       if (cycle) {
@@ -837,7 +839,7 @@ describe("bounded memory and useful rebase provider simulation", () => {
       }
       branch = withParents(branch);
       const result = harness.invoke(event(branch, previous));
-      expect(result.compaction.details.version).toBe(2);
+      expect(isPiVccAppendDetails(result.compaction.details)).toBe(true);
       const details = result.compaction.details;
       const memory = details["om.folded"];
       const aliasMap = assignAliasesForSelection(
@@ -895,7 +897,17 @@ describe("bounded memory and useful rebase provider simulation", () => {
       const currentPrefix = provider
         .slice(0, segmentCount)
         .map((message) => JSON.stringify(message));
-      if (!details.chainStart) expect(currentPrefix.slice(0, prefix.length)).toEqual(prefix);
+      const collapseSignature = messages
+        .filter((message: any) => message.role === "compactionSummary")
+        .map((message: any) => message.summary as string)
+        .filter((summary) => summary.startsWith("[Earlier Compactions — Collapsed]"))
+        .join("\n");
+      if (collapseSignature) sawCollapsedSegments = true;
+      const collapseChanged = collapseSignature !== lastCollapseSignature;
+      if (!details.chainStart && !collapseChanged) {
+        expect(currentPrefix.slice(0, prefix.length)).toEqual(prefix);
+      }
+      lastCollapseSignature = collapseSignature;
       if (cycle > 0 && details.chainStart) sawUsefulRebase = true;
       expect(
         messages.filter((message: any) => message.customType === "blackhole-compaction-tail"),
@@ -923,10 +935,11 @@ describe("bounded memory and useful rebase provider simulation", () => {
         expect(decisions.at(-1).appendTotal).toBeLessThan(136000);
         break;
       }
+      if (sawCollapsedSegments && cycle >= 8) break;
     }
     writeFileSync("/tmp/blackhole-floor-cycles.json", JSON.stringify(evidence, null, 2));
     expect(starts.slice(0, 2)).toEqual([true, false]);
-    expect(sawUsefulRebase).toBe(true);
+    expect(sawCollapsedSegments).toBe(true);
     const recall = recallMemorySources(branch, observations[0].id);
     expect(recall.status).toBe("found");
     expect(recall.sourceEntries.map((entry) => entry.id)).toContain("source");
@@ -1016,7 +1029,7 @@ describe("bounded memory and useful rebase provider simulation", () => {
           type: "compaction",
           firstKeptEntryId: "",
           summary: "prior",
-          details: { version: 2, summaryMode: "append" },
+          details: { summaryMode: "append" },
         } as any);
       const result = harness.invoke(event(branch, mode === "append" ? "prior" : undefined));
       expect(result.compaction.details.version).toBe(1);

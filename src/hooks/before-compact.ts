@@ -19,11 +19,12 @@ import {
 } from "../core/summarize";
 import {
   buildAppendOnlyDetails,
+  collectActiveSegments,
   coverageForMessages,
   projectAppendOnlyContext,
 } from "../core/compaction-chain.js";
 import { getModelProvider, matchesSkippedProvider } from "../core/provider-skip.js";
-import type { PiVccCompactionDetails } from "../details";
+import { isPiVccAppendDetails, type PiVccCompactionDetails } from "../details";
 import {
   assignAliasesForSelection,
   buildAliasMap,
@@ -52,7 +53,10 @@ import { observedPrefixIndex } from "../core/observation-boundary.js";
 import { selectPressureTail } from "../core/context-pressure.js";
 import { buildRetainedTailProjection, tailRetentionBudgetTokens } from "../core/tail-retention.js";
 import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
-import { renderCheckpointCompactionSummary } from "../om/checkpoint/render.js";
+import {
+  renderAppendCompactionParts,
+  renderCheckpointCompactionSummary,
+} from "../om/checkpoint/render.js";
 import { checkpointSummaryBudgetTokens, fitTextToTokens } from "../om/checkpoint/budget.js";
 import { collectCheckpointFileIndex } from "../om/checkpoint/files.js";
 import { collectCheckpoints, uncoveredSourceEntries } from "../om/checkpoint/store.js";
@@ -1014,7 +1018,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         checkpointSummaryMaxTokens,
         "[Summary truncated to token budget; inspect recall for full state and history.]",
       );
-    const hasCheckpointRecords = memoryEnabled && collectCheckpoints(checkpointEntries).length > 0;
+    const checkpointRecords = memoryEnabled ? collectCheckpoints(checkpointEntries) : [];
+    const hasCheckpointRecords = checkpointRecords.length > 0;
     const uncovered = hasCheckpointRecords && uncoveredSourceEntries(checkpointEntries).length > 0;
     const rawVccFallback =
       hasCheckpointRecords && uncovered
@@ -1036,7 +1041,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       1,
       checkpointSummaryMaxTokens - fallbackBlockTokens - (fallbackBlock ? 2 : 0),
     );
-    const renderCheckpoint = (mode: "replace" | "append") =>
+    const renderCheckpoint = () =>
       renderCheckpointCompactionSummary({
         entries: checkpointEntries,
         indexByEntryId: globalIndexById,
@@ -1045,7 +1050,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         cwd: checkpointCwd,
         gitTags,
         fileIndex: checkpointFileIndex,
-        files: { mode },
+        files: { mode: "replace" },
         maxSummaryTokens: checkpointSectionBudget,
       });
     const withFallback = (summary: string | undefined): string | undefined => {
@@ -1065,27 +1070,69 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
       );
       return `${boundedCheckpoint}${fallbackBlock}`;
     };
-    let checkpointSummary = memoryEnabled ? withFallback(renderCheckpoint("replace")) : undefined;
-    const appendCheckpointSummary =
-      memoryEnabled && omRuntime.config.compactionSummaryMode === "append"
-        ? withFallback(renderCheckpoint("append"))
-        : undefined;
+    let checkpointSummary = memoryEnabled ? withFallback(renderCheckpoint()) : undefined;
     const rawSummary = checkpointSummary ?? vccSummary;
     const summary =
       memoryEnabled && !checkpointSummary ? capRenderedSummary(rawSummary) : rawSummary;
-    const freshSegmentSummary =
-      omRuntime.config.compactionSummaryMode === "append"
-        ? (appendCheckpointSummary ??
-          checkpointSummary ??
-          compileSegment({
-            messages,
-            fileOps,
-            sourceIndices,
-            touchMessages: agentMessages,
+
+    // Append-mode provider projection: immutable delta-only segments plus one
+    // mutable bottom overlay (canonical state + deterministic appendix).
+    const appendMode = omRuntime.config.compactionSummaryMode === "append";
+    const activeAppendChain = appendMode ? collectActiveSegments(branchEntries as any) : undefined;
+    const appendThroughCheckpointSequence = activeAppendChain?.ok
+      ? (activeAppendChain.segments.at(-1)?.segment.checkpointThroughSequence ?? 0)
+      : 0;
+    const appendOverlayBudget = Math.max(1, Math.floor(checkpointSummaryMaxTokens * 0.55));
+    const appendSegmentTotalBudget = Math.max(1, checkpointSummaryMaxTokens - appendOverlayBudget);
+    const appendSegmentBudget = Math.max(
+      1,
+      appendSegmentTotalBudget - fallbackBlockTokens - (fallbackBlock ? 2 : 0),
+    );
+    const appendParts =
+      appendMode && memoryEnabled && hasCheckpointRecords
+        ? renderAppendCompactionParts({
+            entries: checkpointEntries,
+            indexByEntryId: globalIndexById,
+            lineageEntryIds: memoryRenderEnvironment.lineageEntryIds,
+            vccSummary,
             cwd: checkpointCwd,
             gitTags,
-          }))
-        : "";
+            fileIndex: checkpointFileIndex,
+            maxSegmentTokens: appendSegmentBudget,
+            maxOverlayTokens: appendOverlayBudget,
+            throughCheckpointSequence: appendThroughCheckpointSequence,
+          })
+        : undefined;
+    const appendOverlaySummary = appendMode
+      ? (appendParts?.overlaySummary ??
+        fitTextToTokens(
+          stripRecallNotes(stripOMContent(summary)).trim(),
+          appendOverlayBudget,
+          "[Bottom overlay truncated to token budget; inspect recall for full state and repository facts.]",
+        ))
+      : "";
+    const freshSegmentSummary = appendMode
+      ? appendParts
+        ? `${appendParts.segmentSummary}${fallbackBlock}`
+        : (() => {
+            const compiled = compileSegment({
+              messages,
+              fileOps,
+              sourceIndices,
+              touchMessages: agentMessages,
+              cwd: checkpointCwd,
+              gitTags,
+            }).trim();
+            const bounded = compiled
+              ? fitTextToTokens(
+                  compiled,
+                  appendSegmentBudget,
+                  "[Append segment delta truncated to token budget; use recall for omitted entries.]",
+                )
+              : "";
+            return `${bounded}${fallbackBlock}`;
+          })()
+      : "";
 
     const branchIds = branchEntries.map((e: any) => e.id);
     const cutIdx = branchIds.indexOf(firstKeptEntryId);
@@ -1334,19 +1381,31 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     };
     let details: PiVccCompactionDetails = legacyDetails;
     if (omRuntime.config.compactionSummaryMode === "append") {
-      const currentCoverage = coverageForMessages(
+      const rawCurrentCoverage = coverageForMessages(
         branchEntries as any[],
         agentSelectedIds,
         firstKeptEntryId,
       );
-      const aggregateSummary = stripRecallNotes(stripOMContent(summary)).trim();
+      const firstCoveredGlobalIndex = rawCurrentCoverage
+        ? globalIndexById?.get(rawCurrentCoverage.firstCoveredEntryId)
+        : undefined;
+      const lastCoveredGlobalIndex = rawCurrentCoverage
+        ? globalIndexById?.get(rawCurrentCoverage.lastCoveredEntryId)
+        : undefined;
+      const currentCoverage = rawCurrentCoverage
+        ? {
+            ...rawCurrentCoverage,
+            ...(firstCoveredGlobalIndex !== undefined ? { firstCoveredGlobalIndex } : {}),
+            ...(lastCoveredGlobalIndex !== undefined ? { lastCoveredGlobalIndex } : {}),
+          }
+        : undefined;
       const hasPriorCompaction = branchEntries.some((entry) => entry.type === "compaction");
       const hasCompletePreviousSummary =
         !hasPriorCompaction || Boolean(preparation.previousSummary);
       if (
         currentCoverage &&
         freshSegmentSummary.trim().length > 0 &&
-        aggregateSummary.length > 0 &&
+        appendOverlaySummary.trim().length > 0 &&
         hasCompletePreviousSummary
       ) {
         const trailingSummary = [extractRecallNote(summary), omContent]
@@ -1358,9 +1417,12 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             branchEntries: branchEntries as any[],
             manualRebase: isPiVcc || pressureBridged,
             freshSummary: freshSegmentSummary,
-            aggregateSummary,
+            overlaySummary: appendOverlaySummary,
             trailingSummary,
             currentCoverage,
+            checkpointThroughSequence:
+              appendParts?.throughCheckpointSequence ?? appendThroughCheckpointSequence,
+            checkpointRecordIds: appendParts?.checkpointRecordIds ?? [],
             tokensBefore: preparation.tokensBefore,
             sections: legacyDetails.sections,
             previousSummaryUsed: legacyDetails.previousSummaryUsed,
@@ -1424,7 +1486,10 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         return { cancel: true };
       }
     }
-    if ((effectiveTailBehavior === "unobserved" || pressureEnabled) && details.version === 2) {
+    if (
+      (effectiveTailBehavior === "unobserved" || pressureEnabled) &&
+      isPiVccAppendDetails(details)
+    ) {
       let candidateId = "blackhole-pressure-candidate";
       while (branchEntries.some((entry) => entry.id === candidateId)) candidateId += "-";
       const candidateMessages = projectAppendOnlyContext(

@@ -6,3 +6,5 @@ tests/fixtures/live-review-*/compaction-*.md
 tests/fixtures/live-review-*/review-response.md
 tests/fixtures/live-review-*/om-entries.json
 tests/fixtures/live-review-*/om-entries.md
+tests/fixtures/append-long-chain/session.jsonl
+tests/fixtures/append-long-chain/outputs/

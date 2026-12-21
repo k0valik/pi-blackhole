@@ -5,8 +5,8 @@ import { registerCompactionContextHook } from "../src/hooks/compaction-context.j
 const { details } = buildAppendOnlyDetails({
   branchEntries: [],
   manualRebase: false,
-  freshSummary: "[Goal]\nfirst",
-  aggregateSummary: "[Goal]\nfirst",
+  freshSummary: "[Checkpoint Delta]\nfirst",
+  overlaySummary: "[Session State]\ncurrent overlay",
   trailingSummary: "current tail",
   currentCoverage: {
     firstCoveredEntryId: "m1",
@@ -15,7 +15,7 @@ const { details } = buildAppendOnlyDetails({
     sourceMessageCount: 2,
   },
   tokensBefore: 1000,
-  sections: ["Goal"],
+  sections: ["Checkpoint Delta"],
   previousSummaryUsed: false,
 });
 
@@ -59,10 +59,17 @@ describe("append context hook", () => {
     expect(result.messages[0].summary).toBe(details.segment.summary);
     expect(result.messages[1]).toMatchObject({
       role: "custom",
+      customType: "blackhole-compaction-overlay",
+      content: details.overlaySummary,
+      display: false,
+    });
+    expect(result.messages[2]).toMatchObject({
+      role: "custom",
+      customType: "blackhole-compaction-tail",
       content: "current tail",
       display: false,
     });
-    expect(result.messages[2].content).toBe("raw tail");
+    expect(result.messages[3].content).toBe("raw tail");
   });
 
   it("returns no override when projection cannot be proved safe", () => {
@@ -136,11 +143,15 @@ describe("append context hook", () => {
     expect(result.messages[0].summary).toBe(details.segment.summary);
     expect(result.messages[1]).toMatchObject({
       role: "custom",
+      customType: "blackhole-compaction-overlay",
+    });
+    expect(result.messages[2]).toMatchObject({
+      role: "custom",
       customType: "blackhole-compaction-tail",
     });
   });
 
-  it("does not replay omissions when a V2 append projection fails closed", () => {
+  it("does not replay omissions when an append projection fails closed", () => {
     let handler: ((event: any, ctx: any) => any) | undefined;
     registerCompactionContextHook(
       {

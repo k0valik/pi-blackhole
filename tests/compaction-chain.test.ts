@@ -8,7 +8,7 @@ import {
   type ChainProjection,
   projectAppendOnlyContext,
 } from "../src/core/compaction-chain.js";
-import { isPiVccCompactionDetailsV2 } from "../src/details.js";
+import { isPiVccAppendDetails } from "../src/details.js";
 
 const compactionEntry = (id: string, summary: string, details: unknown, timestamp: number) => ({
   id,
@@ -31,15 +31,15 @@ const build = (overrides: Record<string, unknown> = {}) =>
   buildAppendOnlyDetails({
     branchEntries: [],
     manualRebase: false,
-    freshSummary: "[Goal]\nnew segment",
-    aggregateSummary: "[Goal]\ncomplete state",
+    freshSummary: "[Checkpoint Delta]\nnew segment",
+    overlaySummary: "[Session State]\ncomplete state",
     trailingSummary: "recall\n\ncurrent OM",
     currentCoverage: coverage("m1", "m2", "m3", 2),
     tokensBefore: 1000,
-    sections: ["Goal"],
+    sections: ["Checkpoint Delta"],
     previousSummaryUsed: false,
     ...overrides,
-  }).details;
+  } as any).details;
 
 describe("append compaction chain", () => {
   it("maps selected entry ids to real session entry ids without object identity", () => {
@@ -82,9 +82,10 @@ describe("append compaction chain", () => {
     expect(details.chainStart).toBe(true);
     expect(details.segment.sequence).toBe(1);
     expect(details.segment.summary).toContain("Append Segment 1");
-    expect(details.segment.summary).toContain("[Goal]\ncomplete state");
+    expect(details.segment.summary).toContain("[Checkpoint Delta]\nnew segment");
+    expect(details.overlaySummary).toBe("[Session State]\ncomplete state");
     expect(details.trailingSummary).toBe("recall\n\ncurrent OM");
-    expect(isPiVccCompactionDetailsV2(details)).toBe(true);
+    expect(isPiVccAppendDetails(details)).toBe(true);
   });
 
   it("appends without changing the earlier provider-visible segment", () => {
@@ -94,8 +95,8 @@ describe("append compaction chain", () => {
 
     const second = build({
       branchEntries: [c1],
-      freshSummary: "[Goal]\nsecond delta",
-      aggregateSummary: "[Goal]\ncomplete second state",
+      freshSummary: "[Checkpoint Delta]\nsecond delta",
+      overlaySummary: "[Session State]\ncomplete second state",
       currentCoverage: coverage("m3", "m4", "m5", 2),
       previousSummaryUsed: true,
     });
@@ -117,8 +118,8 @@ describe("append compaction chain", () => {
     const c1 = compactionEntry("c1", "fallback 1", first, 10);
     const second = build({
       branchEntries: [c1],
-      freshSummary: "[Goal]\nsecond delta",
-      aggregateSummary: "[Goal]\ncomplete second state",
+      freshSummary: "[Checkpoint Delta]\nsecond delta",
+      overlaySummary: "[Session State]\ncomplete second state",
       trailingSummary: "recall 2\n\nOM 2",
       currentCoverage: coverage("m3", "m4", "tail", 2),
       previousSummaryUsed: true,
@@ -141,9 +142,17 @@ describe("append compaction chain", () => {
       ["compactionSummary", first.segment.summary],
       ["compactionSummary", second.segment.summary],
     ]);
-    expect((output[2] as any).role).toBe("custom");
-    expect((output[2] as any).content).toBe("recall 2\n\nOM 2");
-    expect(output[3]).toBe(rawTail);
+    expect(output[2]).toMatchObject({
+      role: "custom",
+      customType: "blackhole-compaction-overlay",
+      content: second.overlaySummary,
+    });
+    expect(output[3]).toMatchObject({
+      role: "custom",
+      customType: "blackhole-compaction-tail",
+      content: "recall 2\n\nOM 2",
+    });
+    expect(output[4]).toBe(rawTail);
   });
 
   it("keeps the exact provider request prefix stable across three compactions", () => {
@@ -163,8 +172,8 @@ describe("append compaction chain", () => {
       Buffer.concat([frame(stableSystem), frame(stableTools), ...messages.map(frame)]);
 
     const first = build({
-      freshSummary: "[Goal]\nCOMPACTED WORDS S1",
-      aggregateSummary: "[Goal]\nCOMPACTED WORDS S1",
+      freshSummary: "[Checkpoint Delta]\nCOMPACTED WORDS S1",
+      overlaySummary: "[Session State]\nCOMPACTED WORDS S1",
       trailingSummary: "changing tail 1",
     });
     const c1 = compactionEntry("c1", "fallback 1", first, 10);
@@ -185,8 +194,8 @@ describe("append compaction chain", () => {
 
     const second = build({
       branchEntries: [c1],
-      freshSummary: "[Goal]\nCOMPACTED WORDS S2",
-      aggregateSummary: "[Goal]\ncomplete second state",
+      freshSummary: "[Checkpoint Delta]\nCOMPACTED WORDS S2",
+      overlaySummary: "[Session State]\nCOMPACTED WORDS S2",
       trailingSummary: "changing tail 2",
       currentCoverage: coverage("m3", "m4", "tail", 2),
       previousSummaryUsed: true,
@@ -211,8 +220,8 @@ describe("append compaction chain", () => {
 
     const third = build({
       branchEntries: [c1, c2],
-      freshSummary: "[Goal]\nCOMPACTED WORDS S3",
-      aggregateSummary: "[Goal]\ncomplete third state",
+      freshSummary: "[Checkpoint Delta]\nCOMPACTED WORDS S3",
+      overlaySummary: "[Session State]\nCOMPACTED WORDS S3",
       trailingSummary: "changing tail 3",
       currentCoverage: coverage("m5", "m6", "tail", 2),
       previousSummaryUsed: true,
@@ -253,8 +262,8 @@ describe("append compaction chain", () => {
     const c1 = compactionEntry("c1", "fallback 1", first, 10);
     const second = build({
       branchEntries: [c1],
-      freshSummary: "[Goal]\nsecond delta",
-      aggregateSummary: "[Goal]\ncomplete second state",
+      freshSummary: "[Checkpoint Delta]\nsecond delta",
+      overlaySummary: "[Session State]\ncomplete second state",
       currentCoverage: coverage("m3", "m4", "tail", 2),
       previousSummaryUsed: true,
     });
@@ -263,7 +272,8 @@ describe("append compaction chain", () => {
     const rebased = build({
       branchEntries: [c1, c2],
       manualRebase: true,
-      aggregateSummary: "[Goal]\nclean rebased state",
+      freshSummary: "[Checkpoint Delta]\nrebase slice delta",
+      overlaySummary: "[Session State]\nclean rebased state",
       currentCoverage: coverage("m5", "m6", "", 2),
       previousSummaryUsed: true,
     });
@@ -272,7 +282,8 @@ describe("append compaction chain", () => {
 
     expect(rebased.chainStart).toBe(true);
     expect(rebased.segment.sequence).toBe(1);
-    expect(rebased.segment.summary).toContain("clean rebased state");
+    expect(rebased.overlaySummary).toContain("clean rebased state");
+    expect(rebased.segment.summary).toContain("rebase slice delta");
     expect(rebased.segment.coverage.sourceMessageCount).toBe(6);
     expect(chain.ok).toBe(true);
     if (!chain.ok) return;
@@ -343,15 +354,15 @@ describe("append compaction chain", () => {
     const c1 = compactionEntry("c1", "fallback 1", first, 10);
     const branchA = build({
       branchEntries: [c1],
-      freshSummary: "[Goal]\nbranch A",
-      aggregateSummary: "[Goal]\nstate A",
+      freshSummary: "[Checkpoint Delta]\nbranch A",
+      overlaySummary: "[Session State]\nstate A",
       currentCoverage: coverage("a1", "a2", "tailA", 2),
       previousSummaryUsed: true,
     });
     const branchB = build({
       branchEntries: [c1],
-      freshSummary: "[Goal]\nbranch B",
-      aggregateSummary: "[Goal]\nstate B",
+      freshSummary: "[Checkpoint Delta]\nbranch B",
+      overlaySummary: "[Session State]\nstate B",
       currentCoverage: coverage("b1", "b2", "tailB", 2),
       previousSummaryUsed: true,
     });
@@ -375,10 +386,10 @@ describe("append compaction chain", () => {
     expect(cB.id).toBe("cB");
   });
 
-  it("rejects incomplete version 2 details", () => {
+  it("rejects incomplete append details", () => {
     const invalid = build() as any;
     delete invalid.segment.coverage.lastCoveredEntryId;
-    expect(isPiVccCompactionDetailsV2(invalid)).toBe(false);
+    expect(isPiVccAppendDetails(invalid)).toBe(false);
   });
 
   it("fails closed when more than one fallback message matches", () => {
@@ -392,7 +403,7 @@ describe("append compaction chain", () => {
     expect(projectAppendOnlyContext(input, branch)).toBe(input);
   });
 
-  it("refuses to self-heal a malformed version-2 chain", () => {
+  it("refuses to self-heal a malformed append chain", () => {
     const first = build();
     const bad = structuredClone(first) as any;
     bad.chainStart = false;
@@ -413,10 +424,10 @@ describe("append compaction chain", () => {
   it("rejects inconsistent chainStart and sequence values", () => {
     const invalid = build() as any;
     invalid.chainStart = false;
-    expect(isPiVccCompactionDetailsV2(invalid)).toBe(false);
+    expect(isPiVccAppendDetails(invalid)).toBe(false);
   });
 
-  it("refuses a version-2 checkpoint when a prior fallback is unavailable", () => {
+  it("refuses an append checkpoint when a prior fallback is unavailable", () => {
     const first = build();
     const branch = [compactionEntry("c1", "fallback 1", first, 10)];
 
@@ -455,8 +466,8 @@ describe("append compaction chain", () => {
     const cs1 = compactionEntry("cs1", "fallback s1", s1, 10);
     const s2 = build({
       branchEntries: [cs1],
-      freshSummary: "[Goal]\nsecond delta",
-      aggregateSummary: "[Goal]\nstate two",
+      freshSummary: "[Checkpoint Delta]\nsecond delta",
+      overlaySummary: "[Session State]\nstate two",
       currentCoverage: coverage("m3", "m4", "tail", 2),
       previousSummaryUsed: true,
     });
@@ -465,7 +476,7 @@ describe("append compaction chain", () => {
     const rebased = build({
       branchEntries: [cs1, cs2],
       manualRebase: true,
-      aggregateSummary: "[Goal]\nclean state",
+      overlaySummary: "[Session State]\nclean state",
       currentCoverage: coverage("m5", "m6", "", 2),
       previousSummaryUsed: true,
     });
@@ -481,8 +492,8 @@ describe("append compaction chain", () => {
     const cs1 = compactionEntry("cs1", "fallback s1", s1, 10);
     const s2 = build({
       branchEntries: [cs1],
-      freshSummary: "[Goal]\nsecond delta",
-      aggregateSummary: "[Goal]\nstate two",
+      freshSummary: "[Checkpoint Delta]\nsecond delta",
+      overlaySummary: "[Session State]\nstate two",
       currentCoverage: coverage("m3", "m4", "tail", 2),
       previousSummaryUsed: true,
     });
@@ -491,7 +502,7 @@ describe("append compaction chain", () => {
     const rebased = build({
       branchEntries: [cs1, cs2],
       manualRebase: true,
-      aggregateSummary: "[Goal]\nclean state",
+      overlaySummary: "[Session State]\nclean state",
       currentCoverage: coverage("m5", "m6", "", 2),
       previousSummaryUsed: true,
     });
@@ -663,7 +674,8 @@ const assistantUsage = (total: number) => ({
 // Root-first branch with an old kept tail BEFORE its compaction, and new entries AFTER usage.
 const accountingInput = () => {
   const first = build({
-    aggregateSummary: "x".repeat(148000),
+    freshSummary: "[Checkpoint Delta]\n" + "x".repeat(148000),
+    overlaySummary: "[Session State]\nOLD_OVERLAY",
     trailingSummary: "old memory",
     currentCoverage: coverage("m1", "m2", "old-tail", 2),
   });
@@ -682,8 +694,8 @@ const accountingInput = () => {
   return {
     branchEntries,
     manualRebase: false,
-    freshSummary: "y".repeat(4000),
-    aggregateSummary: "z".repeat(40000),
+    freshSummary: "[Checkpoint Delta]\n" + "y".repeat(4000),
+    overlaySummary: "[Session State]\nCURRENT_OVERLAY",
     trailingSummary: "current memory",
     currentCoverage: coverage("old-tail", "new", "kept", 3),
     tokensBefore: 168000,
@@ -811,8 +823,8 @@ describe("retained output accounting after upstream integration", () => {
     for (const manualRebase of [false, true]) {
       const result = buildAppendOnlyDetails({
         ...input,
-        aggregateSummary: "z".repeat(160000),
         manualRebase,
+        contextWindowTokens: 1_000_000,
         retainedToolOutputProjection,
       });
       expect(result.details.chainStart).toBe(manualRebase);

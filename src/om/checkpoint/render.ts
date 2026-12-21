@@ -483,3 +483,133 @@ export function renderCheckpointCompactionSummary(
       )
     : text;
 }
+
+export interface RenderAppendCompactionInput extends RenderCompactionSummaryInput {
+  /** Highest checkpoint sequence already represented by earlier immutable segments. */
+  throughCheckpointSequence?: number;
+  /** Cap for the delta-only immutable segment content. */
+  maxSegmentTokens?: number;
+  /** Cap for the mutable bottom overlay (canonical state + deterministic appendix). */
+  maxOverlayTokens?: number;
+}
+
+export interface RenderedAppendCompactionParts {
+  segmentSummary: string;
+  overlaySummary: string;
+  throughCheckpointSequence: number;
+  checkpointRecordIds: string[];
+}
+
+function renderAppendDeltaContent(
+  newRecords: readonly StoredCheckpoint[],
+  allRecords: readonly StoredCheckpoint[],
+  throughCheckpointSequence: number,
+  context: CheckpointRenderContext,
+): string {
+  const lines = ["[Checkpoint Delta]"];
+  if (newRecords.length === 0) {
+    const latest = allRecords.at(-1);
+    lines.push(
+      `No new checkpoint delta was recorded for this compaction slice` +
+        ` (checkpoint horizon #${throughCheckpointSequence}` +
+        `${latest ? `; latest record ${latest.record.id} (#${latest.record.sequence})` : ""}).`,
+    );
+    return lines.join("\n");
+  }
+  lines.push(newRecords.map((item) => renderHistoryBlock(item, context)).join("\n\n"));
+  return lines.join("\n");
+}
+
+function renderAppendOverlayContent(
+  input: RenderAppendCompactionInput,
+  records: readonly StoredCheckpoint[],
+  maxOverlayTokens: number | undefined,
+): string {
+  const latest = records.at(-1)!;
+  const files = input.files ?? {};
+  const stateBudget = maxOverlayTokens
+    ? Math.max(300, Math.floor(maxOverlayTokens * 0.55))
+    : undefined;
+  const sections = [
+    renderCompactionIndicator(input.entries, input.compactionNumber),
+    renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
+    buildDeterministicAppendix({
+      cwd: input.cwd,
+      vccSummary: input.vccSummary,
+      gitSnapshot: input.gitSnapshot,
+      gitTags: input.gitTags,
+      entries: input.entries,
+      fileIndex: input.fileIndex,
+      // The deterministic file index is rendered once in the bottom overlay,
+      // never frozen into immutable segments or filtered as append increments.
+      fileMode: "replace",
+      previousFilePaths: [],
+      pinnedText: checkpointPinnedText(records),
+      fileMax: files.maxFiles,
+      fileMaxPinned: files.maxPinned,
+      fileMaxAnchors: files.maxAnchors,
+    }),
+  ].filter((section) => section.trim().length > 0);
+  const text = sections.join("\n\n");
+  return maxOverlayTokens
+    ? fitTextToTokens(
+        text,
+        maxOverlayTokens,
+        `[Bottom overlay truncated to token budget; recall ${latest.record.id} for full canonical state and check git/recall for repository facts.]`,
+      )
+    : text;
+}
+
+/**
+ * Render append-mode parts: an immutable delta-only segment for checkpoints not
+ * yet represented by earlier segments, plus the single mutable bottom overlay.
+ */
+export function renderAppendCompactionParts(
+  input: RenderAppendCompactionInput,
+): RenderedAppendCompactionParts | undefined {
+  const records = collectCheckpoints(input.entries);
+  if (records.length === 0) return undefined;
+  const context: CheckpointRenderContext = {
+    indexByEntryId: input.indexByEntryId,
+    lineageEntryIds: input.lineageEntryIds,
+  };
+  const through = Math.max(
+    0,
+    Number.isFinite(input.throughCheckpointSequence)
+      ? Math.floor(input.throughCheckpointSequence ?? 0)
+      : 0,
+  );
+  const newRecords = records.filter((item) => item.record.sequence > through);
+  const segmentBase = renderAppendDeltaContent(newRecords, records, through, context);
+  const maxSegmentTokens =
+    typeof input.maxSegmentTokens === "number" &&
+    Number.isFinite(input.maxSegmentTokens) &&
+    input.maxSegmentTokens > 0
+      ? Math.floor(input.maxSegmentTokens)
+      : undefined;
+  const markerIds = listCheckpointRecordIds(
+    (newRecords.length > 0 ? newRecords : records.slice(-6)).map((item) => item.record.id),
+  );
+  const segmentSummary = maxSegmentTokens
+    ? fitTextToTokens(
+        segmentBase,
+        maxSegmentTokens,
+        `[Append segment delta truncated to token budget; recall checkpoint record ids: ${markerIds}.]`,
+      )
+    : segmentBase;
+  const maxOverlayTokens =
+    typeof input.maxOverlayTokens === "number" &&
+    Number.isFinite(input.maxOverlayTokens) &&
+    input.maxOverlayTokens > 0
+      ? Math.floor(input.maxOverlayTokens)
+      : undefined;
+  const overlaySummary = renderAppendOverlayContent(input, records, maxOverlayTokens);
+  const throughCheckpointSequence =
+    newRecords.length > 0 ? newRecords[newRecords.length - 1]!.record.sequence : through;
+  return {
+    segmentSummary,
+    overlaySummary,
+    throughCheckpointSequence,
+    checkpointRecordIds: newRecords.map((item) => item.record.id),
+  };
+}

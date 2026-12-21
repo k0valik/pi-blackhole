@@ -3,6 +3,7 @@ import {
   PI_VCC_COMPACT_INSTRUCTION,
   registerBeforeCompactHook,
 } from "../src/hooks/before-compact.js";
+import { isPiVccAppendDetails } from "../src/details.js";
 import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
 import { OM_CHECKPOINT_RECORDED, normalizeCheckpointDelta } from "../src/om/checkpoint/types.js";
 import type { Entry } from "../src/om/ledger/types.js";
@@ -151,10 +152,6 @@ function createHarness(configOverrides: Record<string, unknown> = {}) {
   };
 }
 
-function resultDetailsVersion(result: any): unknown {
-  return result.compaction?.details?.version;
-}
-
 describe("checkpoint summary integration in before-compact", () => {
   const fourMessages = () => {
     const m1 = msg("m1", "user", "work on parser");
@@ -221,17 +218,20 @@ describe("checkpoint summary integration in before-compact", () => {
     expect(summary).toContain("[Session Goal]");
   });
 
-  it("uses fresh append-mode file ranking for segments while keeping the full replacement fallback", () => {
+  it("renders the full file index once in the bottom overlay, never in delta segments, while keeping the full replacement fallback", () => {
     const { invoke } = createHarness({ compactionSummaryMode: "append" });
     const m1 = msg("m1", "user", "work on files");
     const tools = [...toolPair("edit", "src/a.ts"), ...toolPair("edit", "src/b.ts")];
     const branch = [m1, ...tools];
     const cp = checkpointFor(branch, branch.at(-1)!.id);
     const first = invoke([...branch, cp], { customInstructions: undefined });
-    expect(resultDetailsVersion(first)).toBe(2);
-    const firstSegment = first.compaction.details.segment.summary;
-    expect(firstSegment).toContain("[Files — ");
-    expect(firstSegment).toContain("src/a.ts");
+    expect(isPiVccAppendDetails(first.compaction.details)).toBe(true);
+    const firstDetails = first.compaction.details as any;
+    expect(firstDetails.segment.summary).not.toContain("[Files — ");
+    expect(firstDetails.segment.summary).not.toContain("src/a.ts");
+    expect(firstDetails.overlaySummary).toContain("[Files — ");
+    expect(firstDetails.overlaySummary).toContain("src/a.ts");
+    expect(firstDetails.overlaySummary).toContain("src/b.ts");
     expect(first.compaction.summary).toContain("src/a.ts");
 
     const c1 = {
@@ -250,12 +250,39 @@ describe("checkpoint summary integration in before-compact", () => {
       customInstructions: undefined,
       previousSummary: first.compaction.summary,
     });
-    expect(resultDetailsVersion(second)).toBe(2);
-    const secondSegment = second.compaction.details.segment.summary;
-    expect(secondSegment).toContain("already shown in prior segments");
-    expect(secondSegment).toContain("src/c.ts");
-    expect(secondSegment).not.toContain("src/a.ts");
+    expect(isPiVccAppendDetails(second.compaction.details)).toBe(true);
+    const secondDetails = second.compaction.details as any;
+    expect(secondDetails.segment.summary).not.toContain("[Files — ");
+    expect(secondDetails.segment.summary).not.toContain("already shown in prior segments");
+    expect(secondDetails.overlaySummary).toContain("[Files — ");
+    expect(secondDetails.overlaySummary).toContain("src/a.ts");
+    expect(secondDetails.overlaySummary).toContain("src/c.ts");
+    expect(secondDetails.overlaySummary).toContain("src/d.ts");
     expect(second.compaction.summary).toContain("src/a.ts");
+  });
+
+  it("places the uncovered fallback summary in the append delta segment, not the bottom overlay", () => {
+    const { invoke } = createHarness({
+      compactionSummaryMode: "append",
+      checkpointSummaryMaxTokens: 4_000,
+    });
+    const { m1, m2, m3, m4 } = fourMessages();
+    const cp = checkpointFor([m1, m2], "m2");
+    (cp.data as any).delta.decisions = ["ONLY_CHECKPOINT_DELTA_TOKEN"];
+    const result = invoke([m1, m2, cp, m3, m4], {
+      customInstructions: undefined,
+      previousSummary: "[Session Goal]\n- UNCOVERED_FALLBACK_SENTINEL",
+    });
+    expect(isPiVccAppendDetails(result.compaction.details)).toBe(true);
+    const details = result.compaction.details as any;
+    expect(details.segment.summary).toContain("ONLY_CHECKPOINT_DELTA_TOKEN");
+    expect(details.segment.summary).toContain("[Fallback Summary]");
+    expect(details.segment.summary).toContain("UNCOVERED_FALLBACK_SENTINEL");
+    expect(details.segment.summary).not.toContain("[Session State]");
+    expect(details.overlaySummary).toContain("[Session State]");
+    expect(details.overlaySummary).toContain("CHECKPOINT_OBJECTIVE_TOKEN");
+    expect(details.overlaySummary).not.toContain("UNCOVERED_FALLBACK_SENTINEL");
+    expect(details.overlaySummary).not.toContain("[Fallback Summary]");
   });
 
   it("does not include checkpoint content when memory is disabled", () => {

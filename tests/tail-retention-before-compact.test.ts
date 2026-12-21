@@ -127,7 +127,7 @@ describe("before-compact retained tail projection", () => {
     const branch = oversizedTail();
     const { invoke } = createHarness({ compactionSummaryMode: "append" });
     const result = invoke(branch);
-    expect(result.compaction.details.version).toBe(2);
+    expect(result.compaction.details.summaryMode).toBe("append");
     expect(isRetainedTailProjection(result.compaction.details.retainedTailProjection)).toBe(true);
     expect(result.compaction.details.retainedTailProjection.edits).toHaveLength(1);
   });

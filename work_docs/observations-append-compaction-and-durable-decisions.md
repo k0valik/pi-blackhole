@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-21  
 **Branch:** `feat/checkpointed-compaction`  
-**Status:** design note / not yet implemented  
+**Status:** append-mode redesign implemented 2026-12-21; durable decisions/rejected-approach lifecycle remains design only  
 **Related design notes:** [`plan-checkpointed-compaction-rework.md`](plan-checkpointed-compaction-rework.md), [`observations-live-review-checkpointed-compaction.md`](observations-live-review-checkpointed-compaction.md), [`docs/APPEND_COMPACTION.md`](../docs/APPEND_COMPACTION.md), [`docs/architecture.md`](../docs/architecture.md), [`docs/observational-memory.md`](../docs/observational-memory.md)
 
 ## Why this note exists
@@ -196,10 +196,23 @@ The string-based version is cheaper for the small `stepfun` observer and can be 
 - `self_compact` patch can add/replace/retire decisions and rejected approaches;
 - old checkpoint records without canonical fields normalize cleanly and historical delta rendering is unchanged.
 
+## Implementation update (2026-12-21)
+
+Direction 1 is implemented on the branch:
+
+- `PiVccAppendCompactionDetails` is unversioned and stores one immutable delta-only `PiVccSegment` (`checkpointThroughSequence`, `checkpointRecordIds`, coverage marker), one mutable `overlaySummary`, and the mutable `trailingSummary` recall/OM suffix.
+- `renderAppendCompactionParts()` renders only checkpoint deltas newer than the prior segments' `checkpointThroughSequence` horizon, plus any `[Fallback Summary]`; it renders the canonical state + deterministic appendix + whole-branch replace-mode file index once in `overlaySummary`, never in immutable segments.
+- `projectAppendOnlyContext()` projects collapsed provenance stubs → retained full delta segments → one bottom overlay → one trailing suffix → raw tail. `planAppendSegmentProjection()` keeps the newest 2–3 full segments (`APPEND_FULL_SEGMENT_LIMIT = 3`, keep 2, batch 2) under a 16k/12k segment token budget, collapsing older segments in fixed batches to a bounded deterministic stub (1.5k token cap; sets over 10 collapsed entries aggregate older lines).
+- Manual `/blackhole` rebase starts a fresh chain with one delta segment (`sequence: 1`) and fresh overlay; automatic compaction appends; malformed append details fail closed to the complete replacement fallback summary; `context` hook replays retained-tail/tool-output projections on top.
+- Coverage stubs preserve global `#a..#b` ranges when known, entry-id coverage, source message counts, `firstKeptEntryId`, checkpoint horizons, and checkpoint record ids. Stored records and historical recall access remain intact.
+- `tests/append-delta-semantics.test.ts` covers delta-only segments, overlay/tail ordering, batch collapse, token-budget collapse, stub aggregation, bounded markers, and checkpoint-horizon filtering. `tests/append-long-chain-fixture.test.ts` validates the generated 8-compaction / 20-checkpoint fixture (rebase at compaction 4, collapse starting at compaction 7, uncovered fallback segment in cycle 5). The fixture is generated with actual runtime modules by `node scripts/generate-append-chain-fixture.mjs` into `tests/fixtures/append-long-chain/`; seed prose/messages come from the committed live-review fixtures and can be extended with `--seed-session <path>`.
+
+Direction 2 (durable decisions/rejected approaches in canonical state with lifecycle) remains open.
+
 ## Open questions / next experiments
 
-1. Settle the exact append split: recent delta segments + bottom canonical state/appendix vs bottom canonical state + bounded checkpoint history. Avoid duplicate delta rendering and duplicate file lists.
-2. Choose chain budgets/collapse thresholds for 256k and 512k effective thresholds; verify 2–3 recent delta segments plus bottom overlay fit under the chosen cap.
-3. Decide whether the bottom overlay is frozen in the latest compaction's mutable trailing state or projected from the latest checkpoint with an explicit coverage horizon.
+1. ~~Settle the exact append split~~ — resolved: delta segments + one bottom canonical state/appendix overlay, no duplicate delta history or file list.
+2. ~~Choose chain budgets/collapse thresholds~~ — initial implementation uses newest 2–3 full segments and 16k/12k segment token budget; tune against natural-use telemetry and the long-chain fixture.
+3. ~~Decide whether the bottom overlay is frozen in latest compaction details or projected from latest checkpoint~~ — stored in each compaction's `overlaySummary`, with projection using only the newest compaction's copy.
 4. Measure whether string-based canonical decisions/supersession is enough for the observer model, or whether stable IDs are needed.
-5. Re-run the 10-compaction benchmark as a regression harness after implementing the append changes; record total overlay tokens, segment count, repeated-line ratio, file-list size, and recall resolution of old coverage stubs.
+5. Extend the generated long-chain fixture / analyzer with the extracted 10-compaction corpus and compare repeated-line ratio, recall recovery, and provider-chain size over more cycles.

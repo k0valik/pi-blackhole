@@ -14,7 +14,7 @@ import {
   stripRecallNotes,
 } from "../src/core/summarize.js";
 import { buildAppendOnlyDetails } from "../src/core/compaction-chain.js";
-import { isPiVccCompactionDetailsV2 } from "../src/details.js";
+import { isPiVccAppendDetails } from "../src/details.js";
 
 const fileOps = { readFiles: [], modifiedFiles: [] };
 const RECALL = "The conversation before this point has been compacted";
@@ -109,7 +109,7 @@ describe("append rebase surgery", () => {
         branchEntries,
         manualRebase: false,
         freshSummary: freshSummary(text),
-        aggregateSummary: text,
+        overlaySummary: `[Session State]\n${text} canonical overlay`,
         trailingSummary: "recall note + current memory",
         currentCoverage: coverage(),
         tokensBefore: 1000,
@@ -159,8 +159,8 @@ describe("append rebase surgery", () => {
     const { details: rebase } = buildAppendOnlyDetails({
       branchEntries,
       manualRebase: true,
-      freshSummary: "",
-      aggregateSummary: aggregate,
+      freshSummary: freshSummary("S4 clean slice delta"),
+      overlaySummary: aggregate,
       trailingSummary: "current recall note + current memory",
       currentCoverage: coverage(),
       tokensBefore: 5000,
@@ -169,16 +169,19 @@ describe("append rebase surgery", () => {
     });
 
     // One new chain start replaces the active S1|S2|S3 projection.
-    expect(isPiVccCompactionDetailsV2(rebase)).toBe(true);
+    expect(isPiVccAppendDetails(rebase)).toBe(true);
     expect(rebase.chainStart).toBe(true);
     expect(rebase.segment.sequence).toBe(1);
     const r1 = rebase.segment.summary;
     expect(r1.startsWith("[Blackhole Append Segment 1]")).toBe(true);
-    // Surgery stripped both mutable suffix parts from the frozen segment.
+    // Surgery stripped both mutable suffix parts from the frozen delta segment.
     expect(r1.includes(RECALL)).toBe(false);
     expect(r1.includes("## Observations")).toBe(false);
-    // The folded segment carries the merged VCC material from all three cycles.
-    expect(r1).toContain("parser timeout");
+    expect(r1).toContain("S4 clean slice delta");
+    expect(r1).not.toContain("parser timeout");
+    // The clean current state lives once in the mutable bottom overlay.
+    expect(rebase.overlaySummary).toContain("parser timeout");
+    expect(rebase.overlaySummary.includes(RECALL)).toBe(false);
     // Old segments stay byte-identical in storage; collection just stops at R1.
     expect(branchEntries[0].details.segment.summary).toContain("[Blackhole Append Segment 1]");
     expect(s3.segment.summary).toContain("[Blackhole Append Segment 3]");

@@ -866,15 +866,16 @@ Controls how auto-compaction summaries are stored and presented to the model. On
 | `"append"` | Each auto-compaction appends one immutable provider-visible segment (`S1 \| S2 \| …`). The model sees all prior compaction segments alongside the current conversation. Every stored summary remains a complete fallback. Default. |
 
 **In `append` mode:**
-- Auto-compactions append a new segment to the chain; earlier segments stay visible to the model.
-- Explicit `/blackhole` rebases the active chain into one clean segment and starts a new chain.
-- Legacy v1 summaries (from before this feature) enter through one marked rebase.
-- At an existing compaction, ordinary rebase requires pressure **and** useful saving. Pressure means rendered append chain (including incoming segment and host wrappers) exceeds `floor(W / 8)`, or estimated full context exceeds `floor(W / 2)`. Saving must reach `max(1, min(24000, floor(24000 * W / 272000)))`. At a 272k window: 34k chain pressure, 136k context pressure, 24k minimum saving.
+- Auto-compactions append one immutable **delta-only** segment containing only checkpoint deltas newer than the prior `checkpointThroughSequence` horizon (plus `[Fallback Summary]` for uncovered entries when present). Segments never contain canonical state, checkpoint history, the deterministic appendix, file lists, or the OM/recall suffix.
+- The latest compaction stores one mutable bottom overlay (`[Session State]` + deterministic appendix + whole-branch file ranking) and one mutable trailing recall/OM suffix. The `context` hook projects collapsed provenance stubs (when needed) → full delta segments oldest-to-newest → bottom overlay → trailing suffix → retained raw tail. Canonical state and files therefore render once, not once per segment.
+- Older segments stay byte-identical until deterministic collapse limits are exceeded. Collapse replaces the oldest full segments in fixed batches with an `[Earlier Compactions — Collapsed]` provenance stub preserving coverage ranges, message counts, checkpoint horizons, and checkpoint record ids; the newest 2–3 full segments remain, and the stub is bounded (1.5k tokens, aggregating sets beyond 10 collapsed entries). This is never an LLM re-summary.
+- Explicit `/blackhole` starts a new chain with one delta-only segment (`sequence: 1`) and a fresh bottom overlay; earlier chain segments leave the provider projection but remain on disk and on the branch. Legacy v1 summaries (from before this feature) enter through one marked rebase.
+- At an existing compaction, ordinary rebase requires pressure **and** useful saving. Pressure means rendered append chain (collapsed stubs/segments + bottom overlay + incoming segment and host wrappers) exceeds `floor(W / 8)`, or estimated full context exceeds `floor(W / 2)`. Saving must reach `max(1, min(24000, floor(24000 * W / 272000)))`. At a 272k window: 34k chain pressure, 136k context pressure, 24k minimum saving.
 - Both candidates contain the same current memory and kept tail. Full totals use a compatible trusted usage baseline minus reconstructed visible baseline plus reconstructed candidate content. Missing or inconsistent evidence leaves totals **unknown**, with chain-only policy still available. Without a supplied finite positive window, use 34k/24k chain policy and no invented capacity threshold.
 - Explicit `/blackhole` forces rebase after normal guards. `/compact` does not. Overflow recovery, or known append total above `W - reserveTokens`, chooses the smaller candidate without a 24k minimum. Estimates do not prove overflow recovery; Pi retains retry/error control.
 - This governor never requests compaction. Upstream threshold presets and explicit user cadence (including 168,000) are unchanged. No extra model call, price model, or timer.
-- A new `context` hook projects segments before each model call and **fails closed to the fallback** on any malformed state.
-- Falls back to rewrite surgery once per session when append mode encounters unsupported state.
+- The `context` hook projects segments/overlay before each model call and **fails closed to the complete replacement fallback** on any malformed or incomplete append details. Append details are not version-numbered; malformed state is never self-healed.
+- Falls back to rewrite surgery once per session when append mode encounters unsupported state. `renderAppendCompactionParts()` is the primary path; the stored fallback summary remains a complete rewrite-format summary.
 
 **Example:**
 
@@ -886,7 +887,7 @@ Controls how auto-compaction summaries are stored and presented to the model. On
 { "compactionSummaryMode": "append" }
 ```
 
-See [`docs/APPEND_COMPACTION.md`](docs/APPEND_COMPACTION.md) for the fallback, branch, observational-memory, and cache-measurement rules.
+See [`docs/APPEND_COMPACTION.md`](APPEND_COMPACTION.md) for the projection shape, collapse limits, fallback, branch, observational-memory, and cache-measurement rules. The append implementation is exercised end-to-end by `tests/append-long-chain-fixture.test.ts` against the generated 8-compaction / 20-checkpoint fixture in `tests/fixtures/append-long-chain/` (regenerate with `node scripts/generate-append-chain-fixture.mjs`).
 
 ### Unobserved raw tail (opt-in)
 

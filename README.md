@@ -173,10 +173,10 @@ Compaction records `om.preserveSourceHistory` as continuity intent, not observed
 
 When `/blackhole` fires (manually or via the auto-trigger):
 
-1. **Checkpoint assembly** renders the latest canonical checkpoint state (next actions, blockers, constraints, decisions/rationale) plus bounded checkpoint history and the deterministic appendix. If no checkpoints exist, the deterministic VCC `compile()` pipeline supplies the summary.
+1. **Checkpoint assembly** renders the latest canonical checkpoint state (next actions, blockers, constraints, decisions/rationale) plus bounded checkpoint history and the deterministic appendix. In the default `compactionSummaryMode: "append"`, immutable segments carry only unseen checkpoint deltas; the canonical state, deterministic appendix, and full file ranking render once in a mutable bottom overlay, and older segments collapse deterministically to bounded provenance stubs. If no checkpoints exist, the deterministic VCC `compile()` pipeline supplies the summary.
 2. **Historical ledger compatibility** still reads legacy `om.observations.*` / `om.reflections.*` records when present in an older session and renders their bounded projection below the summary. New sessions use checkpoints only.
 
-The agent receives a forward-looking handoff plus deterministic repository facts in a single replacement block. No LLM is called for the compaction itself; the checkpoint observer is a separate, budgeted worker call when a checkpoint is due.
+The agent receives a forward-looking handoff plus deterministic repository facts in a single replacement block (or one delta-segment chain plus one bottom overlay in append mode). No LLM is called for the compaction itself; the checkpoint observer is a separate, budgeted worker call when a checkpoint is due.
 
 ---
 
