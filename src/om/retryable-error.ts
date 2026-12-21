@@ -300,13 +300,12 @@ const DETERMINISTIC_SIGNAL_RE =
 const WORKER_FRAMING_RE = /^(?:Checkpoint observer: |(?:Observer|Reflector|Dropper) API error: )/;
 
 /**
- * A consolidation worker (observer, reflector, dropper) run that ended before
- * it settled its work, discarding whatever it had already recorded. The message
- * stays that worker's own `… API error: …` text (or names the turn cap) so the
- * regex classification below is unchanged; the count of records written before
- * the failure travels out of band, where no classifier can misread it as a
- * status code. It lives here rather than in the agent modules so consolidation
- * can read it without a static import of the lazily loaded workers.
+ * A background worker run that ended before it settled its work, discarding
+ * whatever it had already recorded. The message keeps the worker's own framing
+ * so the regex classification below is unchanged; the count of records written
+ * before the failure travels out of band, where no classifier can misread it as
+ * a status code. It lives here rather than in the observer module so the
+ * runtime can read it without a static import cycle.
  */
 export class WorkerStreamError extends Error {
   constructor(

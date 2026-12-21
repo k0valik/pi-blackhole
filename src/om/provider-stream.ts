@@ -3,8 +3,8 @@
  *
  * When a custom provider is registered (via index.ts at startup), its stream
  * function is stored under a shared global symbol. This module provides the
- * bridge logic so all OM agents (observer, reflector, dropper) use the same
- * custom-provider resolution instead of each duplicating the 15-line function.
+ * bridge logic so the checkpoint observer uses the same
+ * custom-provider resolution instead of duplicating the 15-line function.
  */
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { debugLog } from "./debug-log.js";
@@ -87,8 +87,8 @@ export type ProviderFetchOption = { fetch?: typeof fetch };
 // `mergeProviderAttributionHeaders()` + `before_provider_headers` to every
 // provider request. OM workers call `streamSimple` directly (pi-ai compat or a
 // custom-registered stream), bypassing that pipeline — so correctness-critical
-// provider headers must be applied here, at the single choke point all three
-// consolidation stages share.
+// provider headers must be applied here, at the single choke point every
+// background worker call shares.
 //
 // Mirror of pi core `provider-attribution.ts#getSessionHeaders`
 // (@earendil-works/pi-coding-agent 0.85.1). A shared import is not possible —

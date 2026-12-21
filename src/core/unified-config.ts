@@ -189,10 +189,19 @@ export interface UnifiedConfig {
    *  derived slice of this budget; 0 = unbounded (opt-out). */
   recallResponseMaxChars: number;
 
-  /** Token threshold for observer runs (legacy pipeline; retained for now). */
-  observeAfterTokens: number;
-  /** Token threshold for reflector and dropper (legacy pipeline). */
-  reflectAfterTokens: number;
+  /** Historical ledger rendering: legacy observation-pool pressure and
+   *  rendered-line cap for old `om.*` records still shown in compaction output. */
+  observationsPoolMaxTokens: number;
+  /** Historical ledger rendering: cap for legacy reflection lines in compaction
+   *  output (newest-first keep). 0 disables the cap. */
+  reflectionsPoolMaxTokens: number;
+  /** Historical ledger rendering: treat early compactions as full-fold boundaries
+   *  so legacy reflections/drops survive the first compaction. */
+  fullFoldAlways: boolean;
+  /** Historical ledger rendering: show evidence timestamps on reflection lines. */
+  reflectionTimestamps: boolean;
+  /** Historical ledger rendering: retire superseded legacy reflections. */
+  reflectionSupersedes: boolean;
   /** Absolute ceiling for the composed auto-compaction threshold.
    *
    * The effective threshold is `min(cap, ratio × window, window − reserve)`:
@@ -234,48 +243,6 @@ export interface UnifiedConfig {
    * diffing/normalizing it (spec §4.2). Optional; unset by default.
    */
   compactAfterPresets?: Record<string, PresetAnchorDef[]>;
-  /** Full-fold pressure and max estimated rendered observation-line tokens. */
-  observationsPoolMaxTokens: number;
-  /** Cap for rendered reflection lines in the compaction output (newest-first
-   *  keep). Reflections otherwise accumulate without bound across compactions.
-   *  0 disables the cap. Default 8000. */
-  reflectionsPoolMaxTokens: number;
-  /** Observe an eligible session tail once before shutdown. Default false. */
-  observeOnShutdown: boolean;
-  /** Treat every compaction as a full-fold boundary so early reflections/drops
-   *  survive the first compaction in a fresh session. Default true. */
-  fullFoldAlways: boolean;
-  reflectionTimestamps: boolean;
-  reflectionSupersedes: boolean;
-  /** Target token budget for the observation pool (dropper aims here).
-   *  Optional; defaults to half of observationsPoolMaxTokens when unset.
-   *  Must be less than observationsPoolMaxTokens.
-   *
-   *  NOTE: Ported from upstream as forward-compat (no-op in our pool algorithm).
-   *  Upstream renamed budgetTokens→targetTokens (52b5844) and uses this
-   *  for their tokensOverTarget / avgTokensPerObservation drop calculation.
-   *  We keep our ratio-based urgency algorithm; this knob exists so future
-   *  lockstep iterations don't diverge on the config shape. */
-  observationsPoolTargetTokens: number;
-  /** Max prompt tokens for reflector model input (rolling window cap). */
-  reflectorInputMaxTokens: number;
-  /** Max prompt tokens for dropper model input (rolling window cap). */
-  dropperInputMaxTokens: number;
-  /** Fraction of observationsPoolMaxTokens that triggers pressure-driven
-   *  dropping without new data. A value of 1 disables pressure.
-   *  Default 0.70 (70%). Must be in range (0, 1]. */
-  dropperPressureThreshold: number;
-  /** Minimum observation-pool fullness (fraction of observationsPoolMaxTokens)
-   *  before the dropper may run. Prevents churn on a nearly empty pool.
-   *  Default 0.10 (10%). Must be in range (0, 1]. */
-  dropperPoolFullnessThreshold: number;
-  /** Max source entries tokens sent to observer per chunk. */
-  observerChunkMaxTokens: number;
-  /** Max preamble tokens (CURRENT REFLECTIONS / OBSERVATIONS) in the observer prompt.
-   *  Default 0 means auto-compute from observerChunkMaxTokens (30%). Only applied in
-   *  noAutoCompact mode where accumulated batch history can grow unbounded.
-   *  Set to an explicit value to override the auto-computed budget. */
-  observerPreambleMaxTokens: number;
   /** Shared turn cap for background memory agents. */
   agentMaxTurns: number;
   /** Body-idle timeout for background provider streams. Uses pi's default when unset;
@@ -294,17 +261,9 @@ export interface UnifiedConfig {
   model?: OmModelConfig;
   /** Model override for observer (most frequent worker). */
   observerModel?: OmModelConfig;
-  /** Model override for reflector (synthesizes durable facts). */
-  reflectorModel?: OmModelConfig;
-  /** Model override for dropper (prunes observations). */
-  dropperModel?: OmModelConfig;
 
   /** Fallback models for observer, tried in order after primary model fails. */
   observerFallbackModels?: OmModelConfig[];
-  /** Fallback models for reflector, tried in order after primary model fails. */
-  reflectorFallbackModels?: OmModelConfig[];
-  /** Fallback models for dropper, tried in order after primary model fails. */
-  dropperFallbackModels?: OmModelConfig[];
 
   /** When false, skip session model fallback when all OM model candidates are exhausted.
    *  Defaults to false: the session model costs main-model tokens and busts its prompt
@@ -323,11 +282,10 @@ export interface UnifiedConfig {
   subagentMemory: SubagentMemoryMode;
   /** Writes debug JSONL to agent directory. */
   debugLog: boolean;
-  /** Show the blackhole footer status bar (token gauges + worker events). */
+  /** Show the blackhole footer status bar (checkpoint/context gauges + observer events). */
   statusBar: boolean;
-  /** Show routine observer/reflector/dropper progress toasts. Warnings,
-   *  errors, model fallback/unavailability and compaction notices are
-   *  unaffected. */
+  /** Show routine checkpoint-observer progress toasts. Warnings, errors, model
+   *  fallback/unavailability and compaction notices are unaffected. */
   showWorkerNotifications: boolean;
 }
 
@@ -361,8 +319,6 @@ export const DEFAULTS: UnifiedConfig = {
   observerToolResultMaxChars: 10_000,
   checkpointSummaryMaxTokens: 0,
 
-  observeAfterTokens: 15_000,
-  reflectAfterTokens: 25_000,
   // The legacy fixed default (81000) is gone: the composed threshold uses the
   // built-in "default" preset curve when no numeric knob is configured
   // (spec D3). An explicit compactAfterTokens is an absolute cap composed with
@@ -379,19 +335,14 @@ export const DEFAULTS: UnifiedConfig = {
   compactAfterRatio: undefined,
   compactReserveTokens: undefined,
   compactAfterPreset: "default",
+
+  // Legacy ledger rendering compatibility for historical om.* records.
   observationsPoolMaxTokens: 20_000,
   reflectionsPoolMaxTokens: 8_000,
-  observeOnShutdown: false,
   fullFoldAlways: true,
   reflectionTimestamps: true,
   reflectionSupersedes: false,
-  observationsPoolTargetTokens: 10_000,
-  reflectorInputMaxTokens: 80_000,
-  dropperInputMaxTokens: 80_000,
-  dropperPressureThreshold: 0.7,
-  dropperPoolFullnessThreshold: 0.1,
-  observerChunkMaxTokens: 40_000,
-  observerPreambleMaxTokens: 0,
+
   agentMaxTurns: 16,
   // Optional knobs must still be DEFAULTS members (as undefined) or
   // ConfigManager.save() — which diffs against Object.keys(DEFAULTS) —
@@ -711,7 +662,6 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     c.reflectionTimestamps = raw.reflectionTimestamps;
   if (typeof raw.reflectionSupersedes === "boolean")
     c.reflectionSupersedes = raw.reflectionSupersedes;
-  if (typeof raw.observeOnShutdown === "boolean") c.observeOnShutdown = raw.observeOnShutdown;
   if (typeof raw.fullFoldAlways === "boolean") c.fullFoldAlways = raw.fullFoldAlways;
   if (typeof raw.showPreCompactionMessage === "boolean")
     c.showPreCompactionMessage = raw.showPreCompactionMessage;
@@ -721,19 +671,12 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     c.showWorkerNotifications = raw.showWorkerNotifications;
 
   // Numeric fields — use nonNegativeInt for keys where 0 is meaningful
-  // (observerPreambleMaxTokens 0 = auto, retainedToolOutputMaxTokens 0 = disabled)
+  // (retainedToolOutputMaxTokens 0 = disabled)
   const numKeys = [
-    "observeAfterTokens",
-    "reflectAfterTokens",
     "retainedToolOutputMaxTokens",
     "recallResponseMaxChars",
     "observationsPoolMaxTokens",
     "reflectionsPoolMaxTokens",
-    "observationsPoolTargetTokens",
-    "reflectorInputMaxTokens",
-    "dropperInputMaxTokens",
-    "observerChunkMaxTokens",
-    "observerPreambleMaxTokens",
     "agentMaxTurns",
     "providerIdleTimeoutMs",
     "idleCompactionAfterMs",
@@ -742,32 +685,12 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     "checkpointSummaryMaxTokens",
   ] as const;
 
-  // dropperPressureThreshold: fractional, must be in (0, 1]
-  if (
-    typeof raw.dropperPressureThreshold === "number" &&
-    Number.isFinite(raw.dropperPressureThreshold) &&
-    raw.dropperPressureThreshold > 0 &&
-    raw.dropperPressureThreshold <= 1
-  ) {
-    c.dropperPressureThreshold = raw.dropperPressureThreshold;
-  }
-  // dropperPoolFullnessThreshold: fractional, must be in (0, 1]
-  if (
-    typeof raw.dropperPoolFullnessThreshold === "number" &&
-    Number.isFinite(raw.dropperPoolFullnessThreshold) &&
-    raw.dropperPoolFullnessThreshold > 0 &&
-    raw.dropperPoolFullnessThreshold <= 1
-  ) {
-    c.dropperPoolFullnessThreshold = raw.dropperPoolFullnessThreshold;
-  }
   for (const k of THRESHOLD_BLUNT_KEYS) {
     if (raw[k] !== undefined) (c as Record<string, unknown>)[k] = raw[k];
   }
   for (const k of numKeys) {
-    // observerPreambleMaxTokens and timeout fields accept 0 (disabled/inherit);
-    // everything else must be > 0.
+    // Timeout/budget fields accept 0 (disabled/inherit); everything else must be > 0.
     const validator =
-      k === "observerPreambleMaxTokens" ||
       k === "providerIdleTimeoutMs" ||
       k === "retainedToolOutputMaxTokens" || // 0 = disabled (opt-in)
       k === "recallResponseMaxChars" || // 0 = unbounded (opt-out)
@@ -798,18 +721,10 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
   if (model) c.model = model;
   const obsModel = parseModel(raw.observerModel);
   if (obsModel) c.observerModel = obsModel;
-  const refModel = parseModel(raw.reflectorModel);
-  if (refModel) c.reflectorModel = refModel;
-  const dropModel = parseModel(raw.dropperModel);
-  if (dropModel) c.dropperModel = dropModel;
 
   // Fallback model arrays
   const obsFallback = parseModelArray(raw.observerFallbackModels);
   if (obsFallback) c.observerFallbackModels = obsFallback;
-  const refFallback = parseModelArray(raw.reflectorFallbackModels);
-  if (refFallback) c.reflectorFallbackModels = refFallback;
-  const dropFallback = parseModelArray(raw.dropperFallbackModels);
-  if (dropFallback) c.dropperFallbackModels = dropFallback;
 
   return c;
 }
@@ -1012,23 +927,6 @@ export function loadUnifiedConfig(cwd: string, onWarn?: WarnFn): UnifiedConfig {
     // shape is exactly the Record<string, unknown> applyEnvOverrides expects.
     DEFAULTS as unknown as Record<string, unknown>,
   );
-
-  // Cross-key guard: a trigger threshold above the per-batch cap means no
-  // single batch can hold a trigger-worth of content, so every observation
-  // pass runs as multiple capped+drained batches. That combination is
-  // loss-free after the F1 drain — warn so the user knows, but never clamp
-  // their threshold (work_docs/plan-observer-coverage-completion.md, Tier 1).
-  // Skipped when memory is off: the observer never runs, so the pair is moot.
-  if (withEnv.memory !== false && withEnv.observeAfterTokens > withEnv.observerChunkMaxTokens) {
-    const msg =
-      `blackhole: observeAfterTokens (${withEnv.observeAfterTokens}) exceeds ` +
-      `observerChunkMaxTokens (${withEnv.observerChunkMaxTokens}); the observer ` +
-      `cannot see a full trigger's worth of content in one batch, so each ` +
-      `observation pass runs in multiple batches. Raise observerChunkMaxTokens ` +
-      `or lower observeAfterTokens if a single batch was intended.`;
-    if (onWarn) onWarn(msg);
-    else console.warn(msg);
-  }
 
   // Legacy-81000 note: file residue never reaches this point — parseConfig
   // already ran it through normalizeThresholdKnobs, which drops a file-level

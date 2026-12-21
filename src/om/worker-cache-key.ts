@@ -7,9 +7,9 @@
  * Anthropic/OpenRouter-style adapters — without it, each worker request starts
  * with no hint that the stage's byte-identical system prompt was seen before.
  *
- * The key is scoped per stage because observer, reflector and dropper build
- * structurally different prompt prefixes, and per session because that is the
- * scope in which one stage's prefix repeats. Attribution headers (OpenCode
+ * The key is scoped per stage because future stages may build structurally
+ * different prompt prefixes, and per session because that is the scope in
+ * which one stage's prefix repeats. Attribution headers (OpenCode
  * `x-opencode-session`) keep using the raw session id: stages pre-merge them
  * via `withProviderAttributionHeaders`, which wins over the derived value.
  *
@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 
-export type WorkerCacheStage = "observer" | "reflector" | "dropper";
+export type WorkerCacheStage = "observer";
 
 /**
  * OpenAI's `prompt_cache_key` limit. pi-ai truncates longer keys from the tail

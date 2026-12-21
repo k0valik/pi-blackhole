@@ -5,8 +5,8 @@
  * agent loop forwards it to the provider as `Context.systemPrompt`; a
  * `system`-role entry in `messages` is ignored there. Pi 0.87 removed the field
  * and carries the prompt as a leading transcript system message instead.
- * Emitting the wrong carrier silently drops the system prompt, so the observer,
- * reflector, and dropper must not hardcode either one. The host's carrier is
+ * Emitting the wrong carrier silently drops the system prompt, so the
+ * checkpoint observer must not hardcode either one. The host's carrier is
  * probed by capability (`createInitialSystemMessage`, added in 0.87), never by
  * version, so this keeps working without an allowlist.
  *

@@ -1,16 +1,13 @@
 /**
- * Consolidation pipeline — stale-runtime append protection (PR #58).
+ * Runtime stale-generation guards (PR #58).
  *
- * Tests that the consolidation pipeline rejects appends and aborts stages
- * when the session changes mid-pipeline or the runtime is disposed.
- *
- * These tests verify the Runtime generation lifecycle and integration
- * with the consolidation pipeline.
+ * Tests that observer work cannot commit against a stale generation after
+ * a session change or runtime disposal.
  */
 import { describe, test, expect } from "vitest";
 import { Runtime } from "../src/om/runtime.js";
 
-describe("Consolidation pipeline — stale runtime guards", () => {
+describe("Runtime — stale runtime guards", () => {
   test("S1: appendEntry guard — stale generation rejects append", () => {
     /**
      * This tests the appendEntry guard that PR #58 adds.
@@ -32,7 +29,7 @@ describe("Consolidation pipeline — stale runtime guards", () => {
     expect(genA.signal.aborted).toBe(true);
   });
 
-  test("S2: makeModelResolver respects AbortSignal — returns undefined after abort", async () => {
+  test("S2: session change aborts the captured generation signal", async () => {
     /**
      * BUG: Without the guard, makeModelResolver ignores the AbortSignal.
      * After the session changes, the resolver still returns a model from
@@ -69,18 +66,18 @@ describe("Consolidation pipeline — stale runtime guards", () => {
     // Capture generations at different pipeline points
     const observerGen = runtime.captureGeneration("session-a");
     runtime.startSession("session-a"); // same session, no increment
-    const reflectorGen = runtime.captureGeneration("session-a");
+    const secondGen = runtime.captureGeneration("session-a");
 
     // User switches to a different session
     runtime.startSession("session-b");
 
     // All captures from session-a should be stale
     expect(runtime.isGenerationActive(observerGen)).toBe(false);
-    expect(runtime.isGenerationActive(reflectorGen)).toBe(false);
+    expect(runtime.isGenerationActive(secondGen)).toBe(false);
 
     // New capture should work
-    const dropperGen = runtime.captureGeneration("session-b");
-    expect(runtime.isGenerationActive(dropperGen)).toBe(true);
+    const nextSessionGen = runtime.captureGeneration("session-b");
+    expect(runtime.isGenerationActive(nextSessionGen)).toBe(true);
   });
 
   test("S4: dispose invalidates all in-flight work", () => {
@@ -124,7 +121,7 @@ describe("Consolidation pipeline — stale runtime guards", () => {
     // The pipeline should have aborted before doing any work
   });
 
-  test("S6: makeModelResolver — stale capture after resolveModel returns", async () => {
+  test("S6: stale generation remains invalid even when resolveModel returns", async () => {
     /**
      * BUG: makeModelResolver calls resolveModel, gets a model, then
      * uses it even though the session changed during the async call.
@@ -169,7 +166,7 @@ describe("Consolidation pipeline — stale runtime guards", () => {
   });
 });
 
-describe("Consolidation ctx session identity", () => {
+describe("Runtime context session identity", () => {
   test("CI1: ctx.sessionManager.getSessionId() identifies the session", () => {
     /**
      * BUG: Without session identity tracking, we can't detect session
@@ -179,7 +176,7 @@ describe("Consolidation ctx session identity", () => {
      * and is passed to captureGeneration(). isGenerationActive() compares
      * the captured identity against the current session.
      */
-    const ctx: ConsolidationCtx = {
+    const ctx = {
       cwd: "/tmp",
       hasUI: true,
       ui: { notify: vi.fn() },

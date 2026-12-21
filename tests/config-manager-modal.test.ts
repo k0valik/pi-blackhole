@@ -27,7 +27,6 @@ const testDir = join(tmpdir(), `pi-blackhole-modal-test-${Date.now()}`);
 const DEFAULTS = {
   compaction: "auto",
   compactAfterTokens: 81_000,
-  observeAfterTokens: 15_000,
   memory: true,
 } as const;
 
@@ -592,6 +591,9 @@ it("reflection row is keyboard-editable and readable at narrow/normal/wide width
   const filtered = body.render(40).join("\n");
   expect(filtered).toContain("recall");
   snapshots.push(`FILTERED WIDTH 40\n${filtered}`);
+  // Filtering lists both output-cap rows; select the reflection row explicitly.
+  body.handleInput?.("\x1b[B");
+  changes.mockClear();
   body.handleInput?.("\x1b[C");
   expect(changes).toHaveBeenCalledWith("reflectionsPoolMaxTokens", 9000, expect.anything());
   const { writeFileSync } = await import("node:fs");

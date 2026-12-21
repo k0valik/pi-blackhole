@@ -3,11 +3,10 @@
  *
  * Every worker request hands its key to `streamSimple` as `sessionId`, which
  * pi-ai turns into OpenAI `prompt_cache_key` / Anthropic + OpenRouter
- * session-affinity headers. The key is scoped per stage (the three workers
- * build structurally different prompt prefixes) and per session (the scope in
- * which a stage's prefix repeats), stays within OpenAI's 64-character limit
- * without losing the session-distinguishing tail, and is absent when the
- * session has no id.
+ * session-affinity headers. The key is scoped per worker stage and per session
+ * (the scope in which a stage's prefix repeats), stays within OpenAI's
+ * 64-character limit without losing the session-distinguishing tail, and is
+ * absent when the session has no id.
  */
 import { describe, expect, test } from "vitest";
 
@@ -18,8 +17,6 @@ const SESSION_ID = "01a1cbb9-f19f-7030-8fba-1a7aced18b15";
 describe("workerCacheKey", () => {
   test("scopes the session id by worker stage", () => {
     expect(workerCacheKey("observer", SESSION_ID)).toBe(`om:observer:${SESSION_ID}`);
-    expect(workerCacheKey("reflector", SESSION_ID)).toBe(`om:reflector:${SESSION_ID}`);
-    expect(workerCacheKey("dropper", SESSION_ID)).toBe(`om:dropper:${SESSION_ID}`);
   });
 
   test("is stable for the same stage and session", () => {
@@ -37,20 +34,20 @@ describe("workerCacheKey", () => {
   });
 
   test("keeps short session ids readable instead of hashing them", () => {
-    expect(workerCacheKey("dropper", "abc")).toBe("om:dropper:abc");
+    expect(workerCacheKey("observer", "abc")).toBe("om:observer:abc");
   });
 
   test("keeps a key that exactly fills OpenAI's 64-character limit readable", () => {
-    const prefix = "om:dropper:";
+    const prefix = "om:observer:";
     const exactly = "x".repeat(64 - prefix.length);
 
-    expect(workerCacheKey("dropper", exactly)).toBe(prefix + exactly);
+    expect(workerCacheKey("observer", exactly)).toBe(prefix + exactly);
   });
 
   test("hashes an over-long session id instead of truncating its distinguishing tail", () => {
-    const prefix = "om:reflector:";
+    const prefix = "om:observer:";
     const overLong = "x".repeat(64 - prefix.length + 1);
-    const key = workerCacheKey("reflector", overLong);
+    const key = workerCacheKey("observer", overLong);
 
     if (key === undefined) throw new Error("expected a cache key");
     expect(key.length).toBeLessThanOrEqual(64);
@@ -61,18 +58,17 @@ describe("workerCacheKey", () => {
   test("keeps near-identical long session ids distinct", () => {
     const longA = "session-".repeat(20) + "a";
     const longB = "session-".repeat(20) + "b";
-    const keyA = workerCacheKey("reflector", longA);
-    const keyB = workerCacheKey("reflector", longB);
+    const keyA = workerCacheKey("observer", longA);
+    const keyB = workerCacheKey("observer", longB);
 
     if (keyA === undefined || keyB === undefined) throw new Error("expected cache keys");
     expect(keyA).not.toBe(keyB);
-    expect(workerCacheKey("reflector", longA)).toBe(keyA);
+    expect(workerCacheKey("observer", longA)).toBe(keyA);
   });
 
-  test("is deterministic across over-long ids and stages", () => {
+  test("is deterministic across over-long ids", () => {
     const long = "s".repeat(200);
 
-    expect(workerCacheKey("observer", long)).not.toBe(workerCacheKey("reflector", long));
     expect(workerCacheKey("observer", long)).toBe(workerCacheKey("observer", long));
   });
 });

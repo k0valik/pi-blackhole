@@ -80,10 +80,6 @@ function captureFullSystem(config: PermutationConfig) {
       model: undefined as any,
       observerModel: undefined as any,
       observerFallbackModels: [] as any[],
-      reflectorModel: undefined as any,
-      reflectorFallbackModels: [] as any[],
-      dropperModel: undefined as any,
-      dropperFallbackModels: [] as any[],
       // New config keys (undefined → legacy path)
       compaction: config.compaction,
       compactionEngine: config.compactionEngine,

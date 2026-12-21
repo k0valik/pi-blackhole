@@ -1,6 +1,6 @@
 /** Hard elapsed deadlines for one background worker/model attempt. */
 
-export type WorkerStage = "observer" | "reflector" | "dropper";
+export type WorkerStage = "observer";
 
 /** A retryable failure that tells consolidation to cool down the model and try its fallback. */
 export class WorkerAttemptTimeoutError extends Error {

@@ -71,7 +71,7 @@ describe("thinking-only model entries", () => {
     expect(config.observerModel?.id).toBeUndefined();
   });
 
-  it("parses thinking-only for all three stages", async () => {
+  it("ignores removed legacy stage model entries", async () => {
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
     writeConfig({
       observerModel: { thinking: "low" },
@@ -80,8 +80,8 @@ describe("thinking-only model entries", () => {
     });
     const config = loadUnifiedConfig(testDir);
     expect(config.observerModel?.thinking).toBe("low");
-    expect(config.reflectorModel?.thinking).toBe("medium");
-    expect(config.dropperModel?.thinking).toBe("off");
+    expect((config as any).reflectorModel).toBeUndefined();
+    expect((config as any).dropperModel).toBeUndefined();
   });
 
   it("rejects half-present identity even with valid thinking", async () => {

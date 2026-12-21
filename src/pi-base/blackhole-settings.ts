@@ -210,7 +210,7 @@ export const config = new ConfigManager<UnifiedConfig>({
       key: "memory",
       type: "boolean",
       label: "Observational memory",
-      description: "Enable OM workers (observer, reflector, dropper) and content injection",
+      description: "Enable checkpoint observational memory (observer + handoff injection)",
       value: cfg.memory,
       valueDescriptions: {
         on: "Active — OM workers + content injection enabled",
@@ -235,38 +235,18 @@ export const config = new ConfigManager<UnifiedConfig>({
       type: "boolean",
       label: "Session model fallback",
       description:
-        "on=fall back to the main coding model when all OM models fail (costs main-model tokens and busts its prompt cache); off (default)=skip the stage instead",
+        "on=fall back to the main coding model when the observer model fails (costs main-model tokens and busts its prompt cache); off (default)=skip the observer instead",
       // DEFAULTS is the single source of truth for this default; the trailing
       // literal only exists because the optional interface field widens
       // DEFAULTS.sessionFallback to boolean|undefined for the compiler.
       value: cfg.sessionFallback ?? DEFAULTS.sessionFallback ?? false,
     },
     {
-      key: "observeAfterTokens",
-      type: "number",
-      label: "Observer threshold",
-      description: "Tokens accumulated since last observer run before triggering next observe",
-      value: cfg.observeAfterTokens,
-      min: 1_000,
-      max: 200_000,
-      step: 1_000,
-    },
-    {
-      key: "reflectAfterTokens",
-      type: "number",
-      label: "Reflect + dropper threshold",
-      description: "Tokens accumulated since last reflect before triggering reflector and dropper",
-      value: cfg.reflectAfterTokens,
-      min: 1_000,
-      max: 200_000,
-      step: 1_000,
-    },
-    {
       key: "observationsPoolMaxTokens",
       type: "number",
-      label: "Observation pool max",
+      label: "Observation output max",
       description:
-        "Full-fold pressure and max estimated rendered observation-line tokens in compaction output",
+        "Historical ledger rendering only: full-fold pressure and max rendered observation-line tokens in compaction output. Full source records remain available through recall.",
       value: cfg.observationsPoolMaxTokens,
       min: 1_000,
       max: 200_000,
@@ -277,83 +257,11 @@ export const config = new ConfigManager<UnifiedConfig>({
       type: "number",
       label: "Reflection output max",
       description:
-        "Max estimated rendered reflection-line tokens in compaction output. 0 disables the cap. Full source records remain available through recall.",
+        "Historical ledger rendering only: max rendered reflection-line tokens in compaction output. 0 disables the cap. Full source records remain available through recall.",
       value: cfg.reflectionsPoolMaxTokens,
       min: 0,
       max: 200_000,
       step: 1_000,
-    },
-    {
-      key: "observationsPoolTargetTokens",
-      type: "number",
-      label: "Observation pool target",
-      description: "Target tokens after dropper prunes (defaults to half of pool max)",
-      value: cfg.observationsPoolTargetTokens,
-      min: 500,
-      max: 200_000,
-      step: 500,
-    },
-    {
-      key: "reflectorInputMaxTokens",
-      type: "number",
-      label: "Reflector input max",
-      description: "Max prompt tokens for reflector model input (rolling window cap)",
-      value: cfg.reflectorInputMaxTokens,
-      min: 1_000,
-      max: 500_000,
-      step: 1_000,
-    },
-    {
-      key: "dropperInputMaxTokens",
-      type: "number",
-      label: "Dropper input max",
-      description: "Max prompt tokens for dropper model input (rolling window cap)",
-      value: cfg.dropperInputMaxTokens,
-      min: 1_000,
-      max: 500_000,
-      step: 1_000,
-    },
-    {
-      key: "observerChunkMaxTokens",
-      type: "number",
-      label: "Observer chunk max",
-      description: "Max source entry tokens sent to observer per chunk",
-      value: cfg.observerChunkMaxTokens,
-      min: 1_000,
-      max: 200_000,
-      step: 1_000,
-    },
-    {
-      key: "observerPreambleMaxTokens",
-      type: "number",
-      label: "Observer preamble max",
-      description: "Preamble budget in manual compaction mode (0=auto-compute 30% of chunk)",
-      value: cfg.observerPreambleMaxTokens,
-      min: 0,
-      max: 100_000,
-      step: 500,
-    },
-    {
-      key: "dropperPressureThreshold",
-      type: "number",
-      label: "Dropper pressure threshold",
-      description:
-        "Fraction of observationsPoolMaxTokens that triggers pressure-driven dropper (1 disables)",
-      value: cfg.dropperPressureThreshold,
-      min: 0.01,
-      max: 1,
-      step: 0.01,
-    },
-    {
-      key: "dropperPoolFullnessThreshold",
-      type: "number",
-      label: "Dropper pool fullness threshold",
-      description:
-        "Min observation-pool fullness (fraction of pool max) before the dropper runs (0-1, default 0.10)",
-      value: cfg.dropperPoolFullnessThreshold,
-      min: 0.01,
-      max: 1,
-      step: 0.01,
     },
     {
       key: "agentMaxTurns",
@@ -405,34 +313,27 @@ export const config = new ConfigManager<UnifiedConfig>({
       step: 1000,
     },
     {
-      key: "observeOnShutdown",
-      type: "boolean",
-      label: "Observe on shutdown",
-      description: "Observe unprocessed session tail once before exit (up to 20 seconds)",
-      value: cfg.observeOnShutdown ?? false,
-    },
-    {
       key: "fullFoldAlways",
       type: "boolean",
-      label: "Preserve OM on first compaction",
+      label: "Legacy preserve OM on first compaction",
       description:
-        "When true, early reflections/drops survive the first compaction in a fresh session",
+        "Historical ledger rendering only: when true, early legacy reflections/drops survive the first compaction in a fresh session",
       value: cfg.fullFoldAlways,
     },
 
     {
       key: "reflectionTimestamps",
       type: "boolean",
-      label: "Reflection timestamps",
-      description: "Show evidence timestamps on reflection lines",
+      label: "Legacy reflection timestamps",
+      description: "Historical ledger rendering only: show evidence timestamps on reflection lines",
       value: cfg.reflectionTimestamps,
     },
     {
       key: "reflectionSupersedes",
       type: "boolean",
-      label: "Reflection supersedes notes",
+      label: "Legacy reflection supersedes notes",
       description:
-        "Reflections may replace earlier ones; replaced reflections are retired from compaction output",
+        "Historical ledger rendering only: replace earlier reflections and retire superseded ones from compaction output",
       value: cfg.reflectionSupersedes,
     },
 
@@ -441,7 +342,7 @@ export const config = new ConfigManager<UnifiedConfig>({
       key: "statusBar",
       type: "boolean",
       label: "Footer status bar",
-      description: "Show token gauges (O/P/X) and worker events in the footer",
+      description: "Show checkpoint/context gauges (O/S/X) and observer events in the footer",
       value: cfg.statusBar,
     },
     {
@@ -449,10 +350,10 @@ export const config = new ConfigManager<UnifiedConfig>({
       type: "boolean",
       label: "Worker notifications",
       description:
-        "Show routine observer/reflector/dropper progress toasts; warnings, errors and compaction notices always show",
+        "Show routine checkpoint-observer progress toasts; warnings, errors and compaction notices always show",
       value: cfg.showWorkerNotifications,
       valueDescriptions: {
-        on: "On — routine worker progress toasts shown",
+        on: "On — routine observer progress toasts shown",
         off: "Off — quiet; warnings/errors only",
       },
     },
@@ -603,23 +504,16 @@ export const config = new ConfigManager<UnifiedConfig>({
 
     // ── Numeric field validation ──
     const REQUIRED_NUMERIC_KEYS: readonly (keyof UnifiedConfig)[] = [
-      "observeAfterTokens",
-      "reflectAfterTokens",
       "retainedToolOutputMaxTokens",
       "observationsPoolMaxTokens",
       "reflectionsPoolMaxTokens",
-      "observationsPoolTargetTokens",
-      "reflectorInputMaxTokens",
-      "dropperInputMaxTokens",
-      "observerChunkMaxTokens",
-      "observerPreambleMaxTokens",
       "agentMaxTurns",
     ];
     for (const k of REQUIRED_NUMERIC_KEYS) {
       // SAFETY: merged is a plain config object; indexing by dynamic key needs
       // the Record view to read/write numeric fields uniformly.
       const v = (merged as unknown as Record<string, unknown>)[k];
-      const minVal = k === "observerPreambleMaxTokens" || k === "reflectionsPoolMaxTokens" ? 0 : 1;
+      const minVal = k === "reflectionsPoolMaxTokens" ? 0 : 1;
       if (
         typeof v !== "number" ||
         !Number.isFinite(v) ||
@@ -631,26 +525,6 @@ export const config = new ConfigManager<UnifiedConfig>({
         // for keys in REQUIRED_NUMERIC_KEYS.
         (merged as unknown as Record<string, unknown>)[k] = DEFAULTS[k];
       }
-    }
-
-    // dropperPressureThreshold — must be in (0, 1]
-    const dpt = merged.dropperPressureThreshold;
-    if (typeof dpt !== "number" || !Number.isFinite(dpt) || dpt <= 0 || dpt > 1) {
-      merged.dropperPressureThreshold = DEFAULTS.dropperPressureThreshold;
-    }
-
-    // dropperPoolFullnessThreshold — must be in (0, 1]
-    const dpf = merged.dropperPoolFullnessThreshold;
-    if (typeof dpf !== "number" || !Number.isFinite(dpf) || dpf <= 0 || dpf > 1) {
-      merged.dropperPoolFullnessThreshold = DEFAULTS.dropperPoolFullnessThreshold;
-    }
-
-    // observationsPoolTargetTokens — must be < max
-    if (
-      merged.observationsPoolTargetTokens === undefined ||
-      merged.observationsPoolTargetTokens >= merged.observationsPoolMaxTokens
-    ) {
-      merged.observationsPoolTargetTokens = Math.floor(merged.observationsPoolMaxTokens / 2);
     }
 
     return merged;

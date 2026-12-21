@@ -9,10 +9,10 @@
  * advance the coverage cursor over work that never happened.
  *
  * `completedByTool`: the run ended through a mechanism the stage already
- * reports itself — for the observer/reflector the `complete=true` close
- * (`closedByCompleteBatch`), for any worker the turn cap cutting the run on a
- * tool-work turn (`turnCap.exhausted`), which the guards below surface through
- * their own `turn cap exhausted` message. Only `toolUse` gets that exemption:
+ * reports itself — for the checkpoint observer, the `complete=true` close
+ * (`closedByCompleteBatch`) or the turn cap cutting the run on a tool-work
+ * turn (`turnCap.exhausted`) — which the guards below surface through their
+ * own `turn cap exhausted` message. Only `toolUse` gets that exemption:
  * an `error`/`length` trailing a close stays visible to the caller as
  * `errorAfterClose`, and a hard-exit reason can never coincide with the cap
  * (turn-cap.ts never counts `error`/`aborted` turns, and a capped turn with no

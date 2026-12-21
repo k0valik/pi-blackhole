@@ -4,7 +4,7 @@
 
 `/blackhole` replaces Pi's LLM-based `/compact` with a deterministic structural summary plus a rolling checkpointed handoff. A structured background checkpoint observer runs as separate billed model calls to maintain canonical state, next actions, constraints, decisions/rationale, and rejected approaches across 4–5+ compactions; the main agent can also submit its own handoff through `self_compact`. Per-worker model fallback chains with persisted cooldowns. One JSON file to configure it all.
 
-> **Branch note:** this branch is actively developing **checkpointed compaction** (observer checkpoints, `self_compact`, forward-looking handoff assembly, composed context accounting, opt-in idle/cache-aware compaction). The older Observer → Reflector → Dropper pipeline is still present in the tree for historical ledger/recall compatibility and tests but is not registered as the active production pipeline. See [`docs/observational-memory.md`](docs/observational-memory.md) and [`work_docs/plan-checkpointed-compaction-rework.md`](work_docs/plan-checkpointed-compaction-rework.md).
+> **Branch note:** this branch is actively developing **checkpointed compaction** (observer checkpoints, `self_compact`, forward-looking handoff assembly, composed context accounting, opt-in idle/cache-aware compaction). The dormant Observer → Reflector → Dropper worker runtime and pending-file writers were removed; the historical ledger remains readable for recall/export compatibility. See [`docs/observational-memory.md`](docs/observational-memory.md) and [`work_docs/plan-checkpointed-compaction-rework.md`](work_docs/plan-checkpointed-compaction-rework.md).
 
 > **A note from the maintainer: this is experimental.**
 >
@@ -83,12 +83,12 @@ Blackhole also preserves confirmed answers from several common question-tool res
 | `/blackhole`                     | Manual compact — runs a due observer checkpoint, renders the deterministic/checkpoint summary, then sends a post-compaction continuation steer (or supplied follow-up prompt)                                                                                   |
 | `/blackhole settings`            | Open the configuration overlay _(Alias: `/blackhole configure`)_                                                                                                                                                                                                |
 | `/blackhole changelog`           | Open the in-app changelog viewer                                                                                                                                                                                                                                |
-| `/blackhole cleanup`             | Remove orphaned pending files                                                                                                                                                                                                                                   |
+| `/blackhole cleanup`             | Remove orphaned historical pending files                                                                                                                                                                                                                        |
 | `/blackhole om-off`              | Disable observational memory                                                                                                                                                                                                                                    |
 | `/blackhole om-on`               | Enable observational memory                                                                                                                                                                                                                                     |
-| `/blackhole-memory`              | Memory pipeline status & token counters _(Same as `/blackhole-memory status`)_                                                                                                                                                                                  |
-| `/blackhole-memory view`         | Show visible observations and reflections (after compaction trimming), copied to clipboard                                                                                                                                                                      |
-| `/blackhole-memory full`         | Show **all** recorded memory (including dropped observations), copied to clipboard                                                                                                                                                                              |
+| `/blackhole-memory`              | Checkpoint/context status; historical legacy ledger counts when present _(Same as `/blackhole-memory status`)_                                                                                                                                                  |
+| `/blackhole-memory view`         | Show historical visible observations and reflections (legacy ledger compatibility), copied to clipboard                                                                                                                                                         |
+| `/blackhole-memory full`         | Show **all** historical recorded observations and reflections (including dropped observations), copied to clipboard                                                                                                                                             |
 | `/blackhole-recall <refs/query>` | Search session history or open refs. Supports `#N`, `#N-M`, `#N:path`/`#N:text`, `mN`, 12-hex memory/checkpoint record ids, `source:file`, `page:N`, regex _(Same implementation as the agent `recall` tool)_                                                   |
 | `/blackhole-export`              | Export distilled project memory (observations/reflections across past sessions + pending buffers) to import-ready markdown _(Options: `out:<path>.md` `days:<N>` `mode:distilled\|timeline` — e.g. `days:7 mode:timeline` for the recent chronological stream)_ |
 
@@ -131,16 +131,16 @@ Search pages hold 5 hits; refs-only pages hold 10 items and cap inline bodies (1
 
 Two modes, one shared goal: keep your agent's context sharp without manual housekeeping. (`compaction: "off"` is a third escape hatch that hands everything back to Pi.)
 
-|                             | Auto (default)                                                         | Manual (`compaction: "manual"`)                  | Off (`compaction: "off"`)                                  |
-| --------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------- |
-| Workers run?                | Yes                                                                    | Yes                                              | Yes (unless `memory: false`)                               |
-| Observations go to          | Conversation markers (invisible in TUI)                                | Per-session disk buffers                         | Conversation markers                                       |
-| Auto-compact on `agent_end` | Yes — fires at the auto-compaction threshold (preset curve by default) | No                                               | No (Pi handles it)                                         |
-| `/compact` (Pi built-in)    | Replaced by blackhole                                                  | Pi handles                                       | Pi handles                                                 |
-| `/blackhole`                | Optional                                                               | **Required** to flush + compact                  | Optional, but works                                        |
-| Use case                    | "Install and forget"                                                   | "I want to control when context gets compressed" | "Let Pi handle it, but I want `/blackhole` when I need it" |
+|                           | Auto (default)                                   | Manual (`compaction: "manual"`)                  | Off (`compaction: "off"`)                                         |
+| ------------------------- | ------------------------------------------------ | ------------------------------------------------ | ----------------------------------------------------------------- |
+| Checkpoint observer run?  | Yes (at threshold fractions / observer budget)   | Only on `/blackhole` when a checkpoint is due    | No auto checkpoints; `/blackhole` runs due observer if applicable |
+| Checkpoints stored in     | Branch custom entries (`om.checkpoint.recorded`) | Branch custom entries                            | Branch custom entries                                             |
+| Auto-compact on threshold | Yes — composed auto-compaction threshold         | No                                               | No (Pi handles it)                                                |
+| `/compact` (Pi built-in)  | Replaced by blackhole                            | Pi handles                                       | Pi handles                                                        |
+| `/blackhole`              | Manual compact using checkpoints/VCC fallback    | **Required** to compact                          | Optional, but works                                               |
+| Use case                  | "Install and forget"                             | "I want to control when context gets compressed" | "Let Pi handle it, but I want `/blackhole` when I need it"        |
 
-Manual mode is the maintainer's daily driver: workers still run, but observations accumulate in `<sessionId>-pending.json` files instead of cluttering the conversation. `/blackhole` flushes the buffer, runs algorithmic compaction, and injects durable reflections in one shot.
+Manual mode uses the same checkpoint pipeline: `/blackhole` runs a due observer checkpoint when needed, compacts immediately from available checkpoints (or the deterministic VCC fallback), then continues the agent after completion. Old `<sessionId>-pending.json` buffers from previous versions are still read for migration: `/blackhole` flushes them to the branch before compacting, and `/blackhole-export` includes them. No new pending or cursor files are written.
 
 `compaction: "off"` + `memory: false` (or `PI_BLACKHOLE_PASSIVE=true`) completely disables all background workers and blackhole's auto-compaction — useful for debugging or comparing against Pi's native path. Explicit `/blackhole` still works in this mode.
 
@@ -171,28 +171,26 @@ Compaction records `om.preserveSourceHistory` as continuity intent, not observed
 
 ## How it works
 
-When `/blackhole` fires (manually or via the auto-trigger), two things happen in one shot:
+When `/blackhole` fires (manually or via the auto-trigger):
 
-1. **The vcc pipeline** analyzes the transcript tail and produces a structured summary: session goal, file changes, commits, outstanding blockers, user preferences, and a rolling brief transcript. Deterministic — same input always produces the same output.
-2. **Observational memory injection** renders accumulated observations and reflections from the session ledger and appends them below the summary.
+1. **Checkpoint assembly** renders the latest canonical checkpoint state (next actions, blockers, constraints, decisions/rationale) plus bounded checkpoint history and the deterministic appendix. If no checkpoints exist, the deterministic VCC `compile()` pipeline supplies the summary.
+2. **Historical ledger compatibility** still reads legacy `om.observations.*` / `om.reflections.*` records when present in an older session and renders their bounded projection below the summary. New sessions use checkpoints only.
 
-The agent receives a deterministic recap of recent work _plus_ durable facts from the full session history — in a single replacement block. No LLM is called for the compaction itself; on this branch the checkpoint observer is a separate, budgeted worker call when a checkpoint is due.
+The agent receives a forward-looking handoff plus deterministic repository facts in a single replacement block. No LLM is called for the compaction itself; the checkpoint observer is a separate, budgeted worker call when a checkpoint is due.
 
 ---
 
 ## Quick start config
 
-Defaults target ~128k context models and work out of the box — no tuning required. To keep costs low, set cheap models for the background workers (the only required change for most setups):
+Defaults target ~128k context models and work out of the box — no tuning required. To keep costs low, set a cheap model for the background checkpoint observer (the only required change for most setups):
 
 ```json
 {
-  "observerModel": { "provider": "openrouter", "id": "qwen/qwen3-next-80b-a3b-instruct:free" },
-  "reflectorModel": { "provider": "cerebras", "id": "gpt-oss-120b" },
-  "dropperModel": { "provider": "cerebras", "id": "gpt-oss-120b" }
+  "observerModel": { "provider": "openrouter", "id": "qwen/qwen3-next-80b-a3b-instruct:free" }
 }
 ```
 
-Fallbacks (optional): each worker tries `stageModel → stageFallbacks → base model` (skipping cooled-down models), then stops. The session model is **not** used unless you opt in with `sessionFallback: true` — worker runs on the session model add cost and bust its prompt cache, so the safe default is to configure cheap worker models (above) and leave it off. See [`docs/CONFIG.md` → Model Configuration](docs/CONFIG.md#model-configuration).
+Fallbacks (optional): the observer tries `observerModel → observerFallbackModels → base model` (skipping cooled-down models), then stops. The session model is **not** used unless you opt in with `sessionFallback: true` — observer runs on the session model add cost and bust its prompt cache, so the safe default is to configure a cheap observer model (above) and leave it off. See [`docs/CONFIG.md` → Model Configuration](docs/CONFIG.md#model-configuration).
 
 Config file: **`~/.pi/agent/pi-blackhole/pi-blackhole-config.json`**
 
@@ -234,9 +232,9 @@ compaction ──> render: Compaction #N + [Session State] + bounded
                [Checkpoint History] + [Deterministic State] + fallback
 ```
 
-The model for the checkpoint observer uses the same `observerModel` / `observerFallbackModels` / base/session fallback chain with persisted cooldowns and budgeted chunk fitting as before. `idleCompaction` is an opt-in timer (default off) that compacts deterministically after a settled run once the model's prompt-cache TTL elapses near the threshold, without an extra LLM call.
+The model for the checkpoint observer uses the `observerModel` / `observerFallbackModels` / base/session fallback chain with persisted cooldowns and budgeted chunk fitting. `idleCompaction` is an opt-in timer (default off) that compacts deterministically after a settled run once the model's prompt-cache TTL elapses near the threshold, without an extra LLM call.
 
-The legacy Observer → Reflector → Dropper worker modules remain in the tree for now for historical ledger/recall compatibility and tests, but are not registered by the extension factory. See [`docs/observational-memory.md`](docs/observational-memory.md) for the full checkpoint architecture and [`docs/CONFIG.md`](docs/CONFIG.md) for settings.
+The legacy Observer → Reflector → Dropper worker runtime and pending writers were removed; the historical ledger and read-only pending parsing remain for compatibility. See [`docs/observational-memory.md`](docs/observational-memory.md) for the full checkpoint architecture and [`docs/CONFIG.md`](docs/CONFIG.md) for settings.
 
 Subagent sessions are detected automatically and run **no OM workers or OM injection** by default (`subagentMemory: "off"`); compaction is unaffected. Set `subagentMemory: "inherit"` (or `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit`) to let children follow the main session's `memory` value. Detection is best-effort and fails open to "main session"; a manually resumed session is treated as main unless a known child signal is present, and unsupported runners can add env markers via `PI_BLACKHOLE_SUBAGENT_MARKERS`. See [`docs/CONFIG.md` → subagentMemory](docs/CONFIG.md#subagentmemory).
 
@@ -320,7 +318,7 @@ Use `recall` with an id to retrieve original context.
 | Manual flush mode (`compaction: "manual"`)  | ✓            | —      | —             | —          |
 | Memory toggle (`/blackhole om-off`)         | ✓            | —      | —             | —          |
 | Unified single-file config                  | ✓            | —      | —             | —          |
-| Per-session pending state                   | ✓            | —      | —             | —          |
+| Historical ledger read compatibility        | ✓            | ✓      | ✓             | —          |
 
 </details>
 
@@ -362,27 +360,21 @@ rm -rf ~/.pi/agent/pi-blackhole
 
 What blackhole adds and reworks on top:
 
-- **Unified configuration** — one JSON file, not two.
+- **Checkpoint history** — one JSON file, not two.
 - **Per-worker model fallback chains** with persisted cooldowns that survive Pi restarts.
-- **Manual flush mode** — `compaction: "manual"` saves observations to per-session disk buffers.
+- **Manual checkpoint compaction** — `compaction: "manual"` compacts only on `/blackhole`, using checkpoints or VCC fallback; legacy pending files are read/migrated on demand.
 - **Conflict resolution** — OM hooks into vcc's compaction, not Pi's default.
-- **Memory toggle** (`/blackhole om-off` / `/blackhole om-on`) — disable the memory layer without uninstalling.
-- **Per-session pending state** — isolated per-session JSON files, no cross-session contamination.
-- **Custom provider bridge** — consolidation agents loaded via jiti can still use provider stream functions registered by other extensions.
-- **Per-cause cooldowns** — transient network/overload failures cool for minutes, quota/config failures for the configured hours, and content refusals skip only the current stage; fallbacks are tried automatically and the 30-second retry gate prevents spam.
-- **Improved observer/reflector/dropper prompts** — each heavily customized with detailed extraction rules, relevance guidance, and error handling.
-- **OM-recall coupling** — refs and search results can surface related observations and reflections; sticky `mN` aliases make memory refs stable across compactions.
+- **Memory toggle** (`/blackhole om-off` / `/blackhole om-on`) — disable the checkpoint observer without uninstalling.
+- **Historical ledger compatibility** — old `om.*` records, sticky `mN` aliases, and pending files stay readable through recall/export/view.
+- **Custom provider bridge** — background observer agents loaded via jiti can still use provider stream functions registered by other extensions.
+- **Per-cause cooldowns** — transient network/overload failures cool for minutes, quota/config failures for the configured hours, and content refusals skip only the current cycle; fallbacks are tried automatically and the 30-second retry gate prevents spam.
+- **Structured checkpoint-observer prompt** — forward-looking handoff rules, coverage discipline, constraint supersession, and compact file/commit appendix.
+- **OM-recall coupling** — refs and search results can surface related historical observations/reflections; sticky `mN` aliases make memory refs stable across compactions.
 - **Thinking level support** — per-model `thinking` field for reasoning effort control, including `max` where supported by the provider.
 
-## Reflection evidence time
+## Historical reflection display
 
-Reflection lines show their latest supporting observation timestamp by default
-(`reflectionTimestamps: true`). Legacy reflections remain unchanged. Optional
-`reflectionSupersedes: true` adds `(supersedes <id>)` notes on new reflections and
-retires the replaced reflection from compaction output (the ledger keeps it). Both
-keys add no model calls.
-Use `PI_BLACKHOLE_REFLECTION_TIMESTAMPS` and `PI_BLACKHOLE_REFLECTION_SUPERSEDES`
-for environment overrides. Export prefers reflection evidence time but omits notes.
+Legacy `om.reflections.*` lines from older sessions still show their latest supporting observation timestamp by default (`reflectionTimestamps: true`), and optional `reflectionSupersedes: true` displays `(supersedes <id>)` notes and retires replaced legacy reflections from compaction output. These settings apply only to historical ledger rendering; the checkpoint observer uses canonical constraints with `state.supersededConstraints` instead. Neither key adds model calls. Use `PI_BLACKHOLE_REFLECTION_TIMESTAMPS` and `PI_BLACKHOLE_REFLECTION_SUPERSEDES` for environment overrides. Export prefers reflection evidence time but omits notes.
 
 ## License
 

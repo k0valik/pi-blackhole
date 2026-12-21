@@ -2,7 +2,7 @@
 
 The observational-memory layer on this branch (`feat/checkpointed-compaction`) replaces the older Observer → Reflector → Dropper pipeline with **checkpointed session-state reconstruction**. A single structured observer maintains a rolling canonical state snapshot and bounded historical deltas across compaction cycles, so decisions, constraints, rejected approaches, and the next handoff survive 4–5+ compactions without LLM re-summarization of summaries.
 
-The old three-worker implementation and its detailed contracts remain in the source tree for historical ledger/recall compatibility and tests, but `index.ts` does not register that pipeline. Current runtime behavior lives in `src/om/checkpoint/`.
+The older Observer → Reflector → Dropper worker runtime and pending writers were removed in cleanup. The historical ledger and read-only pending-file parsing remain for recall/export compatibility. Current runtime behavior lives in `src/om/checkpoint/`.
 
 > **Open follow-up design (2026-12-21):** Append-mode semantics and canonical durable decisions are planned for revision based on the 10-compaction analysis. See [`work_docs/observations-append-compaction-and-durable-decisions.md`](../work_docs/observations-append-compaction-and-durable-decisions.md).
 
@@ -114,4 +114,4 @@ For `tailBehavior: "minimal"` and `"pi-default"`, `src/core/tail-retention.ts` b
 
 ## Historical ledger compatibility
 
-The old ledger (`src/om/ledger/`), fold/projection/aliases, `/blackhole-export`, and recall read paths stay intact so existing sessions continue working. Sticky `mN` aliases derive from immutable `om.folded` details on lineage compactions; legacy records without new fields load unchanged. Checkpoint output adds new sections rather than changing VCC parsing, and before-compact fallback strips recall/OM notes before appending deterministic sections. Legacy worker modules (`consolidation.ts`, `shutdown-observe.ts`, `agents/{observer,reflector,dropper}`) are currently dormant and scheduled for review/trimming in the plan document; `prompt-budget.ts` and `source-chunking.ts` were kept/extracted because the checkpoint observer uses them.
+The old ledger (`src/om/ledger/`), fold/projection/aliases, `/blackhole-export`, and recall read paths stay intact so existing sessions continue working. Sticky `mN` aliases derive from immutable `om.folded` details on lineage compactions; legacy records without new fields load unchanged. Checkpoint output adds new sections rather than changing VCC parsing, and before-compact fallback strips recall/OM notes before appending deterministic sections. The dormant legacy worker runtime and pending writers were removed; `prompt-budget.ts`, `source-chunking.ts`, and the shared agent helpers were retained because the checkpoint observer uses them. Historical pending files remain readable (and manual `/blackhole` can still flush an old pending buffer); no new pending or cursor files are written.

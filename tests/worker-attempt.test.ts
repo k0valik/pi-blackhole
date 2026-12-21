@@ -38,7 +38,7 @@ describe("runWorkerAttempt", () => {
     vi.useFakeTimers();
     const parent = new AbortController();
 
-    const result = await runWorkerAttempt("reflector", 100, parent.signal, async () => "done");
+    const result = await runWorkerAttempt("observer", 100, parent.signal, async () => "done");
 
     expect(result).toBe("done");
   });
@@ -70,7 +70,7 @@ describe("runWorkerAttempt", () => {
     vi.useFakeTimers();
     const parent = new AbortController();
     let receivedSignal: AbortSignal | undefined;
-    const pending = runWorkerAttempt("dropper", 100, parent.signal, async (signal) => {
+    const pending = runWorkerAttempt("observer", 100, parent.signal, async (signal) => {
       receivedSignal = signal;
       return await new Promise<string>(() => {});
     });
@@ -86,7 +86,7 @@ describe("runWorkerAttempt", () => {
     vi.useFakeTimers();
     const parent = new AbortController();
     let receivedSignal: AbortSignal | undefined;
-    const pending = runWorkerAttempt("dropper", 100, parent.signal, async (signal) => {
+    const pending = runWorkerAttempt("observer", 100, parent.signal, async (signal) => {
       receivedSignal = signal;
       return await new Promise<string>(() => {});
     });

@@ -1501,6 +1501,26 @@ describe("Runtime — per-run notice collection (warning spam gate)", () => {
     expect(runtime.tryEmitInfo(true, { notify }, "Observational memory: progress")).toBe(true);
   });
 
+  it("tryEmitWorkerInfo respects showWorkerNotifications", async () => {
+    const { Runtime } = await import("../src/om/runtime.js");
+    const runtime = new Runtime();
+    const notify = vi.fn();
+
+    runtime.config.showWorkerNotifications = false;
+    expect(
+      runtime.tryEmitWorkerInfo(true, { notify }, "Observational memory: observer running"),
+    ).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+
+    runtime.config.showWorkerNotifications = true;
+    expect(
+      runtime.tryEmitWorkerInfo(true, { notify }, "Observational memory: observer running"),
+    ).toBe(true);
+    expect(notify).toHaveBeenCalledWith("Observational memory: observer running", "info");
+    // The shared info gate still allows only one routine progress toast per phase.
+    expect(runtime.tryEmitWorkerInfo(true, { notify }, "Observational memory: second")).toBe(false);
+  });
+
   it("flush drains only the summary and keeps per-run dedupe until reset", async () => {
     const { Runtime } = await import("../src/om/runtime.js");
     const runtime = new Runtime();
@@ -1546,7 +1566,7 @@ describe("Runtime — per-run notice collection (warning spam gate)", () => {
     expect(notFound).toHaveLength(1);
   });
 
-  it("emits a not-found warning once per stage, not once per run", async () => {
+  it("emits a not-found warning once per run, not once per resolution", async () => {
     writeConfig({
       observerModel: { provider: "openrouter", id: "nonexistent:free" },
       sessionFallback: false,
@@ -1565,14 +1585,19 @@ describe("Runtime — per-run notice collection (warning spam gate)", () => {
 
     runtime.consolidationPhase = "observer";
     await runtime.resolveModel(base as any);
-    runtime.consolidationPhase = "reflector";
     await runtime.resolveModel(base as any);
-
     const notFound = notify.mock.calls.filter((call) => String(call[0]).includes("not found"));
-    expect(notFound).toHaveLength(2);
+    expect(notFound).toHaveLength(1);
+
+    runtime.resetNoticeGate();
+    await runtime.resolveModel(base as any);
+    const nextRunNotFound = notify.mock.calls.filter((call) =>
+      String(call[0]).includes("not found"),
+    );
+    expect(nextRunNotFound).toHaveLength(2);
   });
 
-  it("emits a no-auth warning once per stage, not once per run", async () => {
+  it("emits a no-auth warning once per run, not once per resolution", async () => {
     writeConfig({
       observerModel: { provider: "openrouter", id: "m" },
       sessionFallback: false,
@@ -1593,11 +1618,14 @@ describe("Runtime — per-run notice collection (warning spam gate)", () => {
 
     runtime.consolidationPhase = "observer";
     await runtime.resolveModel(base as any);
-    runtime.consolidationPhase = "reflector";
     await runtime.resolveModel(base as any);
-
     const noAuth = notify.mock.calls.filter((call) => String(call[0]).includes("no auth"));
-    expect(noAuth).toHaveLength(2);
+    expect(noAuth).toHaveLength(1);
+
+    runtime.resetNoticeGate();
+    await runtime.resolveModel(base as any);
+    const nextRunNoAuth = notify.mock.calls.filter((call) => String(call[0]).includes("no auth"));
+    expect(nextRunNoAuth).toHaveLength(2);
   });
 
   it("says repeated only when a key actually repeated", async () => {

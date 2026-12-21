@@ -379,9 +379,9 @@ describe("sessionContextWindow", () => {
     expect(sessionContextWindow(model as any, config as any)).toBe(64_000);
   });
 
-  it("honors an OM stage-model (or fallback) override when provider+id match", () => {
+  it("honors an observer fallback model override when provider+id match", () => {
     const config = {
-      reflectorFallbackModels: [{ provider: "openrouter", id: "big:free", contextWindow: 32_000 }],
+      observerFallbackModels: [{ provider: "openrouter", id: "big:free", contextWindow: 32_000 }],
     };
     const model = {
       provider: "openrouter",

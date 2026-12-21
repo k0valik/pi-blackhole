@@ -5,7 +5,7 @@
  * preamble + system + a flat AGENT_LOOP_RESERVE (8000), ignoring both ends of
  * the real first-turn prompt: the static overhead (system prompt + exactly one
  * tool schema + framing) is far smaller than 8000 — about 3.8k / 2.8k / 1.6k
- * tokens for observer / reflector / dropper — while the output allowance (up
+ * tokens for the checkpoint observer — while the output allowance (up
  * to AGENT_LOOP_MAX_TOKENS) shares the same context window and was not priced
  * at all, so a prompt that "fit" could still 400 on output overflow.
  *

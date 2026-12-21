@@ -1,6 +1,6 @@
 # Configuration Reference — New Config Surface
 
-> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). Legacy worker keys (`observeAfterTokens`, `reflector*`, `dropper*`, pool caps, etc.) remain documented while old modules are pending cleanup; the checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, `agentMaxTurns`, and the active checkpoint keys documented below (`checkpointFractions`, `observerGraceTimeoutMs`, `observerToolResultMaxChars`, `checkpointSummaryMaxTokens`) plus `idleCompaction*`. `compactionSummaryMode` defaults to `"append"`.
+> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). The legacy Observer → Reflector → Dropper runtime and pending-file writers have been removed; historical ledger rows remain readable and retain a few legacy rendering knobs (`observationsPoolMaxTokens`, `reflectionsPoolMaxTokens`, `fullFoldAlways`, `reflectionTimestamps`, `reflectionSupersedes`). The checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, `agentMaxTurns`, and the active checkpoint keys documented below (`checkpointFractions`, `observerGraceTimeoutMs`, `observerToolResultMaxChars`, `checkpointSummaryMaxTokens`) plus `idleCompaction*`. `compactionSummaryMode` defaults to `"append"`.
 
 Pi-blackhole's configuration lives at `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`. This document describes the new unified config keys introduced by the config simplification.
 
@@ -54,39 +54,27 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "recallResponseMaxChars": 48000,      // recall response cap; 0 = unbounded; derived per-entry/line shares
 
   // ── Observational Memory ──
-  "memory": true,                 // Enable OM workers + content injection
+  "memory": true,                 // Enable checkpoint observer + content injection
   "subagentMemory": "off",        // "off" = no OM in detected subagents, "inherit" = follow memory
-  "sessionFallback": false,       // Opt in to the session model as last-resort fallback (costs main-model tokens, busts its prompt cache)
-  "reflectionTimestamps": true,  // Show reflection evidence time
-  "reflectionSupersedes": false, // Replacement notes; replaced reflections leave compaction output
-  "observeOnShutdown": false,    // One bounded observer attempt before session exit
-  "fullFoldAlways": true,         // Treat first compaction as full-fold boundary
-  "statusBar": true,              // Footer token gauges (O/P/X) + worker events
-  "showWorkerNotifications": true, // Routine observer/reflector/dropper progress toasts
-  "observeAfterTokens": 15000,    // Token threshold for observer runs
-  "reflectAfterTokens": 25000,    // Token threshold for reflector + dropper
-  "observationsPoolMaxTokens": 20000, // Full-fold pressure + rendered observation-line cap
-  "reflectionsPoolMaxTokens": 8000, // Rendered reflection-line cap
-  "observationsPoolTargetTokens": 10000, // Target after dropper prune (no-op)
-  "reflectorInputMaxTokens": 80000, // Reflector prompt token cap
-  "dropperInputMaxTokens": 80000,  // Dropper prompt token cap
-  "observerChunkMaxTokens": 40000, // Max source tokens per observer chunk
-  "observerPreambleMaxTokens": 0,  // Preamble budget (0 = auto 30% of chunk)
-  "dropperPressureThreshold": 0.70, // Pool-pressure relief valve
-  "dropperPoolFullnessThreshold": 0.10, // Min pool fullness before dropper runs
-  "agentMaxTurns": 16,            // Max turns per memory agent
+  "sessionFallback": false,       // Opt in to the session model as last-resort observer fallback
+  "agentMaxTurns": 16,            // Max turns per checkpoint observer run
   "providerIdleTimeoutMs": 0,     // Background provider body-idle timeout in ms (0 = disabled, unset = inherit pi default)
-  "workerAttemptTimeoutMs": 0,    // Hard elapsed deadline per worker/model attempt (0 or unset = disabled)
-  // "cacheRetention": "long",    // Optional worker prompt-cache retention: "none" | "short" | "long" (omit = inherit pi's effective setting)
+  "workerAttemptTimeoutMs": 0,    // Hard elapsed deadline per observer/model attempt (0 or unset = disabled)
+  // "cacheRetention": "long",    // Optional observer prompt-cache retention: "none" | "short" | "long" (omit = inherit pi's effective setting)
+  "statusBar": true,              // Footer checkpoint/context gauges (O/S/X) + observer events
+  "showWorkerNotifications": true, // Routine checkpoint-observer progress toasts
+
+  // ── Historical ledger rendering compatibility (old om.* records) ──
+  "reflectionTimestamps": true,   // Show evidence timestamps on legacy reflection lines
+  "reflectionSupersedes": false,  // Retire superseded legacy reflections in compaction output
+  "fullFoldAlways": true,         // Treat first compaction as a full-fold boundary for legacy records
+  "observationsPoolMaxTokens": 20000, // Legacy observation output budget
+  "reflectionsPoolMaxTokens": 8000,   // Legacy reflection output budget
 
   // ── Model configs (edit by hand) ──
   "model": { "provider": "...", "id": "..." },
   "observerModel": { "provider": "...", "id": "..." },
-  "reflectorModel": { "provider": "...", "id": "..." },
-  "dropperModel": { "provider": "...", "id": "..." },
   "observerFallbackModels": [ { "provider": "...", "id": "..." } ],
-  "reflectorFallbackModels": [ { "provider": "...", "id": "..." } ],
-  "dropperFallbackModels": [ { "provider": "...", "id": "..." } ],
 
   // ── Debug ──
   "debug": false,                 // Write debug snapshots to /tmp
@@ -469,8 +457,8 @@ Controls whether observational memory workers run and whether OM content is inje
 
 | Value | Behavior |
 |-------|----------|
-| `true` | OM workers run (observer, reflector, dropper). OM content injected into compaction summaries (default) |
-| `false` | No OM workers. No OM content. Compaction still runs normally |
+| `true` | Checkpoint observer runs and checkpoint/handoff content is injected into compaction summaries (default) |
+| `false` | No checkpoint observer. No OM content injected. Compaction still runs normally |
 
 **Examples:**
 
@@ -514,50 +502,23 @@ Defaults to `false`: when all OM model candidates are exhausted, the stage is **
 
 ### `reflectionTimestamps`
 
-Boolean, default `true`. Show evidence time on reflection lines in compaction memory,
-worker prompts, and `/blackhole-memory`. New reflections always store the latest usable
-supporting observation timestamp, derived in code, even when display is off. Legacy
-reflections without timestamps remain unchanged. Export prefers stored evidence time.
+Historical ledger rendering only: boolean, default `true`. Show evidence timestamps on legacy `om.reflections.*` lines in `/blackhole-memory` and historical compaction injections. The checkpoint observer does not use this key.
 
 ### `reflectionSupersedes`
 
-Boolean, default `false`. Allow the reflector to cite earlier shown reflection ids
-that a new fact replaces. The new line displays `(supersedes <id>)` and the replaced
-reflection is retired from compaction projections and the observer preamble. Retired
-reflections stay in the ledger, worker inputs, coverage, export and recall. Only the new reflection stores the annotation. Export and recall do not display
-the suffix. With both reflection keys off, rendering, reflector prompt and tool schema
-match the legacy output. Toggle changes affect the next compaction, not stored segments.
-
-### `observeOnShutdown`
-
-Default: `false`. Env: `PI_BLACKHOLE_OBSERVE_ON_SHUTDOWN`.
-
-When enabled, persisted sessions get at most one observer request on quit, new, resume or fork. The unobserved tail must contain at least 200 raw tokens. A shared 20-second deadline covers waiting for in-flight consolidation and the observer request (`maxTurns: 1`). These bounds are code constants, not settings. The first model returned by normal observer resolution is used; request errors do not trigger a fallback or retry. No new reflector or dropper is launched. Reload, memory-off, skipped providers, legacy passive mode and retry-gated sessions are skipped. Cursors and observations use normal branch or manual-mode pending persistence. If the host session is closed before the flush completes, nothing is written for it (no observation, pending batch or cursor): the tail stays unobserved until a later session observes it. Shutdown always disposes the runtime, including on error or timeout.
-
-Exit can be delayed up to 20 seconds. Forced termination, direct SDK disposal without a shutdown event and non-persisted sessions are not covered. A large tail is limited to one normal observer chunk; turn-cap checkpoints may cover only its cited prefix. This is best-effort, not a guarantee that the whole tail appears in export (export viability filters still apply).
+Historical ledger rendering only: boolean, default `false`. Allow legacy reflection records to cite earlier shown reflection ids that a new fact replaces; the replaced reflection is retired from legacy compaction projections and `/blackhole-memory` view. The checkpoint observer does not use this key (checkpoint constraints use `state.supersededConstraints` instead).
 
 ### `fullFoldAlways`
 
-Treat every compaction as a full-fold boundary so early reflections/drops survive the first compaction in a fresh session.
+Historical ledger rendering compatibility: treat early compactions as a full-fold boundary so early legacy reflections/drops survive the first compaction in a fresh session.
 
 | Type | Default |
 |------|---------|
 | boolean | `true` |
 
-### `observeAfterTokens`, `reflectAfterTokens`
-
-Token thresholds that control when the OM pipeline runs. Unchanged from the previous config.
-
-| Key | Default |
-|-----|---------|
-| `observeAfterTokens` | 15000 |
-| `reflectAfterTokens` | 25000 |
-
-Setting `observeAfterTokens` above `observerChunkMaxTokens` makes every observation pass run as multiple capped batches; the loader warns about that combination (it never clamps your values).
-
 ### `observationsPoolMaxTokens`
 
-Stored observation-token pressure threshold for full-fold maintenance, plus a hard cap on estimated rendered observation lines in compaction output. IDs, timestamps, relevance labels and newline separators count. High/critical observations are preferred newest-first, then medium/low by relevance and recency. Oversized records are skipped; selected records stay whole and return to source order. Source history is not deleted.
+Historical ledger rendering only: stored observation-token pressure threshold for legacy full-fold maintenance, plus a cap on estimated rendered legacy observation lines in compaction output. IDs, timestamps, relevance labels and newline separators count. Source history is not deleted and remains available through `recall`.
 
 | Type | Default |
 |------|---------|
@@ -565,78 +526,17 @@ Stored observation-token pressure threshold for full-fold maintenance, plus a ha
 
 ### `reflectionsPoolMaxTokens`
 
-Hard cap on estimated rendered reflection lines in compaction output. Selection is tiered before recency: reflections carrying a critical/high `relevance` marker, else a live critical/high supporting observation, form a priority tier that claims at most half the pool first (critical before high, newest-first within a tier); ordinary reflections fill the rest newest-first, and any leftover budget spills back to priority so the pool is never wasted. Whole records only, output restored to source order. Live support means present in the same projection — superseded, dropped or out-of-boundary support never promotes a reflection. Priority reflections that still cannot fit the whole pool are reported in a `before_compact.reflection_priority_overflow` debug event and a one-line notice in the compaction output instead of being silently evicted. IDs and newline separators count. Non-negative finite integer; `0` disables the cap. Invalid file values use the default. This does not limit worker prompts or raw/view lookups (observer and reflector preambles keep plain newest-first selection), and omitted source records remain available through `recall`.
+Historical ledger rendering only: hard cap on estimated rendered legacy reflection lines in compaction output. Selection is tiered before recency: reflections carrying a critical/high `relevance` marker, else a live critical/high supporting observation, form a priority tier that claims at most half the pool first (critical before high, newest-first within a tier); ordinary reflections fill the rest newest-first, and any leftover budget spills back to priority so the pool is never wasted. Whole records only, output restored to source order. Live support means present in the same projection — superseded, dropped or out-of-boundary support never promotes a reflection. IDs and newline separators count. Non-negative finite integer; `0` disables the cap. Invalid file values use the default. Omitted source records remain available through `recall`.
 
 | Type | Default |
 |------|---------|
 | non-negative integer | 8000 |
 
-Both output budgets use the project's chars/4 estimate, not an exact provider tokenizer. Section headings, recall note and footer add tokens outside these line budgets; total trailing memory is not exactly 28,000 tokens. Compact-all retains eligible bounded memory and applies recorded drops.
-
-### `observationsPoolTargetTokens`
-
-Target token budget the dropper aims for after pruning. **Currently a no-op** in the pool algorithm. If unset or `>= observationsPoolMaxTokens`, the loader silently resets it to `floor(observationsPoolMaxTokens / 2)`.
-
-| Type | Default |
-|------|---------|
-| number | 10000 |
-
-### `reflectorInputMaxTokens`
-
-Rolling window cap for reflector prompt tokens. The reflector only sees **new** observations plus a summary budget, capped at this value.
-
-| Type | Default |
-|------|---------|
-| number | 80000 |
-
-### `dropperInputMaxTokens`
-
-Rolling window cap for dropper prompt tokens.
-
-| Type | Default |
-|------|---------|
-| number | 80000 |
-
-### `observerChunkMaxTokens`
-
-Max source-entry tokens sent to the observer per chunk. The chunk is the oldest contiguous prefix of unobserved entries; overflow stays in the backlog and drains in bounded follow-up batches (same run, at most 3), so the coverage cursor never advances past entries the model was not shown.
-
-| Type | Default |
-|------|---------|
-| number | 40000 |
-
-### `observerPreambleMaxTokens`
-
-Max preamble tokens per section (`CURRENT REFLECTIONS` / `CURRENT OBSERVATIONS`) in the observer prompt. Default `0` means auto-compute from `observerChunkMaxTokens` (30%). Applied in both auto/manual compaction modes so the observer prompt does not grow without bound as the session accumulates memory: observations are relevance-ranked, reflections newest-first. The pre-flight context guard prices the full prompt (chunk + rendered preamble + system prompt), so an oversized prompt skips the model cleanly instead of failing every attempt with a provider 400.
-
-| Type | Default |
-|------|---------|
-| number | 0 |
-
-### `dropperPressureThreshold`
-
-Fraction of `observationsPoolMaxTokens` at which the dropper runs without new data. The pool must also clear `dropperPoolFullnessThreshold`; `1.0` disables pressure.
-
-| Type | Default | Range |
-|------|---------|-------|
-| number | 0.70 | (0, 1] |
-
-### `dropperPoolFullnessThreshold`
-
-Minimum observation-pool fullness (fraction of `observationsPoolMaxTokens`) before the dropper may run. Prevents the dropper from churning a nearly empty pool. Once the pool passes this threshold, the dropper runs when enough new transcript accumulates (`reflectAfterTokens`) with new observations/reflections. Lower it (e.g. `0.05`) to have the dropper prune more eagerly on lean pools.
-
-| Type | Default | Range |
-|------|---------|-------|
-| number | 0.10 | (0, 1] |
-
-- **0.70** (default): pressure-driven dropper runs when the observation pool reaches 70% of `observationsPoolMaxTokens`
-- **Higher** (e.g. 0.90): waits until the observation pool is fuller before pressure-driven pruning
-- **Lower** (e.g. 0.50): starts pressure-driven pruning at lower observation-pool fullness
-- **1.0**: disable pressure-driven dropper entirely — dropper only runs when new observation/reflection data exists AND pool fullness reaches `dropperPoolFullnessThreshold` (10% by default)
+Both output budgets use the project's chars/4 estimate, not an exact provider tokenizer. Section headings, recall note and footer add tokens outside these line budgets. Compact-all retains eligible bounded legacy memory and applies recorded drops.
 
 ### `agentMaxTurns`
 
-Shared turn cap for background memory agents. The active checkpoint observer passes `runtime.config.agentMaxTurns` (default `16`, falling back to `4` only if the runtime value is unset) to its agent loop, capping retry/reasoning iterations within one observer execution. Legacy observer/reflector/dropper workers use the same setting when run.
+Turn cap for the checkpoint observer run. The observer passes `runtime.config.agentMaxTurns` (default `16`, falling back to `4` only if the runtime value is unset) to its agent loop, capping retry/reasoning iterations within one observer execution.
 
 | Type | Default |
 |------|---------|
@@ -644,16 +544,16 @@ Shared turn cap for background memory agents. The active checkpoint observer pas
 
 ### `cacheRetention`
 
-Provider-neutral prompt-cache retention preference forwarded to the observer, reflector, and dropper worker streams. Unset defers to pi's effective setting (its provider default is `short`). Adapters that do not support a value ignore it, so `long` is opt-in rather than our default.
+Provider-neutral prompt-cache retention preference forwarded to the checkpoint observer stream. Unset defers to pi's effective setting (its provider default is `short`). Adapters that do not support a value ignore it, so `long` is opt-in rather than our default.
 
 - **unset** — inherit pi's effective setting (its provider default is `short`).
 - **`none`** — no prompt caching where the adapter supports it.
 - **`short`** — short-lived retention, pi's provider default.
 - **`long`** — extended retention where supported.
 
-Accepted via plain config, `/blackhole settings`, or `PI_BLACKHOLE_CACHE_RETENTION`; values are case-insensitive on every path, so `"LONG"` resolves to `long`. The settings modal shows an explicit `unset` option so an untouched field never pins a value, and switching back to `unset` removes a stored value from the file; invalid file or env values are dropped at load and the previous value stays. The setting only affects memory workers, never foreground Pi chat requests.
+Accepted via plain config, `/blackhole settings`, or `PI_BLACKHOLE_CACHE_RETENTION`; values are case-insensitive on every path, so `"LONG"` resolves to `long`. The settings modal shows an explicit `unset` option so an untouched field never pins a value, and switching back to `unset` removes a stored value from the file; invalid file or env values are dropped at load and the previous value stays. The setting only affects the background observer, never foreground Pi chat requests.
 
-Worker requests also carry a derived cache/routing key as the stream `sessionId`: `om:<stage>:<sessionId>`, scoped per stage because the three workers build structurally different prompt prefixes. Session ids long enough to exceed OpenAI's 64-character `prompt_cache_key` limit are hashed instead of tail-truncated, and a session without an id sends no key. `none` suppresses the key along with provider-side caching. Provider-required attribution headers (e.g. OpenCode `x-opencode-session`) still use the raw session id.
+The observer request carries a derived cache/routing key as the stream `sessionId`: `om:observer:<sessionId>`. Session ids long enough to exceed OpenAI's 64-character `prompt_cache_key` limit are hashed instead of tail-truncated, and a session without an id sends no key. `none` suppresses the key along with provider-side caching. Provider-required attribution headers (e.g. OpenCode `x-opencode-session`) still use the raw session id.
 
 | Type | Default | Values |
 |------|---------|--------|
@@ -661,13 +561,13 @@ Worker requests also carry a derived cache/routing key as the stream `sessionId`
 
 ### `providerIdleTimeoutMs`
 
-Body-idle timeout for background provider streams (observer/reflector/dropper worker HTTP requests). Higher values let background memory jobs tolerate longer silent provider intervals without forcing interactive Pi requests to wait equally long. Applied by wrapping the provider `fetch` with an undici dispatcher that injects `bodyTimeout`.
+Body-idle timeout for background provider streams (checkpoint observer HTTP requests). Higher values let background memory jobs tolerate longer silent provider intervals without forcing interactive Pi requests to wait equally long. Applied by wrapping the provider `fetch` with an undici dispatcher that injects `bodyTimeout`.
 
 - **unset** — inherit pi's global provider timeout (no wrapper applied).
 - **`0`** — explicitly disabled (no wrapper applied).
 - **`> 0`** — allow at most this many milliseconds between response-body chunks.
 
-This is not a hard request deadline: waiting for response headers, streamed heartbeat bytes, and later agent-loop turns can keep a worker alive longer. Use `workerAttemptTimeoutMs` when fallback must happen by a wall-clock deadline.
+This is not a hard request deadline: waiting for response headers, streamed heartbeat bytes, and later agent-loop turns can keep the observer alive longer. Use `workerAttemptTimeoutMs` when fallback must happen by a wall-clock deadline.
 
 Accepted via plain config or `PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS`. Negative values are rejected. WebSocket transports are not affected.
 
@@ -677,12 +577,12 @@ Accepted via plain config or `PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS`. Negative v
 
 ### `workerAttemptTimeoutMs`
 
-Hard elapsed deadline for one worker/model attempt. It covers the complete observer, reflector, or dropper agent loop for the selected model: response headers, streamed bodies and heartbeats, tool turns, and final confirmation. When the deadline expires, Blackhole aborts that attempt. A timeout is a transient failure, so a configured candidate gets the short `cooldownMinutesTransient` window and the next fallback is resolved immediately with a fresh deadline. The final session-model fallback behaves differently: it is attempted once per stage, and a timeout there records no cooldown and ends the stage's model search instead of retrying the same session model up to ten times.
+Hard elapsed deadline for one checkpoint observer/model attempt. It covers response headers, streamed bodies and heartbeats, tool turns, and final confirmation. When the deadline expires, Blackhole aborts that attempt. A timeout is a transient failure, so a configured candidate gets the short `cooldownMinutesTransient` window and the next fallback is resolved immediately with a fresh deadline. The final session-model fallback behaves differently: it is attempted once per observer pass, and a timeout there records no cooldown and ends the model search instead of retrying the same session model repeatedly.
 
 - **unset** or **`0`** — disabled.
 - **`> 0`** — abort one model attempt after this many milliseconds.
 
-Accepted via plain config, `/blackhole settings`, or `PI_BLACKHOLE_WORKER_ATTEMPT_TIMEOUT_MS`. Settings-modal saves persist the key correctly at global, project, and session scope. Direct config and env values must not exceed 2,147,483,647 ms (Node's maximum timer delay); larger values are rejected. The settings UI caps edits at 3,600,000 ms. It only affects Blackhole workers, never foreground Pi chat requests.
+Accepted via plain config, `/blackhole settings`, or `PI_BLACKHOLE_WORKER_ATTEMPT_TIMEOUT_MS`. Settings-modal saves persist the key correctly at global, project, and session scope. Direct config and env values must not exceed 2,147,483,647 ms (Node's maximum timer delay); larger values are rejected. The settings UI caps edits at 3,600,000 ms. It only affects Blackhole background observers, never foreground Pi chat requests.
 
 | Type | Default | Range |
 |------|---------|-------|
@@ -696,18 +596,14 @@ Model overrides are **first-class config keys**, not "unknown keys". They are fu
 
 | Key | Description |
 |-----|-------------|
-| `model` | Base model override for all memory workers. Tried after stage-specific models and fallbacks. |
-| `observerModel` | Primary observer model (most frequent worker). |
-| `reflectorModel` | Primary reflector model (synthesizes durable facts). |
-| `dropperModel` | Primary dropper model (prunes observations). |
+| `model` | Base model override for the checkpoint observer. Tried after `observerModel` and fallbacks. |
+| `observerModel` | Primary checkpoint observer model. |
 
 ### Fallback arrays
 
 | Key | Description |
 |-----|-------------|
-| `observerFallbackModels` | Ordered fallback array for observer, tried after `observerModel`. |
-| `reflectorFallbackModels` | Ordered fallback array for reflector, tried after `reflectorModel`. |
-| `dropperFallbackModels` | Ordered fallback array for dropper, tried after `dropperModel`. |
+| `observerFallbackModels` | Ordered fallback array for the checkpoint observer, tried after `observerModel`. |
 
 ### `OmModelConfig` schema
 
@@ -722,7 +618,7 @@ Each model config supports the following fields:
 | `cooldownMinutesTransient` | number | Cooldown duration in minutes after a transient network/overload/5xx failure (WebSocket, `ECONNRESET`, timeout, `overloaded_error`, 502/503/504, and similar) on a configured candidate model. Defaults to `5` when omitted. Set to `0` to keep transient failures in-cycle only. Ignored when `cooldownHours` is `0`, and not applied to the session fallback. |
 | `contextWindow` | number | Override for the model's context window. Inherits from Pi's model registry when unset. Requires `provider`+`id`; inert on thinking-only modifiers. |
 
-A thinking-only entry (`{ "thinking": "low" }`, no `provider`/`id`) is never tried as a model candidate — it supplies the stage thinking level and any `cooldownHours` setting while the worker tracks the session model via `sessionFallback` (default `false`). `cooldownMinutesTransient` applies only to entries with `provider`+`id`; a transient failure on the session fallback stays in-cycle and writes no cooldown. With `sessionFallback: true` the session model is the last candidate. Thinking-only entries in `*FallbackModels` arrays are likewise skipped as candidates. An entry with exactly one of `provider`/`id` is rejected entirely (so a forgotten `id` cannot silently become a modifier).
+A thinking-only entry (`{ "thinking": "low" }`, no `provider`/`id`) is never tried as a model candidate — it supplies the observer thinking level and any `cooldownHours` setting while the observer tracks the session model via `sessionFallback` (default `false`). `cooldownMinutesTransient` applies only to entries with `provider`+`id`; a transient failure on the session fallback stays in-cycle and writes no cooldown. With `sessionFallback: true` the session model is the last candidate. Thinking-only entries in `observerFallbackModels` are likewise skipped as candidates. An entry with exactly one of `provider`/`id` is rejected entirely (so a forgotten `id` cannot silently become a modifier).
 
 **Example:**
 
@@ -746,9 +642,7 @@ A thinking-only entry (`{ "thinking": "low" }`, no `provider`/`id`) is never tri
 
 ```jsonc
 {
-  "observerModel": { "thinking": "low" },
-  "reflectorModel": { "thinking": "medium" },
-  "dropperModel": { "thinking": "off" }
+  "observerModel": { "thinking": "low" }
 }
 ```
 
@@ -756,7 +650,7 @@ A thinking-only entry (`{ "thinking": "low" }`, no `provider`/`id`) is never tri
 
 ### `statusBar`
 
-Show the footer status bar: three token gauges — O (transcript since last observer run), P (observation pool fill), X (context since last compaction) — plus worker spinners and `✓ +N` completion events. O and P render only while [`memory`](#memory) is `true`: with observational memory disabled the pipeline hard-returns before any observer runs, so a filling gauge would imply a note-taking pass that is never due. The gauges return on the next render after `/blackhole om-on` re-enables memory. If the host theme cannot be read or throws while formatting, the footer falls back to plain text for that render and colors resume on the next render that succeeds; Blackhole does not initialize or replace the host theme.
+Show the footer status bar: three gauges — O (uncovered source tokens filling the next checkpoint target), S (context tokens relative to `self_compact` eligibility), X (context tokens relative to the auto-compaction threshold) — plus observer-event spinners and `✓ +N` checkpoint completion events. The O gauge renders only while [`memory`](#memory) is `true`; S and X remain visible. If the host theme cannot be read or throws while formatting, the footer falls back to plain text for that render and colors resume on the next render that succeeds; Blackhole does not initialize or replace the host theme.
 
 | Type | Default |
 |------|---------|
@@ -764,9 +658,7 @@ Show the footer status bar: three token gauges — O (transcript since last obse
 
 ### `showWorkerNotifications`
 
-Routine observer, reflector, and dropper progress toasts — `observer running on ~N-token chunk`, `N observations recorded`, `reflector running`, `dropper running`, and the info-level `no observations` notice. Set to `false` for quiet sessions.
-
-Warnings and errors are unaffected: model fallback/unavailability, context-window skips, no-output warnings, worker failures, compaction notifications, and explicit `/blackhole*` command output all stay visible.
+Controls routine checkpoint-observer progress toasts (for example observer running / checkpoint saved). Set to `false` for quiet sessions. Warnings and errors are unaffected: model fallback/unavailability, context-window skips, worker failures, compaction notifications, and explicit `/blackhole*` command output stay visible. The observer notification wiring and additional observer debug points are tracked in `work_docs/plan-checkpointed-compaction-rework.md` (post-cleanup TODO).
 
 | Type | Default |
 |------|---------|
@@ -781,7 +673,7 @@ Warnings and errors are unaffected: model fallback/unavailability, context-windo
 | `debug` | boolean | false | Writes detailed debug snapshots to `/tmp/pi-blackhole-debug.json` |
 | `debugLog` | boolean | false | Writes structured JSONL debug logs to the agent directory |
 
-With `debugLog` enabled, each worker stage also traces `model.resolved` (`stage`, exact `<provider>/<id>`, resolution source, thinking level), `observer.start` / `reflector.start` / `dropper.start` (including model and thinking), `worker.usage` (aggregate calls, failed calls, duration, input/output/cache tokens and models tried for the stage cycle, emitted even when the run writes no ledger entry), and `observer.records` / `reflector.records` / `dropper.records` (entry diagnostics). The always-on durable record is the optional `model`/`thinking`/`usage` metadata on the memory entries themselves; the debug log is the opt-in operational detail.
+With `debugLog` enabled, the checkpoint pipeline currently records events such as `checkpoint.launch`, `checkpoint.recorded`, `checkpoint.observer_attempt_error`, `checkpoint.trigger_error`, and `checkpoint.notice_sent`, alongside model-resolution and compaction diagnostics. Additional observer-pipeline debug points (budgets, chunk selection, attempts, skips, and handoff handshakes) are tracked in `work_docs/plan-checkpointed-compaction-rework.md` (post-cleanup TODO). The always-on durable record is the optional `model`/`thinking`/`usage` metadata on checkpoint records; the debug log is the opt-in operational detail.
 
 ## Deprecated Keys
 
@@ -838,7 +730,6 @@ Boolean fields:
 | `PI_BLACKHOLE_SESSION_FALLBACK` | `sessionFallback` |
 | `PI_BLACKHOLE_REFLECTION_TIMESTAMPS` | `reflectionTimestamps` |
 | `PI_BLACKHOLE_REFLECTION_SUPERSEDES` | `reflectionSupersedes` |
-| `PI_BLACKHOLE_OBSERVE_ON_SHUTDOWN` | `observeOnShutdown` |
 | `PI_BLACKHOLE_FULL_FOLD_ALWAYS` | `fullFoldAlways` |
 | `PI_BLACKHOLE_STATUSBAR` | `statusBar` |
 | `PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS` | `showWorkerNotifications` |
@@ -864,15 +755,8 @@ Integer fields (invalid values fall back; `reflectionsPoolMaxTokens` also accept
 | `PI_BLACKHOLE_COMPACT_RESERVE_TOKENS` | `compactReserveTokens` |
 | `PI_BLACKHOLE_RETAINED_TOOL_OUTPUT_MAX_TOKENS` | `retainedToolOutputMaxTokens` |
 | `PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHARS` | `recallResponseMaxChars` |
-| `PI_BLACKHOLE_OBSERVE_AFTER_TOKENS` | `observeAfterTokens` |
-| `PI_BLACKHOLE_REFLECT_AFTER_TOKENS` | `reflectAfterTokens` |
 | `PI_BLACKHOLE_OBSERVATIONS_POOL_MAX_TOKENS` | `observationsPoolMaxTokens` |
-| `PI_BLACKHOLE_OBSERVATIONS_POOL_TARGET_TOKENS` | `observationsPoolTargetTokens` |
 | `PI_BLACKHOLE_REFLECTIONS_POOL_MAX_TOKENS` | `reflectionsPoolMaxTokens` |
-| `PI_BLACKHOLE_REFLECTOR_INPUT_MAX_TOKENS` | `reflectorInputMaxTokens` |
-| `PI_BLACKHOLE_DROPPER_INPUT_MAX_TOKENS` | `dropperInputMaxTokens` |
-| `PI_BLACKHOLE_OBSERVER_CHUNK_MAX_TOKENS` | `observerChunkMaxTokens` |
-| `PI_BLACKHOLE_OBSERVER_PREAMBLE_MAX_TOKENS` | `observerPreambleMaxTokens` |
 | `PI_BLACKHOLE_AGENT_MAX_TURNS` | `agentMaxTurns` |
 | `PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS` | `providerIdleTimeoutMs` |
 | `PI_BLACKHOLE_WORKER_ATTEMPT_TIMEOUT_MS` | `workerAttemptTimeoutMs` |
@@ -886,8 +770,6 @@ Float fields (must be in `(0, 1]`):
 | Variable | Overrides |
 |----------|-----------|
 | `PI_BLACKHOLE_COMPACT_AFTER_RATIO` | `compactAfterRatio` |
-| `PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD` | `dropperPressureThreshold` |
-| `PI_BLACKHOLE_DROPPER_POOL_FULLNESS_THRESHOLD` | `dropperPoolFullnessThreshold` |
 | `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION` | `idleCompactionMinFraction` |
 
 Preset-name field (non-empty string):
@@ -964,16 +846,7 @@ Enum fields (invalid values keep the file value; matching is case-insensitive):
   "observerFallbackModels": [
     { "provider": "openai", "id": "gpt-4o", "thinking": "minimal" }
   ],
-  "reflectorModel": {
-    "provider": "google",
-    "id": "gemini-2.5-pro",
-    "contextWindow": 1000000
-  },
-  "dropperModel": {
-    "provider": "anthropic",
-    "id": "claude-haiku-4-20250514",
-    "cooldownHours": 0
-  }
+
 }
 ```
 

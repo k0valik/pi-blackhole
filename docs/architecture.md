@@ -1,6 +1,6 @@
 # Architecture
 
-pi-blackhole is a Pi extension that replaces LLM-based context compaction with deterministic assembly plus **checkpointed session-state reconstruction**. This branch (`feat/checkpointed-compaction`) is an experimental rework of the older Observer → Reflector → Dropper observational-memory pipeline. Legacy ledger/worker modules still exist in the tree for historical recall/export compatibility and tests; they are not registered by `index.ts`.
+pi-blackhole is a Pi extension that replaces LLM-based context compaction with deterministic assembly plus **checkpointed session-state reconstruction**. This branch (`feat/checkpointed-compaction`) is an experimental rework of the older Observer → Reflector → Dropper observational-memory pipeline. The dormant legacy worker runtime and pending writers were removed; the historical ledger remains read-only for recall/export compatibility.
 
 > **Open follow-up design (2026-12-21):** Append-mode semantics and canonical durable decisions are planned for revision based on the 10-compaction analysis. See [`work_docs/observations-append-compaction-and-durable-decisions.md`](../work_docs/observations-append-compaction-and-durable-decisions.md).
 
@@ -61,7 +61,7 @@ validation. Normal module caching reuses imports on later calls.
 
 ### Lifecycle hooks
 
-- **`session_start` / `session_shutdown`** — Runtime generation lifecycle, subagent detection, checkpoint/idle timer reset, optional bounded shutdown observation.
+- **`session_start` / `session_shutdown`** — Runtime generation lifecycle, subagent detection, checkpoint/idle timer reset.
 - **`agent_start` / `turn_end`** — Checkpoint scheduling, preparation notice (`steer`), and mid-run/hard-threshold compaction evaluation; `self_compact` intents execute at `turn_end`; observer and compaction writers serialize through observer grace.
 - **`agent_end`** — Settled auto-compaction backstop and one-shot continuation if a `self_compact` run settled immediately after compaction.
 - **`/blackhole` command handler** — Manual compaction: waits for an active observer, runs a due observer checkpoint, compacts immediately with existing checkpoints/VCC fallback, then sends the follow-up prompt or post-compaction continuation steer after `onComplete`.
@@ -102,13 +102,13 @@ src/
       eval.ts                    # fixture probe scoring + multi-cycle chain metrics harness
     context-accounting.ts        # provider-usage/estimator measurement + threshold diagnostics
     model-budget.ts              # composable threshold resolution, window helpers
-    prompt-budget.ts             # measured static/prompt/output budgets (legacy workers + checkpoint)
+    prompt-budget.ts             # measured checkpoint observer static/output budgets
     source-chunking.ts           # salvaged prefix cap / serialized fit helpers
     compaction-trigger.ts        # turn_end/agent_end triggers, self_compact execution, backstop
     inline-compaction.ts         # non-aborting inline compaction adapter + pending-tool guard
     runtime.ts                   # model resolution, cooldown, lifecycle, pending intents
-    agents/                      # turn-cap/completion helpers + legacy worker modules (unregistered)
-    ledger/                      # legacy OM ledger/folding/projection/aliases (still read by recall/export)
+    agents/                      # turn-cap/completion/context helpers
+    ledger/                      # historical OM ledger/folding/projection/aliases (read by recall/export)
     provider-stream.ts           # custom provider stream bridge
     cooldown.ts                  # persisted model cooldowns
     worker-usage.ts              # provider usage capture/diagnostics
@@ -151,7 +151,7 @@ interface CheckpointRecord {
 
 ## Legacy / retained modules
 
-The old three-worker pipeline (`src/om/consolidation.ts`, `src/om/agents/{observer,reflector,dropper}/`, `src/om/shutdown-observe.ts`, and old pending flushing) is no longer registered by the extension. Useful generic helpers were salvaged: `source-chunking.ts` (oldest-prefix token cap and serialized-prefix fit), `prompt-budget.ts` (now also prices the checkpoint observer prompt/schemas), model resolution/cooldown/attempt helpers, and `worker-usage.ts`. The legacy ledger (`src/om/ledger/`) remains read by recall, `/blackhole-export`, and compatibility tests so historical `om.folded` details, sticky `mN` aliases, and old compaction summaries keep resolving. See `work_docs/plan-checkpointed-compaction-rework.md` for the deferred cleanup inventory.
+The dormant Observer→Reflector→Dropper runtime (`consolidation.ts`, `shutdown-observe.ts`, `agents/{observer,reflector,dropper}/`) and legacy pending/cursor writers were removed. Useful generic helpers were salvaged: `source-chunking.ts` (oldest-prefix token cap and serialized-prefix fit), `prompt-budget.ts` (prices the checkpoint observer prompt/schema), `agents/{agent-context,completion,turn-cap}.ts`, model resolution/cooldown/attempt helpers, and `worker-usage.ts`. The historical ledger (`src/om/ledger/`) and read-only legacy pending parsing (`src/om/pending.ts`) remain for recall, `/blackhole-export`, cleanup, and compatibility tests so old `om.folded` details, sticky `mN` aliases, legacy compaction summaries, and historical pending files keep resolving. See `work_docs/plan-checkpointed-compaction-rework.md` for the remaining cleanup/observability inventory.
 
 ## Provider stream bridge
 

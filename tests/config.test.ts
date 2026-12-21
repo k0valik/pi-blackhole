@@ -54,8 +54,6 @@ describe("Config defaults", () => {
     expect(config.compactionEngine).toBe("blackhole");
     expect(config.tailBehavior).toBe("minimal");
     expect(config.debug).toBe(false);
-    expect(config.observeAfterTokens).toBe(15_000);
-    expect(config.reflectAfterTokens).toBe(25_000);
     expect(config.compactAfterTokens).toBeUndefined(); // legacy fixed default removed
     expect(config.compactAfterPreset).toBe("default"); // preset curve governs out of the box
     expect(config.compactAfterRatio).toBeUndefined();
@@ -66,11 +64,14 @@ describe("Config defaults", () => {
     expect(config.agentMaxTurns).toBe(16);
     expect(config.memory).toBe(true);
     expect(config.debugLog).toBe(false);
-    expect(config.showWorkerNotifications).toBe(true);
     expect(config.model).toBeUndefined();
     expect(config.observerModel).toBeUndefined();
-    expect(config.reflectorModel).toBeUndefined();
-    expect(config.dropperModel).toBeUndefined();
+    // Removed legacy worker fields are no longer part of the config surface.
+    expect((config as any).observeAfterTokens).toBeUndefined();
+    expect((config as any).reflectAfterTokens).toBeUndefined();
+    expect((config as any).reflectorModel).toBeUndefined();
+    expect((config as any).dropperModel).toBeUndefined();
+    expect(config.showWorkerNotifications).toBe(true);
     // Legacy fields are deleted during migration so not present
     expect((config as any).overrideDefaultCompaction).toBeUndefined();
     expect((config as any).passive).toBeUndefined();
@@ -475,64 +476,6 @@ describe("cacheRetention", () => {
   });
 });
 
-describe("dropperPressureThreshold", () => {
-  it("defaults to 0.70 when no config file exists", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPressureThreshold).toBe(0.7);
-  });
-
-  it("can be overridden via config file", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPressureThreshold: 0.5 });
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPressureThreshold).toBe(0.5);
-  });
-
-  it("falls back to default for invalid values", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPressureThreshold: 1.5 }); // > 1
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPressureThreshold).toBe(0.7);
-  });
-
-  it("accepts 1.0 to disable pressure-driven dropper", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPressureThreshold: 1.0 });
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPressureThreshold).toBe(1.0);
-  });
-});
-
-describe("dropperPoolFullnessThreshold", () => {
-  it("defaults to 0.10 when no config file exists", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPoolFullnessThreshold).toBe(0.1);
-  });
-
-  it("can be overridden via config file", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPoolFullnessThreshold: 0.05 });
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPoolFullnessThreshold).toBe(0.05);
-  });
-
-  it("falls back to default for invalid values", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPoolFullnessThreshold: 1.5 }); // > 1
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPoolFullnessThreshold).toBe(0.1);
-  });
-
-  it("accepts 1.0 to disable the fullness gate", async () => {
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPoolFullnessThreshold: 1.0 });
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPoolFullnessThreshold).toBe(1.0);
-  });
-});
-
 describe("Config with model IDs containing slashes and colons", () => {
   it("parses OpenRouter-style model IDs (slash + colon)", async () => {
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
@@ -541,32 +484,13 @@ describe("Config with model IDs containing slashes and colons", () => {
         provider: "openrouter",
         id: "google/gemma-4-26b-a4b-it:free",
       },
-      reflectorModel: {
-        provider: "openrouter",
-        id: "google/gemini-2.5-pro:extended",
-      },
-      dropperModel: {
-        provider: "openrouter",
-        id: "openrouter/auto",
-      },
     });
     const config = loadUnifiedConfig(testDir);
 
-    // Observer model
     expect(config.observerModel).toBeDefined();
     expect(config.observerModel!.provider).toBe("openrouter");
     expect(config.observerModel!.id).toBe("google/gemma-4-26b-a4b-it:free");
     expect(config.observerModel!.thinking).toBeUndefined();
-
-    // Reflector model
-    expect(config.reflectorModel).toBeDefined();
-    expect(config.reflectorModel!.provider).toBe("openrouter");
-    expect(config.reflectorModel!.id).toBe("google/gemini-2.5-pro:extended");
-
-    // Dropper model
-    expect(config.dropperModel).toBeDefined();
-    expect(config.dropperModel!.provider).toBe("openrouter");
-    expect(config.dropperModel!.id).toBe("openrouter/auto");
   });
 
   it("parses model with thinking level", async () => {
@@ -719,10 +643,9 @@ describe("Config with model IDs containing slashes and colons", () => {
     expect(config.observerFallbackModels![0].id).toBe("fb1:free");
     expect(config.observerFallbackModels![0].cooldownHours).toBe(6);
     expect(config.observerFallbackModels![1].id).toBe("fb2:free");
-    expect(config.reflectorFallbackModels).toHaveLength(1);
-    expect(config.reflectorFallbackModels![0].thinking).toBe("low");
-    // Empty array is not stored (parseModelArray returns undefined for empty)
-    expect(config.dropperFallbackModels).toBeUndefined();
+    // Removed legacy stage model arrays are ignored.
+    expect((config as any).reflectorFallbackModels).toBeUndefined();
+    expect((config as any).dropperFallbackModels).toBeUndefined();
   });
 
   it("ignores invalid entries in fallback array (missing provider)", async () => {
@@ -784,7 +707,7 @@ describe("Legacy config fallback", () => {
     expect(config.compaction).toBe("off");
     expect(config.memory).toBe(false);
     expect(config.debugLog).toBe(true);
-    expect(config.observeAfterTokens).toBe(5_000);
+    expect((config as any).observeAfterTokens).toBeUndefined();
     expect((config as any).passive).toBeUndefined();
   });
 
@@ -909,22 +832,6 @@ describe("Declarative env overrides apply at runtime", () => {
     expect(config.compactAfterTokens).toBe(185_000);
   });
 
-  it("float override (dropperPressureThreshold) applies", async () => {
-    process.env.PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD = "0.5";
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPressureThreshold: 0.7 });
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPressureThreshold).toBe(0.5);
-  });
-
-  it("out-of-range float is rejected (keeps configured value)", async () => {
-    process.env.PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD = "2.0";
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    writeConfig({ dropperPressureThreshold: 0.7 });
-    const config = loadUnifiedConfig(testDir);
-    expect(config.dropperPressureThreshold).toBe(0.7);
-  });
-
   it("env compactAfterRatio opts into derived mode", async () => {
     process.env.PI_BLACKHOLE_COMPACT_AFTER_RATIO = "0.5";
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
@@ -978,13 +885,13 @@ describe("Integer fields are validated as positive integers", () => {
   it("rejects negative token values, falls back to defaults", async () => {
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
     writeConfig({
-      observeAfterTokens: -100,
-      reflectAfterTokens: 0,
+      retainedToolOutputMaxTokens: -100,
+      reflectionsPoolMaxTokens: -1,
       compactAfterTokens: 180_000,
     });
     const config = loadUnifiedConfig(testDir);
-    expect(config.observeAfterTokens).toBe(15_000); // blackhole default (upstream is 10_000)
-    expect(config.reflectAfterTokens).toBe(25_000); // blackhole default (upstream is 20_000)
+    expect(config.retainedToolOutputMaxTokens).toBe(20_000);
+    expect(config.reflectionsPoolMaxTokens).toBe(8_000);
     expect(config.compactAfterTokens).toBe(180_000); // explicit non-legacy value survives
   });
 });
@@ -1235,28 +1142,4 @@ describe.each([
     writeConfig({ [key]: "invalid" });
     expect(Reflect.get(loadUnifiedConfig(testDir), key)).toBe(defaultValue);
   });
-});
-it("observeOnShutdown defaults off", async () => {
-  const { DEFAULTS } = await import("../src/core/unified-config.js");
-  expect(DEFAULTS.observeOnShutdown).toBe(false);
-});
-it("observeOnShutdown accepts JSON boolean", async () => {
-  writeConfig({ observeOnShutdown: true });
-  const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-  expect(loadUnifiedConfig(testDir).observeOnShutdown).toBe(true);
-});
-it("observeOnShutdown ignores nonboolean JSON", async () => {
-  writeConfig({ observeOnShutdown: "true" });
-  const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-  expect(loadUnifiedConfig(testDir).observeOnShutdown).toBe(false);
-});
-it("observeOnShutdown environment overrides JSON", async () => {
-  vi.stubEnv("PI_BLACKHOLE_OBSERVE_ON_SHUTDOWN", "true");
-  try {
-    writeConfig({ observeOnShutdown: false });
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    expect(loadUnifiedConfig(testDir).observeOnShutdown).toBe(true);
-  } finally {
-    vi.unstubAllEnvs();
-  }
 });

@@ -120,7 +120,6 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
   sessionFallback: "PI_BLACKHOLE_SESSION_FALLBACK",
   reflectionTimestamps: "PI_BLACKHOLE_REFLECTION_TIMESTAMPS",
   reflectionSupersedes: "PI_BLACKHOLE_REFLECTION_SUPERSEDES",
-  observeOnShutdown: "PI_BLACKHOLE_OBSERVE_ON_SHUTDOWN",
   fullFoldAlways: "PI_BLACKHOLE_FULL_FOLD_ALWAYS",
   showPreCompactionMessage: "PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE",
   statusBar: "PI_BLACKHOLE_STATUSBAR",
@@ -212,8 +211,6 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
   },
   retainedToolOutputMaxTokens: "PI_BLACKHOLE_RETAINED_TOOL_OUTPUT_MAX_TOKENS",
   recallResponseMaxChars: "PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHARS",
-  observeAfterTokens: "PI_BLACKHOLE_OBSERVE_AFTER_TOKENS",
-  reflectAfterTokens: "PI_BLACKHOLE_REFLECT_AFTER_TOKENS",
   observationsPoolMaxTokens: "PI_BLACKHOLE_OBSERVATIONS_POOL_MAX_TOKENS",
   reflectionsPoolMaxTokens: {
     var: "PI_BLACKHOLE_REFLECTIONS_POOL_MAX_TOKENS",
@@ -222,11 +219,6 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
       return Number.isInteger(n) && n >= 0 ? n : undefined;
     },
   },
-  observationsPoolTargetTokens: "PI_BLACKHOLE_OBSERVATIONS_POOL_TARGET_TOKENS",
-  reflectorInputMaxTokens: "PI_BLACKHOLE_REFLECTOR_INPUT_MAX_TOKENS",
-  dropperInputMaxTokens: "PI_BLACKHOLE_DROPPER_INPUT_MAX_TOKENS",
-  observerChunkMaxTokens: "PI_BLACKHOLE_OBSERVER_CHUNK_MAX_TOKENS",
-  observerPreambleMaxTokens: "PI_BLACKHOLE_OBSERVER_PREAMBLE_MAX_TOKENS",
   agentMaxTurns: "PI_BLACKHOLE_AGENT_MAX_TURNS",
   // Non-negative integer (0 = disabled, unset = inherit pi default)
   providerIdleTimeoutMs: {
@@ -243,22 +235,6 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
     parse: (raw: string) => {
       const n = Number(raw);
       return Number.isInteger(n) && n >= 0 && n <= MAX_TIMER_DELAY_MS ? n : undefined;
-    },
-  },
-  // Float in (0, 1]
-  dropperPressureThreshold: {
-    var: "PI_BLACKHOLE_DROPPER_PRESSURE_THRESHOLD",
-    parse: (raw: string) => {
-      const n = Number.parseFloat(raw);
-      return Number.isFinite(n) && n > 0 && n <= 1 ? n : undefined;
-    },
-  },
-  // Float in (0, 1]
-  dropperPoolFullnessThreshold: {
-    var: "PI_BLACKHOLE_DROPPER_POOL_FULLNESS_THRESHOLD",
-    parse: (raw: string) => {
-      const n = Number.parseFloat(raw);
-      return Number.isFinite(n) && n > 0 && n <= 1 ? n : undefined;
     },
   },
   // Comma-separated provider skip list ("provider" or "provider:api")

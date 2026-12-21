@@ -174,11 +174,7 @@ export function compactThresholdTokens(cfg: CompactThresholdConfig, contextWindo
 export interface SessionWindowConfig {
   model?: OmModelConfig;
   observerModel?: OmModelConfig;
-  reflectorModel?: OmModelConfig;
-  dropperModel?: OmModelConfig;
   observerFallbackModels?: readonly OmModelConfig[];
-  reflectorFallbackModels?: readonly OmModelConfig[];
-  dropperFallbackModels?: readonly OmModelConfig[];
 }
 
 /** Collect every configured model slot that could carry a contextWindow override. */
@@ -189,16 +185,8 @@ function contextWindowOverrides(config: SessionWindowConfig): OmModelConfig[] {
   };
   push(config.model);
   push(config.observerModel);
-  push(config.reflectorModel);
-  push(config.dropperModel);
-  for (const list of [
-    config.observerFallbackModels,
-    config.reflectorFallbackModels,
-    config.dropperFallbackModels,
-  ]) {
-    if (list) {
-      for (const m of list) push(m);
-    }
+  if (config.observerFallbackModels) {
+    for (const m of config.observerFallbackModels) push(m);
   }
   return out;
 }

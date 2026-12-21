@@ -774,8 +774,9 @@ export class Runtime {
   }
 
   /**
-   * Emit a routine observer/reflector/dropper progress toast, unless the user
-   * turned worker notifications off (`showWorkerNotifications: false`).
+   * Emit a routine observer progress toast through the shared info gate,
+   * unless the user turned observer notifications off
+   * (`showWorkerNotifications: false`).
    *
    * Only routine progress goes through here — model fallback/unavailability,
    * no-output warnings, worker failures and compaction notices keep using
@@ -804,14 +805,14 @@ export class Runtime {
   }
 
   /**
-   * Build the ordered model candidate list for a stage:
-   * 1. Primary stage model (observerModel, reflectorModel, dropperModel)
-   * 2. Stage fallbacks (observerFallbackModels, etc.)
+   * Build the ordered model candidate list for the observer:
+   * 1. Primary observerModel
+   * 2. observerFallbackModels
    * 3. Base config.model
    *
    * Thinking-only modifiers (`{ thinking }` without provider/id) are skipped:
-   * they carry no identity to resolve, but still supply the stage thinking
-   * level via stageThinkingLevel on the session-fallback path.
+   * they carry no identity to resolve, but still supply the observer thinking
+   * level on the session-fallback path.
    * Session model (ctx.model) is only used as the last resort inside resolveModel.
    */
   private buildCandidateList(
@@ -1082,10 +1083,9 @@ export class Runtime {
     }
 
     // All configured candidates exhausted and session fallback disabled —
-    // skip the stage entirely. emitNotice (not tryEmitInfo) because the
+    // skip the observer entirely. emitNotice (not tryEmitInfo) because the
     // progress gate holds a single slot per turn: spending it here would
-    // silence every later stage's skip. Per-stage key so observer, reflector
-    // and dropper each report once, and the run summary re-surfaces them.
+    // silence later notices.
     this.emitNotice(
       ctx.hasUI,
       ctx.ui,
@@ -1203,7 +1203,7 @@ export class Runtime {
   /**
    * Record a failed model attempt for a candidate. The cause picks the policy:
    * local, request-local and content-refusal failures stay in the current
-   * stage; transient network/overload/5xx failures use the short transient
+   * cycle; transient network/overload/5xx failures use the short transient
    * window; everything else uses `cooldownHours` (unknown included).
    *
    * `cooldownHours: 0` and `cooldownMinutesTransient: 0` are in-cycle only.

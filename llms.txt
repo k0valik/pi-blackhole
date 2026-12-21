@@ -4,7 +4,7 @@ docs/CONFIG.md is the authoritative source for configuration. Always check it fi
 
 **Active checkpointed branch config defaults:** `compactionSummaryMode: "append"`, `checkpointFractions: [0.35, 0.55]`, `observerGraceTimeoutMs: 30000`, `observerToolResultMaxChars: 10000`, `checkpointSummaryMaxTokens: 0` (derive 12% of effective threshold clamped to 1,500..40,000), `self_compact` eligible at 50%, preparation notice at 68%, hard-threshold backstop at 100% even with `midRunCompaction: "off"`.
 
-pi-blackhole is a Pi extension that replaces Pi's costly LLM-based compaction with a fast, deterministic algorithm — and adds a durable memory layer that survives across compactions. On the active `feat/checkpointed-compaction` branch, a budgeted checkpoint observer maintains a rolling canonical session-state snapshot plus bounded deltas in branch entries, the main agent can submit a handoff with `self_compact`, and `/blackhole` compacts with existing checkpoints or deterministic VCC fallback. Legacy observer/reflector/dropper workers remain for historical ledger compatibility and are not registered by the factory.
+pi-blackhole is a Pi extension that replaces Pi's costly LLM-based compaction with a fast, deterministic algorithm — and adds a durable memory layer that survives across compactions. On the active `feat/checkpointed-compaction` branch, a budgeted checkpoint observer maintains a rolling canonical session-state snapshot plus bounded deltas in branch entries, the main agent can submit a handoff with `self_compact`, and `/blackhole` compacts with existing checkpoints or deterministic VCC fallback. The dormant legacy observer/reflector/dropper runtime and pending writers were removed; historical ledger/pending files remain readable for compatibility.
 
 **One config file. Install and forget, or tune to taste.**
 
@@ -55,19 +55,19 @@ src/
 ├── core/
 │   └── unified-config.ts     # Config loading, scaffolding, defaults, env var overrides, legacy fallback merge
 ├── om/
-│   ├── consolidation.ts      # Worker orchestration (observer → reflector → dropper), fallback resolution, context window checks
-│   ├── runtime.ts             # Model resolution, cooldown integration, pipeline cursors, retry gate
+│   ├── runtime.ts             # Model resolution, cooldown integration, lifecycle, pending self_compact intents, retry gate
 │   ├── cooldown.ts            # Cooldown persistence and expiry logic
-│   ├── pending.ts             # Per-session pending file management (manual compaction mode)
-│   ├── model-budget.ts        # effectiveContextWindow() — context window override resolution order
+│   ├── pending.ts             # Read-only legacy pending-file parsing (historical migration/export)
+│   ├── model-budget.ts        # Composed threshold + effectiveContextWindow()
 │   ├── debug-log.ts           # Debug logging (rotation, format)
 │   ├── retryable-error.ts     # Regex patterns for retryable error detection
-│   ├── compaction-trigger.ts  # Auto-compaction trigger on agent_end — wait loop, idle polling, session identity checks
+│   ├── compaction-trigger.ts  # Auto-compaction trigger, self_compact boundary execution, backstop
+│   ├── checkpoint/            # Active checkpoint observer, renderer, trigger, self_compact, idle policy
 │   └── ledger/
-│       ├── index.ts           # Core OM operations: folding, projection, coverage markers, observation/reflection queries
+│       ├── index.ts           # Historical OM operations: folding, projection, coverage markers, queries
 │       ├── types.ts           # Entry, Observation, Reflection, coverage-marker entry schemas
-│       ├── fold.ts            # Ledger folding — compaction-safe observation pool management
-│       └── recall.ts          # Ledger index for reverse recall lookup (OM→recall coupling)
+│       ├── fold.ts            # Ledger folding — legacy observation pool management
+│       └── recall.ts          # Ledger index for reverse recall lookup (historical OM→recall coupling)
 └── hooks/
     └── before-compact.ts      # The join point: vcc compile() + OM projection injection + ownCut/branch cutting logic
 ```
@@ -100,17 +100,17 @@ Key things to extract from these files:
 
 ### How model resolution works internally
 
-When a worker runs, the runtime builds a candidate model list in this order:
-1. Primary stage model (e.g. `observerModel`)
-2. Stage fallback models (e.g. `observerFallbackModels`) — tried in array order
-3. Base model (`model`) — shared across all workers
-4. Session model (the user's main conversation model) — always the last resort, never cooled down
+When the checkpoint observer runs, the runtime builds a candidate model list in this order:
+1. Primary observer model (`observerModel`)
+2. Observer fallback models (`observerFallbackModels`) — tried in array order
+3. Base model (`model`)
+4. Session model (the user's main conversation model) — only as the last resort when `sessionFallback: true`
 
-Each candidate is resolved via `modelRegistry.find(provider, id)`. If Pi doesn't know the provider/model combination, it's skipped. The runtime tries up to 10 candidates per stage before giving up (enforced by `MAX_STAGE_ATTEMPTS = 10` in `consolidation.ts`).
+Each candidate is resolved via `modelRegistry.find(provider, id)`. If Pi doesn't know the provider/model combination, it's skipped. Observer attempts try up to 5 resolved candidates before giving up.
 
-**Cooldown-aware skipping:** Before calling a candidate, the runtime checks `isCooldownActive()` (`cooldown.ts`). If the model is in cooldown, it's transparently skipped. Cooldowns are persisted to `pi-blackhole-cooldown.json` and survive Pi restarts. The duration is cause-specific: transient network/overload/5xx failures use the short `cooldownMinutesTransient` window (5 minutes by default), while rate-limit/quota/billing, configuration/auth and unclassified failures use `cooldownHours`. Content refusals, local errors and request-local incompatibilities skip only the current stage.
+**Cooldown-aware skipping:** Before calling a candidate, the runtime checks `isCooldownActive()` (`cooldown.ts`). If the model is in cooldown, it's transparently skipped. Cooldowns are persisted to `pi-blackhole-cooldown.json` and survive Pi restarts. The duration is cause-specific: transient network/overload/5xx failures use the short `cooldownMinutesTransient` window (5 minutes by default), while rate-limit/quota/billing, configuration/auth and unclassified failures use `cooldownHours`. Content refusals, local errors and request-local incompatibilities skip only the current cycle.
 
-**Context window pre-check:** Before launching the agent loop for a worker, the runtime checks `effectiveContextWindow()` (`model-budget.ts`). If the estimated input (chunk tokens + 8k reserve) exceeds the model's context window, that model is skipped and a retryable error is recorded. Resolution order: (1) `OmModelConfig.contextWindow` override, (2) `model.contextWindow` from Pi's registry, (3) fallback of 128k.
+**Context window pre-check:** Before launching the observer agent loop, the runtime prices the observer window, output allowance, static prompt, turn headroom, prior-checkpoint background, and safety margin; observer output is capped by `checkpointSummaryMaxTokens` (derived from the effective threshold by default). Resolution order for the window: (1) `OmModelConfig.contextWindow` override, (2) `model.contextWindow` from Pi's registry, (3) fallback of 128k.
 
 ---
 
@@ -134,7 +134,7 @@ Each question below has:
 
 **`compaction: "off"` does NOT block `/blackhole`** — explicit `/blackhole` always uses the blackhole pipeline regardless of mode. This is intentional: even in Off mode, the user can type `/blackhole` to get the structured summary once in a while.
 
-If user picks Off, ask separately whether they also want to disable memory (`memory: false`). In Off mode, workers still run by default (memory extraction continues). Some users want Off specifically to stop compaction but keep observations flowing.
+If user picks Off, ask separately whether they also want to disable memory (`memory: false`). In Off mode, the checkpoint observer still runs by default (background memory continues). Some users want Off specifically to stop compaction but keep checkpoints flowing.
 
 **User-facing statement:**
 
@@ -142,21 +142,19 @@ If user picks Off, ask separately whether they also want to disable memory (`mem
 >
 > - **Auto** — install and forget. Compaction fires automatically when enough conversation accumulates. The trigger auto-scales to your model's context window (default preset curve: fires at ~90% full on a 32k model, ~80% at 128k, ~40% on a 1M-class model), so there's nothing to tune. The extension handles everything. Best for most people.
 > - **Manual** — compaction only happens when you type `/blackhole`. You control when context gets compressed. Observations still accumulate in the background automatically. Good if you want to decide the right moment to compress.
-> - **Off** — Pi handles compaction normally. pi-blackhole only activates when you explicitly use `/blackhole`. Workers still run unless you also disable memory. Useful if you mainly want the memory features without changing how compaction works.
+> - **Off** — Pi handles compaction normally. pi-blackhole only activates when you explicitly use `/blackhole`. The checkpoint observer still runs unless you also disable memory. Useful if you mainly want the memory features without changing how compaction works.
 >
 > Which fits how you work?
 
 **If Auto or Manual:** proceed to Question 2.
-**If Off, follow-up:** "Do you also want to disable the background memory workers entirely? That stops fact extraction and reflection synthesis. `/blackhole` would still run, but without memory content — just the structured summary."
+**If Off, follow-up:** "Do you also want to disable the background checkpoint observer entirely? That stops memory updates. `/blackhole` would still run, but without checkpoint memory content — just the structured summary."
 
 ### Question 2: Model selection
 
-**Agent context:** Three workers, each with a different job and varying capability needs. The key insight is that workers don't need the session model's capability — they're doing structured extraction, synthesis, and pruning, not creative coding. Cheap/free models work great.
+**Agent context:** One background checkpoint observer handles memory. It doesn't need the session model's full capability — it is doing structured handoff extraction and state merging, not creative coding. Cheap/free models work great.
 
 Worker characteristics:
-- **Observer** — most frequent runner (every `observeAfterTokens` tokens). Reads conversation chunk (oldest-first prefix up to `observerChunkMaxTokens`) and extracts timestamped observations via an agent loop. Needs speed and structured extraction. A model with `thinking: "low"` helps it produce better structured output. Does NOT need deep reasoning.
-- **Reflector** — runs less often. Takes new observations and existing reflection summaries (compacted to ~15% of `reflectorInputMaxTokens`) and synthesizes durable reflections. Benefits from stronger reasoning (`thinking: "low"` or `"medium"`).
-- **Dropper** — runs when the observation pool exceeds `observationsPoolMaxTokens` or at `dropperPressureThreshold` pressure. Prunes low-value observations while keeping reflections. Needs judgment — similar capability to reflector, but can use `thinking: "off"` since it's mainly prioritization.
+- **Observer** — runs at configured threshold fractions (`checkpointFractions`, default 35% and 55% of the effective threshold) or earlier when uncovered tokens reach its usable input budget. Reads only the newest uncovered slice plus prior canonical state, and calls `record_checkpoint` with updated state, a delta, exact source ids, and explicit `complete`. Needs speed and structured extraction. A model with `thinking: "low"` helps it produce better structured output. Does NOT need deep reasoning.
 
 Each model entry supports these fields (parsed by `parseModel()` in `unified-config.ts`):
 
@@ -171,7 +169,7 @@ interface OmModelConfig {
 }
 ```
 
-A thinking-only entry (`{ "thinking": "low" }`, no `provider`/`id`) is never tried as a model candidate — it supplies the stage thinking level and any `cooldownHours` setting while the worker tracks the session model via `sessionFallback` (default `false`). `cooldownMinutesTransient` applies only to entries with `provider`+`id`; a transient failure on the session fallback stays in-cycle and writes no cooldown. With `sessionFallback: true` the session model is the last candidate. An entry with exactly one of `provider`/`id` is rejected, even with valid `thinking`.
+A thinking-only entry (`{ "thinking": "low" }`, no `provider`/`id`) is never tried as a model candidate — it supplies the observer thinking level and any `cooldownHours` setting while the observer tracks the session model via `sessionFallback` (default `false`). `cooldownMinutesTransient` applies only to entries with `provider`+`id`; a transient failure on the session fallback stays in-cycle and writes no cooldown. With `sessionFallback: true` the session model is the last candidate. An entry with exactly one of `provider`/`id` is rejected, even with valid `thinking`.
 
 **Model ID resolution:** `modelRegistry.find(provider, id)` is used to resolve models. This means:
 - Models explicitly in `models.json` work (they're registered)
@@ -186,18 +184,16 @@ So when the user says "I want to use Qwen 3 Next via OpenRouter", you should che
 
 **User-facing statement:**
 
-> I have three background workers that keep your session memory durable. Each can use a different model:
+> I have one background checkpoint observer that keeps your session memory durable. It can use a different, cheaper model from your main conversation model:
 >
-> 1. The **fact extractor** — runs most frequently. Reads the latest conversation and pulls out facts and decisions. Needs a fast model with basic reasoning. Your main conversation model would work, but it's overkill — I recommend a cheap or free model here.
-> 2. The **memory synthesizer** — runs less often. Distills facts into durable reflections (patterns, constraints, decisions that survive future compressions). Needs stronger reasoning. Benefits from thinking/reasoning support.
-> 3. The **memory pruner** — runs when observations pile up. Removes old or low-value information. Similar capability to the synthesizer.
+> The **checkpoint observer** runs at configured thresholds, reads the latest conversation slice plus the prior handoff state, and writes a structured snapshot covering next actions, blockers, constraints, decisions and rejected approaches. It needs a fast model with solid structured output, not heavy creative reasoning.
 >
-> Each worker has a **primary** model and a **fallback chain** — if one fails (rate limit, timeout), the next is tried automatically. Cooldowns prevent hammering broken APIs. Your conversation model is always the very last resort.
+> The observer has a **primary** model and a **fallback chain** — if one fails (rate limit, timeout), the next is tried automatically. Cooldowns prevent hammering broken APIs. Your conversation model is only used if you explicitly opt in to `sessionFallback`.
 >
 > Options:
-> - **Set specific models** for each worker. I'll pick the best available models from your configured providers.
-> - **Use one shared model** for all three workers.
-> - **Let me auto-choose** based on what's available. I'll put the fastest capable model on the fact extractor and a stronger one on the synthesizer.
+> - **Set a specific model** for the observer. I'll pick the best available model from your configured providers.
+> - **Use the shared base model** (`model`) for the observer.
+> - **Let me auto-choose** based on what's available.
 >
 > I can check your available models and suggest specific options if you want.
 
@@ -205,13 +201,13 @@ After user chooses, examine what's available and propose specific models. The ta
 
 ### Question 3: Context size
 
-**Agent context:** The context window matters for (1) the auto-compaction trigger and (2) optional manual sizing. Out of the box the composed trigger needs **no numeric config key**: the built-in `default` preset curve supplies the ratio bound at `floor(window × ratio)` — 0.90 of a 32,768-token window, 0.80 at 131,072, 0.70 at 262,144, 0.40 at 1,048,576 (piecewise-linear between anchors; 32k → ~29,491, 128k → ~102,800), composed by minimum with any configured cap/reserve bounds. The OM worker thresholds (`observeAfterTokens`, `reflectAfterTokens`, `observerChunkMaxTokens`, `observationsPoolMaxTokens`, `reflectorInputMaxTokens`, `dropperInputMaxTokens`) are independent **fixed defaults** (below) and do NOT auto-scale with the window.
+**Agent context:** The context window matters for (1) the auto-compaction trigger and (2) the observer model's own chunk/background budget. Out of the box the composed trigger needs **no numeric config key**: the built-in `default` preset curve supplies the ratio bound at `floor(window × ratio)` — 0.90 of a 32,768-token window, 0.80 at 131,072, 0.70 at 262,144, 0.40 at 1,048,576 (piecewise-linear between anchors; 32k → ~29,491, 128k → ~102,800), composed by minimum with any configured cap/reserve bounds. Checkpoint observer scheduling uses `checkpointFractions` of that effective threshold (`[0.35, 0.55]` by default) and can fire earlier when uncovered tokens reach the observer's usable input budget; it is independent of the session window.
 
 The window must be *known* for any window-derived behavior to target reality: resolution order is per-model `contextWindow` override → Pi's model registry → 128k fallback. If the user's main model is a local/custom provider Pi's registry may not know, capture the window here so the config carries a `contextWindow` override on the matching model entry — otherwise the curve/ratio resolves against 128k and may never fire on a small window.
 
 The interaction with Pi's own threshold: Pi has `keepRecentTokens` (~20k tokens kept by default). Blackhole's auto-compaction threshold is independent — it's the *trigger* point, not the *keep* point. When blackhole's trigger fires, `tailBehavior` determines what's kept visible.
 
-**Scaling rationale (only when pinning fixed numbers):** if the user wants a fixed trigger instead of the curve, pin `compactAfterTokens` at roughly 60-70% of the model's window and scale the worker budgets from it as below — 30-40% headroom for system prompts, tool definitions, and the summary itself. The observer chunk is capped at half of that so it never floods itself; the reflector/dropper budgets match `compactAfterTokens` because they need to see all accumulated observations plus summaries.
+**Scaling rationale (only when pinning fixed numbers):** if the user wants a fixed trigger instead of the curve, pin `compactAfterTokens` at roughly 60-70% of the model's window and leave the observer budgets window-derived. Observer `checkpointSummaryMaxTokens: 0` derives 12% of the effective threshold clamped to 1,500–40,000; `observerToolResultMaxChars` defaults to 10,000 chars.
 
 **User-facing statement:**
 
@@ -294,44 +290,27 @@ Based on interview answers, build the config object. Write it to:
   // or "compactAfterTokens": <cap> (absolute cap) — effective threshold is their minimum; exactly 81000 is legacy residue and is dropped
 
   // ── Memory ──
-  "memory": true,                 // false = no workers, no memory injection
+  "memory": true,                 // false = no checkpoint observer, no memory injection
   "subagentMemory": "off",        // "off" = no OM in detected subagents; "inherit" = follow memory
-  "sessionFallback": false,       // true = session model as last-resort OM fallback (OM workers only; never affects Pi's summarizer on a yield)
-  "reflectionTimestamps": true,  // Show reflection evidence time
-  "reflectionSupersedes": false, // Replacement notes; replaced reflections leave compaction output
-  "observeOnShutdown": false,    // One bounded observer attempt before session exit
-  "fullFoldAlways": true,         // false = early reflections/drops don't survive first compaction until pool fills
-  "statusBar": true,              // false = hide footer token gauges (O/P/X) + worker events
-  "showWorkerNotifications": true, // false = quiet: hide routine observer/reflector/dropper progress toasts (warnings, errors and compaction notices always show)
+  "sessionFallback": false,       // true = session model as last-resort observer fallback (never affects Pi's summarizer on a yield)
+  "fullFoldAlways": true,         // historical ledger rendering only: treat first compaction as legacy full-fold boundary
+  "reflectionTimestamps": true,    // historical ledger rendering only: show legacy reflection evidence time
+  "reflectionSupersedes": false,   // historical ledger rendering only: retire superseded legacy reflections
+  "statusBar": true,              // false = hide footer checkpoint/context gauges (O/S/X) + observer events
+  "showWorkerNotifications": true, // false = quiet: hide routine checkpoint-observer progress toasts (warnings, errors and compaction notices always show)
 
-  // ── Base model (shared fallback for all workers) ──
-  "model": { "provider": "...", "id": "..." },
+  // ── Model fallback chain (checkpoint observer) ──
+  "model": { "provider": "...", "id": "..." }, // base fallback tried after observerFallbackModels
+  "observerModel": { "provider": "...", "id": "...", "thinking": "low", "cooldownHours": 1, "cooldownMinutesTransient": 5 },
+  "observerFallbackModels": [ ... ], // ordered fallbacks, different providers to avoid correlated failures
 
-  // ── Per-worker primary models ──
-  "observerModel":  { "provider": "...", "id": "...", "thinking": "low", "cooldownHours": 1, "cooldownMinutesTransient": 5 },
-  "reflectorModel": { "provider": "...", "id": "...", "thinking": "low", "cooldownHours": 1, "cooldownMinutesTransient": 5 },
-  "dropperModel":   { "provider": "...", "id": "...", "thinking": "off", "cooldownHours": 1, "cooldownMinutesTransient": 5 },
-
-  // ── Per-worker fallback chains (different providers to avoid correlated failures) ──
-  "observerFallbackModels":  [ ... ],
-  "reflectorFallbackModels": [ ... ],
-  "dropperFallbackModels":   [ ... ],
-
-  // ── OM worker thresholds (fixed defaults — independent of the auto-compaction curve) ──
-  "observeAfterTokens": 15000,         // observer cadence (default)
-  "reflectAfterTokens": 25000,         // reflector + dropper cadence (default)
-  "observerChunkMaxTokens": 40000,     // max conversation chunk sent to observer per run
-  "observerPreambleMaxTokens": 0,      // 0 = auto (30% of chunk). Caps prior-observation preamble in manual mode only.
-  "observationsPoolMaxTokens": 20000,  // max active observation pool before dropper prunes
-  "observationsPoolTargetTokens": 10000, // optional — dropper target after pruning; defaults to half of pool max
-  "reflectionsPoolMaxTokens": 8000,   // max rendered reflection tokens in compaction output; priority tier (relevance marker or live critical/high support) fills up to half first, rest newest first (0 = uncapped)
-  "providerIdleTimeoutMs": 0,          // body-idle timeout between provider response chunks (0/unset = disabled/inherit)
-  "workerAttemptTimeoutMs": 0,         // hard deadline per model attempt (0/unset = disabled, max 2147483647); configured candidates: transient cooldown + fallback; session fallback: once per stage, no cooldown
-  "reflectorInputMaxTokens": 80000,    // reflector prompt token cap
-  "dropperInputMaxTokens": 80000,      // dropper prompt token cap
-  "dropperPressureThreshold": 0.70,    // pool reaches 70% of observationsPoolMaxTokens → dropper fires without new data (1 disables)
-  // "cacheRetention": "long",     // optional worker prompt cache: "none" | "short" | "long" (omit = inherit pi's effective setting)
-  "agentMaxTurns": 16                  // max agent-loop turns per worker per run
+  // ── Observer runtime budgets ──
+  "observationsPoolMaxTokens": 20000,  // historical ledger rendering only: legacy observation output budget
+  "reflectionsPoolMaxTokens": 8000,    // historical ledger rendering only: legacy reflection output budget
+  "providerIdleTimeoutMs": 0,           // body-idle timeout between provider response chunks (0/unset = disabled/inherit)
+  "workerAttemptTimeoutMs": 0,          // hard deadline per observer/model attempt (0/unset = disabled, max 2147483647); configured candidates: transient cooldown + fallback; session fallback: once per observer pass, no cooldown
+  // "cacheRetention": "long",          // optional observer prompt cache: "none" | "short" | "long" (omit = inherit pi's effective setting)
+  "agentMaxTurns": 16                   // max agent-loop turns per observer run
 }
 ```
 
@@ -350,39 +329,22 @@ Each model entry supports these fields:
 }
 ```
 
-**`cooldownHours: 0` behavior:** When set to 0, the model is never written to the cooldown file on disk, including when a stage falls back to the session model (whether its entry is thinking-only or has a model identity). Instead, failures are tracked in-memory for the current consolidation stage only (`Runtime.failedInCycle` Set in `runtime.ts`). This means:
-- The model is skipped for the rest of the current pipeline stage
-- It's available again on the next pipeline run (no persisted cooldown)
+**`cooldownHours: 0` behavior:** When set to 0, the model is never written to the cooldown file on disk, including when an observer pass falls back to the session model (whether its entry is thinking-only or has a model identity). Instead, failures are tracked in-memory for the current observer cycle only (`Runtime.failedInCycle` Set in `runtime.ts`). This means:
+- The model is skipped for the rest of the current cycle
+- It's available again on the next observer pass (no persisted cooldown)
 - Useful for testing or when you don't want cooldown state to persist across restarts
 
 **`cooldownMinutesTransient: 0`** disables only the persisted transient window; rate-limit/configuration/unknown failures still use `cooldownHours`. Content refusals never persist a cooldown, regardless of either setting.
 
 ### Context size presets (for fixed numeric thresholds only)
 
-The default setup needs none of this: auto-compaction's preset curve scales the trigger with the model's window, and the worker thresholds have fixed defaults (the ~128k column below) that need no sizing. Use this table when the user wants **fixed numeric thresholds** — a pinned `compactAfterTokens` and worker budgets sized to a specific model class. Then match `compactAfterTokens` to ~65% of the model's context window and scale the rest proportionally:
+The default setup needs none of this: auto-compaction's preset curve scales the trigger with the model's window, and observer budgets derive from the effective threshold and observer model window. Use this table only when the user wants a **fixed numeric threshold** — a pinned `compactAfterTokens` sized to a specific model class:
 
 | Setting | ~128k model (default) | ~64k model (low) | ~200k+ model (high) |
 |---------|:---------------------:|:-----------------:|:-------------------:|
 | `compactAfterTokens` | 80000 | 30000 | 180000 |
-| `observeAfterTokens` | 15000 | 5000 | 20000 |
-| `reflectAfterTokens` | 25000 | 10000 | 40000 |
-| `observerChunkMaxTokens` | 40000 | 15000 | 80000 |
-| `observationsPoolMaxTokens` | 20000 | 8000 | 40000 |
-| `reflectorInputMaxTokens` | 80000 | 30000 | 160000 |
-| `dropperInputMaxTokens` | 80000 | 30000 | 160000 |
 
-Sizing formula (for non-standard context windows — fixed pins only):
-```
-compactAfterTokens:        round(model_context * 0.65,     nearest_1000)
-observeAfterTokens:        round(compactAfterTokens / 5.4, nearest_1000)
-reflectAfterTokens:        round(compactAfterTokens / 3.2, nearest_1000)
-observerChunkMaxTokens:    round(compactAfterTokens / 2,   nearest_1000)
-observationsPoolMaxTokens: round(compactAfterTokens / 4,   nearest_1000)
-reflectorInputMaxTokens:   round(compactAfterTokens,       nearest_1000)
-dropperInputMaxTokens:     round(compactAfterTokens,       nearest_1000)
-```
-
-The ratios are the same as the default 128k presets — scale linearly. The default presets are slightly hand-tuned from pure math for cost-efficiency (observer threshold is raised a bit, reflector similarly). For custom sizes, the formulas above are a good starting point; the user can tune from there.
+Observer checkpoints still follow `checkpointFractions` of the effective threshold (default 35% / 55%) and the observer model's input budget; `checkpointSummaryMaxTokens: 0` derives 12% of that threshold.
 
 > **Never pin exactly 81000.** A `compactAfterTokens` of exactly 81000 is reserved: the loader treats it as legacy scaffold residue (the old flat default) and drops it, so the preset curve governs instead of your cap. For a ~128k model use e.g. 80000, or write no cap at all and let the default curve size the trigger.
 
@@ -402,19 +364,12 @@ These are known to work well as of mid-2025. Provider/model availability changes
 | Observer | openrouter | `qwen/qwen3-next-80b-a3b-instruct:free` | low | Fast extraction, 80b params, strong structured output at zero cost |
 | Observer fb 1 | ollama | `gemma4:31b-cloud` | off | Different provider, fast, 31b — enough for extraction |
 | Observer fb 2 | openrouter | `google/gemma-4-31b-it:free` | off | Same model class via OpenRouter free |
-| Reflector | cerebras | `gpt-oss-120b` | low | Strong reasoning, 120b, free. Great for synthesis |
-| Reflector fb 1 | zai | `glm-4.7` | low | Different provider, thinking support, 128k context |
-| Reflector fb 2 | openrouter | `openai/gpt-oss-120b:free` | low | Same model via OpenRouter free |
-| Dropper | same as reflector | — | off | Dropper mainly does prioritization, needs less thinking |
 
-If the user doesn't have all these providers, adapt. The key constraints:
-- Observer needs speed > reasoning (cheap, fast, structured output)
-- Reflector needs reasoning > speed (stronger model, thinking enabled)
-- Dropper is like reflector but can use lower thinking
+If the user doesn't have all these providers, adapt. The key constraint: the observer needs speed and structured output more than deep reasoning; `thinking: "low"` often helps.
 
-### Minimal config (one model for all workers)
+### Minimal config (base model shared by the observer)
 
-If the user doesn't want per-worker tuning, just set `model` — all workers fall back to it:
+If the user doesn't want a dedicated observer model, just set `model` — the observer falls back to it:
 
 ```json
 {
@@ -423,15 +378,7 @@ If the user doesn't want per-worker tuning, just set `model` — all workers fal
   "tailBehavior": "minimal",
   "showPreCompactionMessage": true,
   "memory": true,
-  "model": { "provider": "openrouter", "id": "google/gemma-4-31b-it:free" },
-
-  "observeAfterTokens": 15000,
-  "reflectAfterTokens": 25000,
-  "observerChunkMaxTokens": 40000,
-  "observationsPoolMaxTokens": 20000,
-  "reflectionsPoolMaxTokens": 8000,
-  "reflectorInputMaxTokens": 80000,
-  "dropperInputMaxTokens": 80000
+  "model": { "provider": "openrouter", "id": "google/gemma-4-31b-it:free" }
 }
 ```
 
@@ -447,11 +394,11 @@ cat ~/.pi/agent/pi-blackhole/pi-blackhole-config.json | python3 -m json.tool > /
 
 # Check the extension loads it
 # Tell the user to run /reload or restart Pi, then /blackhole-memory
-# /blackhole-memory shows the active configuration and pipeline status
+# /blackhole-memory shows active checkpoint/context status and historical ledger counts
 ```
 
 Tell the user:
-> "The config is written. Run `/reload` or restart Pi. Then type `/blackhole-memory` to confirm the pipeline initializes with your settings. If everything looks good, you're set."
+> "The config is written. Run `/reload` or restart Pi. Then type `/blackhole-memory` to confirm the checkpoint observer settings and context thresholds. If everything looks good, you're set."
 
 ---
 
@@ -503,7 +450,7 @@ This is handled by `loadUnifiedConfig()` in `src/core/unified-config.ts:90-118`.
 
 ### Models must be known to Pi
 
-If a model ID+provider combination isn't known to Pi's `modelRegistry`, the pipeline skips it with a warning. This applies to:
+If a model ID+provider combination isn't known to Pi's `modelRegistry`, the observer skips it with a warning. This applies to:
 - Models explicitly in `models.json` — always work
 - Models from built-in providers — work if the provider is built-in (openrouter, cerebras, ollama, etc.)
 - Unknown providers or incorrect model IDs — silently skipped, next fallback tried
@@ -524,12 +471,14 @@ These affect behavior but aren't user-configurable. Useful for diagnosis:
 
 | Constant | Value | Location | Effect |
 |----------|-------|----------|--------|
-| Retry gate | 30s | `runtime.ts:55` | After any worker stage fails, wait 30s before retrying the next consolidation run |
-| Stage attempts | 10 | `consolidation.ts:85` | Max model resolution attempts per stage before giving up entirely |
-| Context reserve | 8k tokens | `consolidation.ts:35` | Fixed overhead reserved for system prompt + tool definitions in context window pre-check |
-| Agent loop max | 32k tokens | `model-budget.ts:4` | Max tokens the agent can generate per worker invocation (capped by model's own maxTokens too) |
-| Dropper summary | 20% | `consolidation.ts` (computed) | Fraction of `dropperInputMaxTokens` allocated for existing observation summaries |
-| Reflector summary | 15% x2 | `consolidation.ts` (computed) | Fraction of `reflectorInputMaxTokens` for existing reflection + observation summaries (each) |
+| Retry gate | 30s | `om/runtime.ts` | After an observer failure, wait 30s before retrying the next consolidation run |
+| Observer attempts | 5 | `om/checkpoint/observer.ts` | Max model/attempt loop iterations per observer pass |
+| Checkpoint fractions | `[0.35, 0.55]` | `om/checkpoint/store.ts` | Default observer checkpoint schedule as fractions of the effective threshold |
+| `self_compact` eligibility | 50% | `om/checkpoint/store.ts` | Main agent may submit a handoff from this threshold fraction |
+| Preparation notice | 68% | `om/checkpoint/store.ts` | Steering notice asking the agent to stop and call `self_compact` |
+| Retained tail budget | 25% of threshold | `core/tail-retention.ts` | Provider-visible raw tail cap after deterministic projection |
+| Tool-call argument trim | 2,000 tokens | `core/tail-retention.ts` | Arguments above this are middle-truncated in the retained tail |
+| Observer tool-result digest | 10,000 chars (configurable) | `om/checkpoint/observer.ts` | Default large-tool-result threshold; `observerToolResultMaxChars` |
 
 ### `_notes` and `_comment` fields
 
@@ -550,7 +499,7 @@ These are preserved by `saveUnifiedConfig()` and ignored by the runtime. Good fo
 |------|---------|
 | `~/.pi/agent/pi-blackhole/pi-blackhole-config.json` | Main config |
 | `~/.pi/agent/pi-blackhole/pi-blackhole-cooldown.json` | Persisted model cooldowns (survives restarts) |
-| `~/.pi/agent/pi-blackhole/<sessionId>-pending.json` | Per-session pending state (manual compaction mode) |
+| `~/.pi/agent/pi-blackhole/<sessionId>-pending.json` | Historical legacy pending state (read-only; no new files written) |
 | `~/.pi/agent/pi-blackhole/debug.ndjson` | Debug logging output (when `debugLog: true`). Rotates at 10 MB (renamed to `.1`, then overwritten). |
 | `/tmp/pi-blackhole-debug.json` | Debug snapshot (when `debug: true`) — overwritten each compaction |
 
@@ -563,11 +512,11 @@ These override config file values at load time, applied AFTER config is parsed. 
 | `PI_BLACKHOLE_PASSIVE` | Sets `compaction: "off"` + `memory: false` | `1`, `true`, `yes`, `on` |
 | `PI_BLACKHOLE_COMPACTION` | Overrides `compaction` | `auto`, `manual`, `off` |
 | `PI_BLACKHOLE_COMPACTION_ENGINE` | Overrides `compactionEngine` | `blackhole`, `pi-default` |
-| `PI_BLACKHOLE_CACHE_RETENTION` | Overrides `cacheRetention` (worker prompt cache) | `none`, `short`, `long` |
+| `PI_BLACKHOLE_CACHE_RETENTION` | Overrides `cacheRetention` (observer prompt cache) | `none`, `short`, `long` |
 | `PI_BLACKHOLE_SUBAGENT_MEMORY` | Overrides `subagentMemory` | `off`, `inherit` |
 | `PI_BLACKHOLE_SUBAGENT_MARKERS` | Extra env names that mark a session as a subagent | comma-separated names |
 
-`subagentMemory` defaults to `"off"`: OM workers and OM injection are skipped in detected subagent sessions, while compaction is unaffected. Under `"off"`, an inherited `PI_BLACKHOLE_MEMORY=true` does not re-enable children; use `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` for a per-child opt-in. `memory: false` still disables OM everywhere. A resumed session is treated as main unless a positive child signal is present, and the ancestry registry is pruned at session shutdown (reload excepted).
+`subagentMemory` defaults to `"off"`: the checkpoint observer and memory injection are skipped in detected subagent sessions, while compaction is unaffected. Under `"off"`, an inherited `PI_BLACKHOLE_MEMORY=true` does not re-enable children; use `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` for a per-child opt-in. `memory: false` still disables OM everywhere. A resumed session is treated as main unless a positive child signal is present, and the ancestry registry is pruned at session shutdown (reload excepted).
 
 Legacy aliases (still work): `PI_VCC_OM_PASSIVE`, `PI_OBSERVATIONAL_MEMORY_PASSIVE`.
 
@@ -578,12 +527,12 @@ These are processed in `loadUnifiedConfig()` in `unified-config.ts`. The passive
 | Command | What it does |
 |---------|-------------|
 | `/blackhole` | Compact the conversation. Subcommands: `configure` (settings overlay), `om-off` / `om-on` (toggle memory without editing config) |
-| `/blackhole-memory` | Pipeline status: token progress, observation/reflection counts, pending data, last errors |
-| `/blackhole-memory view` | Show visible memories (after compaction trimming), copied to clipboard |
-| `/blackhole-memory full` | Show ALL recorded memories including dropped observations, copied to clipboard |
+| `/blackhole-memory` | Checkpoint/context status plus historical legacy ledger counts when present |
+| `/blackhole-memory view` | Show historical visible observations/reflections (legacy ledger compatibility), copied to clipboard |
+| `/blackhole-memory full` | Show ALL historical recorded observations/reflections including dropped records, copied to clipboard |
 | `/blackhole-recall <refs/query>` | Search session history or open refs. Supports `#N`, `#N-M`, `#N:text`/`#N:path`, `mN`, 12-hex memory/checkpoint record ids, `source:file`, `page:N` |
 | `/blackhole-export [out:<path>]` | Export distilled project memory (observations/reflections across past sessions + pending buffers) to import-ready markdown, deduped and ranked |
-| `/blackhole cleanup` | Scan and interactively clean up orphaned `*-pending.json` files |
+| `/blackhole cleanup` | Scan and interactively clean up orphaned historical `*-pending.json` files |
 
 ---
 
@@ -591,7 +540,7 @@ These are processed in `loadUnifiedConfig()` in `unified-config.ts`. The passive
 
 **Do not hardcode model IDs from your own knowledge without checking.** Pi's model registry is the source of truth for what's available. However, built-in providers (openrouter, cerebras, ollama, etc.) have models that may not be in `models.json` — if the user says "I want to use Qwen via OpenRouter," and OpenRouter is a known provider, construct the model ID and it will work. The model ID format matters (case, separators). When in doubt, ask the user for the exact model ID they use.
 
-**Do not set every worker to the session model.** The whole point of background workers is to use cheap/free models. The session model is expensive, and it is no longer tried unless you opt in with `sessionFallback: true` — so give each stage its own cheap primary plus cross-provider fallbacks rather than leaning on the main model.
+**Do not set the observer to the session model.** The whole point of the background observer is to use a cheap/free model. The session model is expensive and is not tried unless you opt in with `sessionFallback: true` — give the observer a cheap primary plus cross-provider fallbacks rather than leaning on the main model.
 
 **Do not set all fallbacks from the same provider as the primary.** If OpenRouter is rate-limiting, another OpenRouter model is also rate-limited. Pick fallbacks from different providers (cerebras, ollama, zai, opencode). The runtime doesn't check for this — it just tries candidates in order.
 
@@ -612,7 +561,7 @@ These are processed in `loadUnifiedConfig()` in `unified-config.ts`. The passive
 The config is written to `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`. The user needs to:
 
 1. `/reload` or restart Pi to pick up the new config
-2. Run `/blackhole-memory` to confirm the pipeline starts and shows expected settings
+2. Run `/blackhole-memory` to confirm checkpoint/context settings and historical ledger status
 3. (Optional) Run `/blackhole` to test a compaction
 
 After verification, the setup is complete. The user can forget about it until they want to change models or thresholds.
