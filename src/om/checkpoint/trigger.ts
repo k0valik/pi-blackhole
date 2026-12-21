@@ -10,11 +10,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesSkippedProvider } from "../../core/provider-skip.js";
 import type { SubagentContextLike } from "../../core/subagent-detector.js";
 import type { Entry } from "../ledger/types.js";
-import { debugLog } from "../debug-log.js";
+import { debugLog, withDebugLogContext } from "../debug-log.js";
 import { isStaleExtensionContextError } from "../retryable-error.js";
 import type { Runtime } from "../runtime.js";
+import { modelIdentity } from "../worker-usage.js";
 import type { CheckpointObserverCtx } from "./observer.js";
-import { CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS, runCheckpointObserverPass } from "./observer.js";
+import {
+  CHECKPOINT_OBSERVER_STATIC_PROMPT_TOKENS,
+  createCheckpointRunId,
+  runCheckpointObserverPass,
+} from "./observer.js";
 import {
   checkpointObserverBudget,
   checkpointSummaryBudgetTokens,
@@ -24,7 +29,14 @@ import {
 import { renderObserverPreamble } from "./render.js";
 import { contextAccountingDebug } from "../context-accounting.js";
 import { autoCompactThreshold } from "../model-budget.js";
-import { COMPACTION_NOTICE_FRACTION, compactionCycleNumber, nextCheckpointDue } from "./store.js";
+import {
+  COMPACTION_NOTICE_FRACTION,
+  checkpointsSinceLastCompaction,
+  collectCheckpoints,
+  compactionCycleNumber,
+  nextCheckpointDue,
+  uncoveredSourceEntries,
+} from "./store.js";
 
 const noticeSentByRuntime = new WeakMap<Runtime, Map<string, string>>();
 
@@ -57,6 +69,7 @@ function sendNotice(
   runtime: Runtime,
   ctx: CheckpointObserverCtx,
   key: string,
+  mainContext?: Record<string, unknown>,
 ): void {
   let map = noticeSentByRuntime.get(runtime);
   if (!map) {
@@ -90,7 +103,11 @@ function sendNotice(
   } catch {
     // Stale UI context — harmless.
   }
-  debugLog("checkpoint.notice_sent", { key }, runtime.config.debugLog === true);
+  debugLog(
+    "checkpoint.notice_sent",
+    { key, ...(mainContext ? { mainContext } : {}) },
+    runtime.config.debugLog === true,
+  );
 }
 
 export function observerSpacingForTrigger(
@@ -137,7 +154,7 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
     runtime.dispose();
   });
 
-  const launch = (ctx: CheckpointObserverCtx) => {
+  const launch = (ctx: CheckpointObserverCtx, trigger: "agent_start" | "turn_end") => {
     try {
       runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
       if (runtime.isConsolidationShutdownSuppressed()) return;
@@ -149,55 +166,122 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
       const due = nextCheckpointDue(entries, runtime.config, ctx.model, {
         observerSpacingTokens: observerSpacingForTrigger(runtime, entries, ctx.model),
       });
-      const cycleKey = `${ctx.sessionManager.getSessionId()}:${compactionCycleNumber(entries)}`;
+      const cycle = compactionCycleNumber(entries);
+      const inCycleCheckpoints = checkpointsSinceLastCompaction(entries).length;
+      const cycleKey = `${sessionId ?? ctx.sessionManager.getSessionId()}:${cycle}`;
+      const mainContext = {
+        ...contextAccountingDebug(due.measurement),
+        entries: entries.length,
+        checkpoints: collectCheckpoints(entries).length,
+        cycle,
+      };
       if (due.tokens >= Math.floor(due.threshold * COMPACTION_NOTICE_FRACTION)) {
-        sendNotice(pi, runtime, ctx, `notice:${cycleKey}`);
+        sendNotice(pi, runtime, ctx, `notice:${cycleKey}`, mainContext);
       }
       if (!due.due) return;
-      if (runtime.isConsolidationRetryGated()) return;
+      if (runtime.isConsolidationRetryGated()) {
+        debugLog(
+          "checkpoint.trigger_skip",
+          {
+            trigger,
+            sessionId,
+            cycle,
+            reason: "retry_gated",
+            fraction: due.fraction,
+            dueReason: due.reason,
+            mainContext,
+          },
+          runtime.config.debugLog === true,
+        );
+        return;
+      }
       if (runtime.consolidationInFlight) {
         const generation = runtime.captureGeneration(currentSessionIdentity(ctx));
         const detachedCtx = ctx;
-        runtime.requestConsolidationRecheck(generation, () => launch(detachedCtx));
+        debugLog(
+          "checkpoint.trigger_skip",
+          {
+            trigger,
+            sessionId,
+            cycle,
+            reason: "consolidation_in_flight",
+            fraction: due.fraction,
+            dueReason: due.reason,
+            mainContext,
+          },
+          runtime.config.debugLog === true,
+        );
+        runtime.requestConsolidationRecheck(generation, () => launch(detachedCtx, trigger));
         return;
       }
       const generation = runtime.captureGeneration(currentSessionIdentity(ctx));
-      if (!runtime.isGenerationActive(generation)) return;
-      const runId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
-      debugLog(
-        "checkpoint.launch",
-        {
-          fraction: due.fraction,
-          reason: due.reason,
-          uncoveredTokens: due.uncoveredTokens,
-          observerSpacingTokens: due.observerSpacingTokens,
-          context: contextAccountingDebug(due.measurement),
+      if (!runtime.isGenerationActive(generation)) {
+        debugLog(
+          "checkpoint.trigger_skip",
+          {
+            trigger,
+            sessionId,
+            cycle,
+            reason: "stale_generation",
+            fraction: due.fraction,
+            dueReason: due.reason,
+            mainContext,
+          },
+          runtime.config.debugLog === true,
+        );
+        return;
+      }
+      const runId = createCheckpointRunId();
+      withDebugLogContext(
+        { enabled: runtime.config.debugLog === true, cwd: ctx.cwd, runId },
+        () => {
+          debugLog(
+            "checkpoint.launch",
+            {
+              trigger,
+              sessionId,
+              cycle,
+              inCycleCheckpoints,
+              fraction: due.fraction,
+              reason: due.reason,
+              uncoveredEntries: uncoveredSourceEntries(entries).length,
+              uncoveredTokens: due.uncoveredTokens,
+              observerSpacingTokens: due.observerSpacingTokens,
+              sessionModel: modelIdentity(ctx.model as { provider?: unknown; id?: unknown }),
+              hasUI: ctx.hasUI,
+              mainContext,
+            },
+            runtime.config.debugLog === true,
+          );
+          void runtime.launchConsolidationTask(ctx, async () => {
+            runtime.consolidationPhase = "observer";
+            runtime.failedInCycle.clear();
+            runtime.turnCapSkippedInCycle.clear();
+            runtime.sizeSkippedInCycle.clear();
+            runtime.resolveFailureNotified = false;
+            try {
+              await runCheckpointObserverPass(pi, runtime, ctx, generation);
+            } finally {
+              runtime.consolidationPhase = undefined;
+            }
+          });
         },
-        runtime.config.debugLog === true,
       );
-      void runtime.launchConsolidationTask(ctx, async () => {
-        runtime.consolidationPhase = "observer";
-        runtime.failedInCycle.clear();
-        runtime.turnCapSkippedInCycle.clear();
-        runtime.sizeSkippedInCycle.clear();
-        runtime.resolveFailureNotified = false;
-        try {
-          await runCheckpointObserverPass(pi, runtime, ctx, generation);
-        } finally {
-          runtime.consolidationPhase = undefined;
-        }
-      });
-      void runId;
     } catch (error) {
       if (isStaleExtensionContextError(error)) return;
       debugLog(
         "checkpoint.trigger_error",
-        { error: error instanceof Error ? error.message : String(error) },
+        {
+          trigger,
+          error: error instanceof Error ? error.message : String(error),
+        },
         runtime.config.debugLog === true,
       );
     }
   };
 
-  pi.on("agent_start", (_event, ctx) => launch(ctx as unknown as CheckpointObserverCtx));
-  pi.on("turn_end", (_event, ctx) => launch(ctx as unknown as CheckpointObserverCtx));
+  pi.on("agent_start", (_event, ctx) =>
+    launch(ctx as unknown as CheckpointObserverCtx, "agent_start"),
+  );
+  pi.on("turn_end", (_event, ctx) => launch(ctx as unknown as CheckpointObserverCtx, "turn_end"));
 }

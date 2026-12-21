@@ -25,6 +25,7 @@ import { classifyCooldownCause, isDeterministicError } from "./retryable-error.j
 import type { ModelRegistry, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import type { AuthResult } from "@earendil-works/pi-ai";
 import { debugLog } from "./debug-log.js";
+import { modelIdentity } from "./worker-usage.js";
 import type { PendingSelfCompact } from "./checkpoint/types.js";
 import {
   detectSubagentSession,
@@ -854,7 +855,9 @@ export class Runtime {
     const stageName = this.consolidationPhase ?? "unknown";
 
     // Try configured candidates
-    for (const candidate of candidates) {
+    for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
+      const candidate = candidates[candidateIndex];
+      if (!candidate) continue;
       signal?.throwIfAborted();
       const key = modelKey(candidate);
 
@@ -965,6 +968,18 @@ export class Runtime {
       // to recover the credential-resolved baseUrl (only GitHub Copilot's
       // OAuth emits one; other providers pay the call cost but are unaffected).
       const resolvedModel = await withResolvedAuthEndpoint(ctx.modelRegistry, configured, auth);
+      debugLog(
+        "model.resolved",
+        {
+          stage: stageName,
+          model: modelIdentity(resolvedModel) ?? `${candidate.provider}/${candidate.id}`,
+          source: "candidate",
+          candidateIndex,
+          candidateCount: candidates.length,
+          fallback: candidateIndex > 0,
+        },
+        this.config.debugLog === true,
+      );
 
       return {
         ok: true,
@@ -982,6 +997,11 @@ export class Runtime {
     if (this.config.sessionFallback !== false) {
       const sessionModel = ctx.model;
       if (!sessionModel) {
+        debugLog(
+          "model.unavailable",
+          { stage: stageName, reason: "session_model_missing" },
+          this.config.debugLog === true,
+        );
         return {
           ok: false,
           reason: `no model available for ${stageName} (all candidates exhausted, no session model)`,
@@ -1005,6 +1025,15 @@ export class Runtime {
           cooldownHours: ctx.stageModel?.cooldownHours,
         })
       ) {
+        debugLog(
+          "model.unavailable",
+          {
+            stage: stageName,
+            reason: "session_cooldown",
+            model: `${sessionIdentity.provider}/${sessionIdentity.id}`,
+          },
+          this.config.debugLog === true,
+        );
         return {
           ok: false,
           reason: `session model ${sessionIdentity.provider}/${sessionIdentity.id} in cooldown (deterministic error, will retry after window)`,
@@ -1023,6 +1052,15 @@ export class Runtime {
           modelKey({ provider: sessionIdentity.provider, id: sessionIdentity.id }),
         )
       ) {
+        debugLog(
+          "model.unavailable",
+          {
+            stage: stageName,
+            reason: "session_failed_this_cycle",
+            model: `${sessionIdentity.provider}/${sessionIdentity.id}`,
+          },
+          this.config.debugLog === true,
+        );
         return {
           ok: false,
           reason: `no model available for ${stageName} (all candidates exhausted, session model ${sessionIdentity.provider}/${sessionIdentity.id} failed this cycle)`,
@@ -1038,6 +1076,15 @@ export class Runtime {
           modelKey({ provider: sessionIdentity.provider, id: sessionIdentity.id }),
         )
       ) {
+        debugLog(
+          "model.unavailable",
+          {
+            stage: stageName,
+            reason: "session_size_skipped",
+            model: `${sessionIdentity.provider}/${sessionIdentity.id}`,
+          },
+          this.config.debugLog === true,
+        );
         return {
           ok: false,
           reason: `no model available for ${stageName} (all candidates exhausted, session model ${sessionIdentity.provider}/${sessionIdentity.id} too small for this input)`,
@@ -1060,6 +1107,11 @@ export class Runtime {
         signal?.throwIfAborted();
       }
       if (!auth.ok || !hasAuth) {
+        debugLog(
+          "model.unavailable",
+          { stage: stageName, reason: "session_no_auth", provider: sessionProvider },
+          this.config.debugLog === true,
+        );
         return {
           ok: false,
           reason: `no auth for session model provider "${sessionProvider}"`,
@@ -1070,6 +1122,18 @@ export class Runtime {
       // to recover the credential-resolved baseUrl (only GitHub Copilot's
       // OAuth emits one; other providers pay the call cost but are unaffected).
       const resolvedModel = await withResolvedAuthEndpoint(ctx.modelRegistry, sessionModel, auth);
+      const sessionModelId = modelIdentity(sessionModel);
+      debugLog(
+        "model.resolved",
+        {
+          stage: stageName,
+          ...(sessionModelId ? { model: sessionModelId } : {}),
+          source: "session",
+          fallback: true,
+          candidateCount: candidates.length,
+        },
+        this.config.debugLog === true,
+      );
 
       return {
         ok: true,
@@ -1091,6 +1155,15 @@ export class Runtime {
       ctx.ui,
       `sessionFallback:${stageName}`,
       `Observational memory: ${stageName} skipped — all candidates failed (sessionFallback disabled, won't use main model)`,
+    );
+    debugLog(
+      "model.unavailable",
+      {
+        stage: stageName,
+        reason: "session_fallback_disabled",
+        candidateCount: candidates.length,
+      },
+      this.config.debugLog === true,
     );
     this.resolveFailureNotified = true;
 

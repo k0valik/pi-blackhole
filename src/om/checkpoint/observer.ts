@@ -41,12 +41,14 @@ import {
   serializeSourceAddressedBranchEntries,
 } from "../serialize.js";
 import { isStaleExtensionContextError, WorkerStreamError } from "../retryable-error.js";
-import { debugLog, withDebugLogContext } from "../debug-log.js";
+import { contextAccountingDebug, measureContextUsage } from "../context-accounting.js";
+import { currentDebugLogRunId, debugLog, withDebugLogContext } from "../debug-log.js";
 import type { Entry, WorkerUsage } from "../ledger/types.js";
 import type { Runtime, RuntimeGeneration } from "../runtime.js";
 import {
   buildCoverageRange,
   collectCheckpoints,
+  compactionCycleNumber,
   latestCheckpoint,
   makeObserverCheckpoint,
   uncoveredSourceEntries,
@@ -342,6 +344,36 @@ function branchStillAllowsObserverCommit(snapshot: Entry[], live: Entry[]): bool
   return true;
 }
 
+export function createCheckpointRunId(): string {
+  return `checkpoint-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
+}
+
+/** Compact main-session context snapshot for observer lifecycle telemetry. */
+export function checkpointMainContextDebug(
+  entries: Entry[],
+  config: Runtime["config"],
+  model: unknown,
+): Record<string, unknown> {
+  const measurement = measureContextUsage(entries, config, model as any);
+  return {
+    ...contextAccountingDebug(measurement),
+    entries: entries.length,
+    checkpoints: collectCheckpoints(entries).length,
+    cycle: compactionCycleNumber(entries),
+  };
+}
+
+function safeErrorText(error: unknown, maxChars = 500): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.length > maxChars ? `${message.slice(0, maxChars - 3)}...` : message;
+}
+
+interface ObserverPassTelemetry {
+  attempts: number;
+  lastModel?: string;
+  lastSource?: "candidate" | "session";
+}
+
 export async function runCheckpointObserverPass(
   pi: ExtensionAPI,
   runtime: Runtime,
@@ -350,47 +382,129 @@ export async function runCheckpointObserverPass(
   deps?: { runAgent?: typeof runCheckpointObserverAgent },
 ): Promise<CheckpointObserverPassResult> {
   runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
-  let entries: Entry[];
-  try {
-    entries = [...(ctx.sessionManager.getBranch() as Entry[])];
-  } catch (error) {
-    if (isStaleExtensionContextError(error)) return { ok: false, reason: "stale_ctx" };
-    throw error;
-  }
-  const uncovered = uncoveredSourceEntries(entries);
-  if (uncovered.length === 0) return { ok: false, skipped: true, reason: "no_new_content" };
+  const enabled = runtime.config.debugLog === true;
+  const runId = currentDebugLogRunId() ?? createCheckpointRunId();
+  return withDebugLogContext({ enabled, cwd: ctx.cwd, runId }, async () => {
+    const passStartedAt = Date.now();
+    const telemetry: ObserverPassTelemetry = { attempts: 0 };
+    const dbg = (event: string, data: Record<string, unknown> = {}) =>
+      debugLog(event, data, enabled);
 
-  const sessionId = ctx.sessionManager.getSessionId();
-  const activeGeneration = generation ?? runtime.captureGeneration(sessionId);
-  if (!runtime.isGenerationActive(activeGeneration)) {
-    return { ok: false, skipped: true, reason: "stale_generation" };
-  }
+    const readMainContext = (): Record<string, unknown> | undefined => {
+      try {
+        return checkpointMainContextDebug(
+          ctx.sessionManager.getBranch() as Entry[],
+          runtime.config,
+          ctx.model,
+        );
+      } catch {
+        return undefined;
+      }
+    };
 
-  const observerRun = runtime.beginCheckpointObserver(sessionId);
-  if (!observerRun) return { ok: false, skipped: true, reason: "observer_in_flight" };
-  const observerSignal = observerRun.controller.signal;
-  const forwardAbort = () => {
-    if (!observerRun.controller.signal.aborted) {
-      observerRun.controller.abort(activeGeneration.signal.reason);
-    }
-  };
-  activeGeneration.signal.addEventListener("abort", forwardAbort, { once: true });
-  if (activeGeneration.signal.aborted) forwardAbort();
-  const cancelledResult = (): CheckpointObserverPassResult => ({
-    ok: false,
-    skipped: true,
-    reason: !runtime.isGenerationActive(activeGeneration)
-      ? "stale_generation"
-      : "observer_cancelled",
-  });
-  const runId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
-  try {
-    return await withDebugLogContext(
-      { enabled: runtime.config.debugLog === true, cwd: ctx.cwd, runId },
-      async () => {
+    const routineNotice = (message: string, unlockGate = false): boolean => {
+      if (typeof runtime.tryEmitWorkerInfo !== "function") return false;
+      if (unlockGate && typeof runtime.resetInfoGate === "function") runtime.resetInfoGate();
+      return runtime.tryEmitWorkerInfo(ctx.hasUI, ctx.ui, message);
+    };
+
+    const warningNotice = (key: string, message: string): void => {
+      if (!ctx.hasUI) return;
+      const text = `Observational memory: ${message}`;
+      if (typeof runtime.emitNotice === "function") {
+        runtime.emitNotice(true, ctx.ui, key, text, "warning");
+        return;
+      }
+      try {
+        ctx.ui?.notify(text, "warning");
+      } catch {
+        // Stale UI context — harmless.
+      }
+    };
+
+    const logSkip = (reason: string, data: Record<string, unknown> = {}) => {
+      dbg("checkpoint.skip", { reason, ...data });
+    };
+
+    const finish = (
+      result: CheckpointObserverPassResult,
+      extra: Record<string, unknown> = {},
+    ): CheckpointObserverPassResult => {
+      const mainContext = readMainContext();
+      const outcome = result.ok ? "ok" : result.skipped ? "skipped" : "failed";
+      dbg("checkpoint.finish", {
+        outcome,
+        ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.error ? { error: safeErrorText(result.error) } : {}),
+        durationMs: Date.now() - passStartedAt,
+        attempts: telemetry.attempts,
+        ...(telemetry.lastModel ? { model: telemetry.lastModel } : {}),
+        ...(telemetry.lastSource ? { source: telemetry.lastSource } : {}),
+        ...(result.record ? { recordId: result.record.id, sequence: result.record.sequence } : {}),
+        ...(mainContext ? { mainContext } : {}),
+        ...extra,
+      });
+      return result;
+    };
+
+    const runInner = async (): Promise<CheckpointObserverPassResult> => {
+      let entries: Entry[];
+      try {
+        entries = [...(ctx.sessionManager.getBranch() as Entry[])];
+      } catch (error) {
+        if (isStaleExtensionContextError(error)) {
+          logSkip("stale_ctx", { message: safeErrorText(error) });
+          return { ok: false, reason: "stale_ctx" };
+        }
+        throw error;
+      }
+      let mainContextAtStart: Record<string, unknown> | undefined;
+      try {
+        mainContextAtStart = checkpointMainContextDebug(entries, runtime.config, ctx.model);
+      } catch {
+        mainContextAtStart = undefined;
+      }
+      const uncovered = uncoveredSourceEntries(entries);
+      if (uncovered.length === 0) {
+        routineNotice("Observational memory: observer skipped (no new content)", true);
+        logSkip("no_new_content", { branchEntries: entries.length });
+        return { ok: false, skipped: true, reason: "no_new_content" };
+      }
+
+      const sessionId = ctx.sessionManager.getSessionId();
+      const activeGeneration = generation ?? runtime.captureGeneration(sessionId);
+      if (!runtime.isGenerationActive(activeGeneration)) {
+        logSkip("stale_generation", { branchEntries: entries.length });
+        return { ok: false, skipped: true, reason: "stale_generation" };
+      }
+
+      const observerRun = runtime.beginCheckpointObserver(sessionId);
+      if (!observerRun) {
+        routineNotice("Observational memory: observer skipped (already in flight)", true);
+        logSkip("observer_in_flight", { branchEntries: entries.length });
+        return { ok: false, skipped: true, reason: "observer_in_flight" };
+      }
+      const observerSignal = observerRun.controller.signal;
+      const forwardAbort = () => {
+        if (!observerRun.controller.signal.aborted) {
+          observerRun.controller.abort(activeGeneration.signal.reason);
+        }
+      };
+      activeGeneration.signal.addEventListener("abort", forwardAbort, { once: true });
+      if (activeGeneration.signal.aborted) forwardAbort();
+      const cancelledResult = (): CheckpointObserverPassResult => {
+        const reason = !runtime.isGenerationActive(activeGeneration)
+          ? "stale_generation"
+          : "observer_cancelled";
+        logSkip(reason, { branchEntries: entries.length });
+        return { ok: false, skipped: true, reason };
+      };
+      try {
         let lastError: unknown;
+        let previousModel: string | undefined;
         for (let attempt = 0; attempt < 5; attempt++) {
           if (!runtime.isGenerationActive(activeGeneration)) {
+            logSkip("stale_generation", { attempt, branchEntries: entries.length });
             return { ok: false, skipped: true, reason: "stale_generation" };
           }
           if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
@@ -416,12 +530,14 @@ export async function runCheckpointObserverPass(
             throw error;
           }
           if (!runtime.isGenerationActive(activeGeneration)) {
+            logSkip("stale_generation", { attempt, branchEntries: entries.length });
             return { ok: false, skipped: true, reason: "stale_generation" };
           }
           if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
             return cancelledResult();
           }
           if (!resolved.ok) {
+            logSkip("model_unavailable", { attempt, modelReason: resolved.reason });
             return { ok: false, reason: resolved.reason };
           }
           const candidateConfig =
@@ -445,7 +561,8 @@ export async function runCheckpointObserverPass(
           const priorStateText = renderObserverPreamble(entries, {
             maxTokens: observerPreambleBudgetTokens(baseBudget.usableChunkTokens),
           });
-          const hasPriorCheckpoints = collectCheckpoints(entries).length > 0;
+          const priorCheckpointCount = collectCheckpoints(entries).length;
+          const hasPriorCheckpoints = priorCheckpointCount > 0;
           const budget = checkpointObserverBudget({
             window,
             model: resolved.model,
@@ -453,6 +570,21 @@ export async function runCheckpointObserverPass(
             priorStateText,
             summaryBudgetTokens,
           });
+          const modelId = modelIdentity(resolved.model as any);
+          const modelLabel = modelId ?? "unknown";
+          telemetry.lastModel = modelId;
+          telemetry.lastSource = resolved.source;
+          const budgetDebug = {
+            window: budget.window,
+            inputBudget: budget.inputBudget,
+            outputAllowance: budget.outputAllowance,
+            staticPromptTokens: budget.staticPromptTokens,
+            turnHeadroomTokens: budget.turnHeadroomTokens,
+            safetyMarginTokens: budget.safetyMarginTokens,
+            priorStateTokens: budget.priorStateTokens,
+            usableChunkTokens: budget.usableChunkTokens,
+            summaryBudgetTokens,
+          };
           runtime.lastObserverBudget = {
             window,
             inputBudget: budget.inputBudget,
@@ -460,6 +592,18 @@ export async function runCheckpointObserverPass(
             usableChunkTokens: budget.usableChunkTokens,
           };
           if (budget.usableChunkTokens <= 0) {
+            routineNotice(
+              `Observational memory: observer skipped (input budget exhausted for ${modelLabel}: ` +
+                `${window.toLocaleString()}-token window, ~${budget.priorStateTokens.toLocaleString()}-token background)`,
+              true,
+            );
+            logSkip("observer_input_budget_exhausted", {
+              attempt,
+              model: modelId,
+              source: resolved.source,
+              window,
+              budget: budgetDebug,
+            });
             return { ok: false, reason: "observer_input_budget_exhausted" };
           }
           const serializeOptions = {
@@ -475,6 +619,15 @@ export async function runCheckpointObserverPass(
           );
           const serialized = serializeSourceAddressedBranchEntries(delivered, serializeOptions);
           if (serialized.sourceEntryIds.length === 0) {
+            warningNotice(
+              "checkpoint:no_serializable_source_entries",
+              "observer skipped: source chunk could not be serialized",
+            );
+            logSkip("no_serializable_source_entries", {
+              attempt,
+              model: modelId,
+              source: resolved.source,
+            });
             return { ok: false, reason: "no_serializable_source_entries" };
           }
           const serializedTokens = estimateStringTokens(serialized.text);
@@ -484,15 +637,83 @@ export async function runCheckpointObserverPass(
               `exceeds usable chunk budget (${budget.usableChunkTokens} tokens)`;
             runtime.lastObserverError = message;
             runtime.markConsolidationError();
+            warningNotice(
+              `checkpoint:oversized_source_entry:${modelLabel}`,
+              `observer skipped: oversized head source entry (~${serializedTokens} tokens) exceeds usable chunk budget (${budget.usableChunkTokens} tokens)`,
+            );
+            logSkip("oversized_source_entry", {
+              attempt,
+              model: modelId,
+              source: resolved.source,
+              window,
+              budget: budgetDebug,
+              chunk: {
+                uncoveredEntries: uncovered.length,
+                deliveredEntries: delivered.length,
+                tokens: serializedTokens,
+              },
+            });
             return { ok: false, reason: "oversized_source_entry", error: message };
           }
           const thinking = stageThinking(runtime, candidateConfig);
-          const modelId = modelIdentity(resolved.model);
+          if (attempt > 0) {
+            dbg("checkpoint.observer_retry", {
+              attempt,
+              previousModel: previousModel ?? null,
+              model: modelId,
+              source: resolved.source,
+            });
+          }
+          const chunkDebug = {
+            uncoveredEntries: uncovered.length,
+            deliveredEntries: delivered.length,
+            truncated: delivered.length < uncovered.length,
+            chars: serialized.text.length,
+            tokens: serializedTokens,
+            toolResultMaxChars: serializeOptions.toolResultMaxChars,
+          };
+          dbg("checkpoint.observer_start", {
+            attempt,
+            retry: attempt > 0,
+            ...(attempt > 0 && previousModel ? { previousModel } : {}),
+            model: modelId,
+            source: resolved.source,
+            thinking,
+            window,
+            summaryBudgetTokens,
+            ...(mainContextAtStart ? { mainContext: mainContextAtStart } : {}),
+            prior: {
+              count: priorCheckpointCount,
+              hasPriorCheckpoints,
+              chars: priorStateText.length,
+              tokens: budget.priorStateTokens,
+            },
+            budget: budgetDebug,
+            chunk: chunkDebug,
+            maxTurns: runtime.config.agentMaxTurns ?? 4,
+          });
+          if (attempt > 0) {
+            routineNotice(
+              `Observational memory: observer retrying on ${modelLabel} (attempt ${attempt + 1}, ` +
+                `~${serializedTokens.toLocaleString()}-token chunk, ~${budget.priorStateTokens.toLocaleString()}-token background)`,
+              true,
+            );
+          } else {
+            routineNotice(
+              `Observational memory: observer running on ${modelLabel} ` +
+                `(~${serializedTokens.toLocaleString()}-token chunk, ` +
+                `~${budget.priorStateTokens.toLocaleString()}-token background, ` +
+                `~${budget.usableChunkTokens.toLocaleString()}-token budget)`,
+            );
+          }
           const headers = withProviderAttributionHeaders(
             resolved.model,
             resolved.headers,
             sessionId,
           );
+          const attemptStartedAt = Date.now();
+          telemetry.attempts = attempt + 1;
+          previousModel = modelId;
           try {
             const runAgent = deps?.runAgent ?? runCheckpointObserverAgent;
             const result = await runWorkerAttempt(
@@ -520,7 +741,35 @@ export async function runCheckpointObserverPass(
                   cacheRetention: runtime.config.cacheRetention,
                 }),
             );
+            const attemptDurationMs = Date.now() - attemptStartedAt;
+            dbg("checkpoint.observer_complete", {
+              attempt,
+              model: modelId,
+              source: resolved.source,
+              thinking,
+              durationMs: attemptDurationMs,
+              complete: result.complete === true,
+              citedEntries: result.sourceEntryIds.length,
+              ...(result.usage ? { usage: result.usage } : {}),
+              result: {
+                state: {
+                  completed: result.state.completed.length,
+                  inProgress: result.state.inProgress.length,
+                  blocked: result.state.blocked.length,
+                  nextActions: result.state.nextActions.length,
+                  constraints: result.state.constraints.length,
+                },
+                delta: {
+                  decisions: result.delta.decisions.length,
+                  rejectedApproaches: result.delta.rejectedApproaches.length,
+                  importantEvents: result.delta.importantEvents.length,
+                  filesChanged: result.delta.filesChanged.length,
+                  openQuestions: result.delta.openQuestions.length,
+                },
+              },
+            });
             if (!runtime.isGenerationActive(activeGeneration)) {
+              logSkip("stale_generation", { attempt, branchEntries: entries.length });
               return { ok: false, skipped: true, reason: "stale_generation" };
             }
             if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
@@ -547,28 +796,35 @@ export async function runCheckpointObserverPass(
               liveEntries = ctx.sessionManager.getBranch() as Entry[];
             } catch (error) {
               if (isStaleExtensionContextError(error)) {
-                return {
-                  ok: false,
-                  reason: "stale_ctx",
-                  error: error instanceof Error ? error.message : String(error),
-                };
+                const message = safeErrorText(error);
+                logSkip("stale_ctx", { attempt, model: modelId, source: resolved.source, message });
+                return { ok: false, reason: "stale_ctx", error: message };
               }
               throw error;
             }
             if (!branchStillAllowsObserverCommit(entries, liveEntries)) {
+              logSkip("branch_changed", {
+                attempt,
+                model: modelId,
+                source: resolved.source,
+                snapshotBranchEntries: entries.length,
+                liveBranchEntries: liveEntries.length,
+              });
               return { ok: false, skipped: true, reason: "branch_changed" };
             }
             // Harness-side carry-forward guard: an observer may rewrite the
             // narrative state, but earlier completed milestones and user
             // constraints are unioned unless explicitly superseded.
-            const previousState =
-              latestCheckpoint(liveEntries)?.record.state ?? emptyCheckpointState();
+            const previousCheckpoint = latestCheckpoint(liveEntries);
+            const previousState = previousCheckpoint?.record.state ?? emptyCheckpointState();
             const state = applyStatePatch(previousState, {
               ...result.state,
               ...(result.supersededConstraints
                 ? { supersededConstraints: result.supersededConstraints }
                 : {}),
             });
+            const liveBranchEntriesAtCommit = liveEntries.length;
+            const liveBranchDelta = liveBranchEntriesAtCommit - entries.length;
             const record = makeObserverCheckpoint({
               entries: liveEntries,
               state,
@@ -580,30 +836,67 @@ export async function runCheckpointObserverPass(
             });
             pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
             sendCheckpointBoundaryNote(pi, record);
-            debugLog("checkpoint.recorded", {
+            const recordedAt = Date.now();
+            const stateMerge = {
+              constraintsBefore: previousState.constraints.length,
+              constraintsAfter: state.constraints.length,
+              constraintsSupersededRequested: result.supersededConstraints?.length ?? 0,
+              constraintsRemoved: previousState.constraints.filter(
+                (constraint) => !state.constraints.includes(constraint),
+              ).length,
+              completedBefore: previousState.completed.length,
+              completedAfter: state.completed.length,
+              completedAdded: Math.max(0, state.completed.length - previousState.completed.length),
+            };
+            dbg("checkpoint.recorded", {
               id: record.id,
               sequence: record.sequence,
+              previousSequence: previousCheckpoint?.record.sequence ?? 0,
+              cycle: record.cycle,
               source: record.source,
               coversFromId: record.coversFromId,
               coversUpToId: record.coversUpToId,
               sourceEntryCount: record.sourceEntryIds.length,
               model: modelId,
+              thinking,
+              attempt,
+              durationMs: attemptDurationMs,
+              totalDurationMs: recordedAt - passStartedAt,
+              snapshotBranchEntries: entries.length,
+              liveBranchEntries: liveBranchEntriesAtCommit,
+              liveBranchDelta,
+              rebase: liveBranchDelta > 0 ? "rebased" : "none",
+              stateMerge,
+              stateChars: JSON.stringify(record.state).length,
+              deltaChars: JSON.stringify(record.delta).length,
+              ...(record.narrative ? { narrativeChars: record.narrative.length } : {}),
+              ...(record.usage ? { usage: record.usage } : {}),
             });
             runtime.lastObserverError = undefined;
+            routineNotice(
+              `Observational memory: checkpoint #${record.sequence} saved ` +
+                `(${record.sourceEntryIds.length} entries, ${record.coversFromId} → ${record.coversUpToId}, ${modelLabel})`,
+              true,
+            );
             return { ok: true, record };
           } catch (error) {
             lastError = error;
             if (!runtime.isGenerationActive(activeGeneration)) {
+              logSkip("stale_generation", { attempt, branchEntries: entries.length });
               return { ok: false, skipped: true, reason: "stale_generation" };
             }
             if (observerSignal.aborted || !runtime.isCheckpointObserverRunActive(observerRun)) {
               return cancelledResult();
             }
             const message = error instanceof Error ? error.message : String(error);
-            debugLog("checkpoint.observer_attempt_error", {
+            dbg("checkpoint.observer_attempt_error", {
               attempt,
               model: modelId,
-              message,
+              source: resolved.source,
+              thinking,
+              durationMs: Date.now() - attemptStartedAt,
+              errorName: error instanceof Error ? error.name : typeof error,
+              message: safeErrorText(message),
             });
             if (resolved.source === "candidate") {
               runtime.recordRetryableError(resolved.candidateConfig, error, "observer");
@@ -616,20 +909,45 @@ export async function runCheckpointObserverPass(
               );
             }
             if (isStaleExtensionContextError(error)) {
-              return { ok: false, reason: "stale_ctx", error: message };
+              const safeMessage = safeErrorText(message);
+              logSkip("stale_ctx", {
+                attempt,
+                model: modelId,
+                source: resolved.source,
+                message: safeMessage,
+              });
+              return { ok: false, reason: "stale_ctx", error: safeMessage };
             }
           }
         }
         const message = lastError instanceof Error ? lastError.message : String(lastError);
         runtime.lastObserverError = message;
         runtime.markConsolidationError();
+        warningNotice("checkpoint:observer_failed", `observer failed: ${safeErrorText(message)}`);
         return { ok: false, error: message, reason: "observer_failed" };
-      },
-    );
-  } finally {
-    activeGeneration.signal.removeEventListener("abort", forwardAbort);
-    runtime.endCheckpointObserver(observerRun);
-  }
+      } finally {
+        activeGeneration.signal.removeEventListener("abort", forwardAbort);
+        runtime.endCheckpointObserver(observerRun);
+      }
+    };
+
+    try {
+      return finish(await runInner());
+    } catch (error) {
+      const mainContext = readMainContext();
+      dbg("checkpoint.finish", {
+        outcome: "error",
+        reason: "exception",
+        error: safeErrorText(error),
+        durationMs: Date.now() - passStartedAt,
+        attempts: telemetry.attempts,
+        ...(telemetry.lastModel ? { model: telemetry.lastModel } : {}),
+        ...(telemetry.lastSource ? { source: telemetry.lastSource } : {}),
+        ...(mainContext ? { mainContext } : {}),
+      });
+      throw error;
+    }
+  });
 }
 
 export async function ensureCheckpointCoverageBeforeCompaction(

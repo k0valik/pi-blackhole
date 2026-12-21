@@ -658,7 +658,7 @@ Show the footer status bar: three gauges — O (uncovered source tokens filling 
 
 ### `showWorkerNotifications`
 
-Controls routine checkpoint-observer progress toasts (for example observer running / checkpoint saved). Set to `false` for quiet sessions. Warnings and errors are unaffected: model fallback/unavailability, context-window skips, worker failures, compaction notifications, and explicit `/blackhole*` command output stay visible. The observer notification wiring and additional observer debug points are tracked in `work_docs/plan-checkpointed-compaction-rework.md` (post-cleanup TODO).
+Controls routine checkpoint-observer progress toasts: observer start on the resolved model (chunk/background budget), fallback/retry attempts, checkpoint saved (sequence, coverage, model), and routine skips such as no-new-content or input-budget exhaustion. Set to `false` for quiet sessions. Warnings and errors are unaffected: model fallback/unavailability warnings, oversized-source/serialization skips, observer failures, compaction notifications, and explicit `/blackhole*` command output stay visible.
 
 | Type | Default |
 |------|---------|
@@ -673,7 +673,7 @@ Controls routine checkpoint-observer progress toasts (for example observer runni
 | `debug` | boolean | false | Writes detailed debug snapshots to `/tmp/pi-blackhole-debug.json` |
 | `debugLog` | boolean | false | Writes structured JSONL debug logs to the agent directory |
 
-With `debugLog` enabled, the checkpoint pipeline currently records events such as `checkpoint.launch`, `checkpoint.recorded`, `checkpoint.observer_attempt_error`, `checkpoint.trigger_error`, and `checkpoint.notice_sent`, alongside model-resolution and compaction diagnostics. Additional observer-pipeline debug points (budgets, chunk selection, attempts, skips, and handoff handshakes) are tracked in `work_docs/plan-checkpointed-compaction-rework.md` (post-cleanup TODO). The always-on durable record is the optional `model`/`thinking`/`usage` metadata on checkpoint records; the debug log is the opt-in operational detail.
+With `debugLog` enabled, the checkpoint observer lifecycle is recorded as structured JSONL for natural-use review: `checkpoint.launch` / `checkpoint.trigger_skip` (trigger origin, cycle, backlog, and main-session context accounting), `checkpoint.observer_start` (resolved model/provenance/thinking, prior-state/budget/chunk shape, main context), `checkpoint.observer_retry`, `checkpoint.observer_complete` (attempt timing and result counts), `checkpoint.observer_attempt_error`, `checkpoint.recorded` (sequence, coverage, rebase/live-branch delta, state merge, durations, record sizes), `checkpoint.skip`, `checkpoint.finish` (outcome, attempt count, duration, final model and finish-time main context), `checkpoint.notice_sent`, and `checkpoint.trigger_error`. `model.resolved` records candidate/fallback provenance and `model.unavailable` records why resolution failed; cooldown/size-skip and `self_compact.*`/`compaction_trigger.*` handshake events sit alongside them. Trigger launch and observer pass share one `runId` for correlation. Events carry counts, ids, model names, and timings — never prompt/source text or credentials. The always-on durable record is the optional `model`/`thinking`/`usage` metadata on checkpoint records; the debug log is the opt-in operational detail.
 
 ## Deprecated Keys
 

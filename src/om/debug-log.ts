@@ -29,6 +29,11 @@ export function withDebugLogContext<T>(context: DebugLogContext, fn: () => T): T
   return storage.run({ ...parent, ...context }, fn);
 }
 
+/** Run id of the active debug-log context, used to correlate lifecycle events. */
+export function currentDebugLogRunId(): string | undefined {
+  return storage.getStore()?.runId;
+}
+
 // ── Async buffer ────────────────────────────────────────────────────────────
 
 const BUFFER_FLUSH_MS = 1_000;
