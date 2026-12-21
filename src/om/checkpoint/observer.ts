@@ -657,6 +657,8 @@ export async function ensureCheckpointCoverageBeforeCompaction(
 export interface CheckpointObserverCtx {
   cwd: string;
   hasUI: boolean;
+  /** Current agent abort signal; defined during active tool/turn events. */
+  signal?: AbortSignal;
   ui?: { notify: (message: string, type?: "warning" | "info" | "error") => void };
   model: unknown;
   modelRegistry: any;

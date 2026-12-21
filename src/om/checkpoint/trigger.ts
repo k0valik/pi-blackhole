@@ -5,8 +5,12 @@
  * compaction threshold, and emits a preparation notice near the threshold.
  * Auto observer launches are suppressed in manual/off/pi-default compaction
  * modes; `/blackhole` drives the observer itself in manual flow.
+ *
+ * Post-tool events only prepare the cooperative handoff. They never launch an
+ * observer or compact while a tool batch is still running; those operations
+ * remain at safe lifecycle boundaries.
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
 import { matchesSkippedProvider } from "../../core/provider-skip.js";
 import type { SubagentContextLike } from "../../core/subagent-detector.js";
 import type { Entry } from "../ledger/types.js";
@@ -93,6 +97,33 @@ function sendNotice(
   debugLog("checkpoint.notice_sent", { key }, runtime.config.debugLog === true);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Pi persists tool results only after the whole batch finishes. For notice
+ * accounting, include just this finalized result without mutating the branch.
+ * Nested calls are excluded by the caller because they never enter it.
+ */
+function transientToolResultEntry(event: ToolExecutionEndEvent): Entry {
+  const result = isRecord(event.result) ? event.result : undefined;
+  return {
+    type: "message",
+    id: `blackhole-notice:${event.toolCallId}`,
+    timestamp: new Date().toISOString(),
+    message: {
+      role: "toolResult",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      content: Array.isArray(result?.content) ? result.content : [],
+      ...(result?.details !== undefined ? { details: result.details } : {}),
+      isError: event.isError,
+      timestamp: Date.now(),
+    },
+  };
+}
+
 export function observerSpacingForTrigger(
   runtime: Runtime,
   entries: Entry[],
@@ -137,22 +168,34 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
     runtime.dispose();
   });
 
-  const launch = (ctx: CheckpointObserverCtx) => {
+  const launch = (ctx: CheckpointObserverCtx, finalizedToolResult?: ToolExecutionEndEvent) => {
     try {
       runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
       if (runtime.isConsolidationShutdownSuppressed()) return;
       if (!autoObserverAllowed(runtime, ctx)) return;
       if (runtime.compactInFlight) return;
+      // tool_execution_end fires after this call's abort signal may already
+      // have fired; never inject a handoff request into a cancelled run.
+      if (finalizedToolResult && ctx.signal?.aborted) return;
       const sessionId = currentSessionIdentity(ctx);
       if (sessionId && runtime.pendingSelfCompact?.sessionId === sessionId) return;
+      if (!runtime.isGenerationActive(runtime.captureGeneration(sessionId))) return;
       const entries = ctx.sessionManager.getBranch() as Entry[];
-      const due = nextCheckpointDue(entries, runtime.config, ctx.model, {
-        observerSpacingTokens: observerSpacingForTrigger(runtime, entries, ctx.model),
-      });
+      const due = nextCheckpointDue(
+        finalizedToolResult ? [...entries, transientToolResultEntry(finalizedToolResult)] : entries,
+        runtime.config,
+        ctx.model,
+        {
+          observerSpacingTokens: observerSpacingForTrigger(runtime, entries, ctx.model),
+        },
+      );
       const cycleKey = `${ctx.sessionManager.getSessionId()}:${compactionCycleNumber(entries)}`;
       if (due.tokens >= Math.floor(due.threshold * COMPACTION_NOTICE_FRACTION)) {
         sendNotice(pi, runtime, ctx, `notice:${cycleKey}`);
       }
+      // Steering is delivered after the current batch. Observer launches stay
+      // on agent_start/turn_end so they see the complete persisted branch.
+      if (finalizedToolResult) return;
       if (!due.due) return;
       if (runtime.isConsolidationRetryGated()) return;
       if (runtime.consolidationInFlight) {
@@ -161,7 +204,7 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
         runtime.requestConsolidationRecheck(generation, () => launch(detachedCtx));
         return;
       }
-      const generation = runtime.captureGeneration(currentSessionIdentity(ctx));
+      const generation = runtime.captureGeneration(sessionId);
       if (!runtime.isGenerationActive(generation)) return;
       const runId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
       debugLog(
@@ -200,4 +243,10 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
 
   pi.on("agent_start", (_event, ctx) => launch(ctx as unknown as CheckpointObserverCtx));
   pi.on("turn_end", (_event, ctx) => launch(ctx as unknown as CheckpointObserverCtx));
+  pi.on("tool_execution_end", (event, ctx) => {
+    // Nested calls never become transcript entries, so they cannot change the
+    // context that the preparation notice is accounting for.
+    if (event.parentToolCallId) return;
+    launch(ctx as unknown as CheckpointObserverCtx, event);
+  });
 }
