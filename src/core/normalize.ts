@@ -7,6 +7,12 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { NormalizedBlock } from "../types";
 import { textOf } from "./content";
+import {
+  contentTextWithImages,
+  formatImageReference,
+  isReadToolName,
+  pathFromToolCallArguments,
+} from "./image-reference.js";
 import { sanitize } from "./sanitize";
 import { ASK_TOOL_NAMES } from "../extract/user-decisions.js";
 
@@ -18,7 +24,25 @@ interface LocalBashMessage {
   exitCode: number | undefined;
 }
 
-const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlock[] => {
+function collectReadToolPaths(messages: Message[]): Map<string, string> {
+  const paths = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+    for (const part of msg.content) {
+      if (part.type !== "toolCall" || !isReadToolName(part.name)) continue;
+      if (!part.id || paths.has(part.id)) continue;
+      const path = pathFromToolCallArguments(part.arguments);
+      if (path) paths.set(part.id, path);
+    }
+  }
+  return paths;
+}
+
+const normalizeOne = (
+  msg: Message,
+  msgIndex: number | undefined,
+  readToolPaths: ReadonlyMap<string, string>,
+): NormalizedBlock[] => {
   if (msg.role === "user") {
     const blocks: NormalizedBlock[] = [];
     const text = sanitize(textOf(msg.content));
@@ -28,7 +52,7 @@ const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlo
         if (part.type === "image") {
           blocks.push({
             kind: "user",
-            text: `[image: ${part.mimeType}]`,
+            text: formatImageReference(part),
             sourceIndex: msgIndex,
           });
         }
@@ -52,11 +76,15 @@ const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlo
 
   if (msg.role === "toolResult") {
     const details = (msg as Message & { details?: unknown }).details;
+    const imagePathHint =
+      isReadToolName(msg.toolName) && typeof msg.toolCallId === "string"
+        ? readToolPaths.get(msg.toolCallId)
+        : undefined;
     return [
       {
         kind: "tool_result",
         name: msg.toolName,
-        text: sanitize(textOf(msg.content)),
+        text: sanitize(contentTextWithImages(msg.content, imagePathHint)),
         isError: msg.isError,
         ...(ASK_TOOL_NAMES.has(msg.toolName) && details !== undefined ? { details } : {}),
         sourceIndex: msgIndex,
@@ -116,5 +144,9 @@ const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlo
 export const normalize = (
   messages: Message[],
   sourceIndices?: Array<number | undefined>,
-): NormalizedBlock[] =>
-  messages.flatMap((msg, i) => normalizeOne(msg, sourceIndices ? sourceIndices[i] : i));
+): NormalizedBlock[] => {
+  const readToolPaths = collectReadToolPaths(messages);
+  return messages.flatMap((msg, i) =>
+    normalizeOne(msg, sourceIndices ? sourceIndices[i] : i, readToolPaths),
+  );
+};

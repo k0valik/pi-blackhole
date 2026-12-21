@@ -3,6 +3,7 @@
 ### Fixed
 
 - **Dropper requests no longer grow with the entire reflection history.** The prompt shows bounded reflection evidence linked to the candidates in each request. Coverage and ranking continue to use all candidate support links. A provider-reported input overflow now takes the bounded batching path without cooling the model or committing partial pruning.
+- **Observer and recall serialization keep images as compact file references instead of dropping them or replaying bytes.** Image blocks render as `[image: <path> (<mime>)]` when a path or URI is known, otherwise `[image: <mime>]` or `[image]`; `read` tool-result images inherit the path from their matching read call (including across observer chunks and recall evidence), and VCC normalization preserves the same path-aware placeholders. Main-agent conversation images are unchanged ([#228](https://github.com/k0valik/pi-blackhole/issues/228)).
 
 ---
 
