@@ -29,7 +29,7 @@ vi.mock("../src/commands/blackhole-export", () => ({
   registerBlackholeExportCommand: vi.fn(),
   registerBlackholeExportFlag: registerBlackholeExportFlagMock,
 }));
-vi.mock("../src/om/consolidation", () => ({ registerConsolidationTrigger: vi.fn() }));
+
 vi.mock("../src/om/checkpoint/trigger", () => ({ registerCheckpointTrigger: vi.fn() }));
 vi.mock("../src/om/checkpoint/self-compact", () => ({ registerSelfCompactTool: vi.fn() }));
 vi.mock("../src/om/checkpoint/idle", () => ({ registerIdleCompactionTrigger: vi.fn() }));

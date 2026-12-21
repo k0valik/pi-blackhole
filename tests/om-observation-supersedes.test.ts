@@ -4,9 +4,6 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { runObserver } from "../src/om/agents/observer/agent.js";
-import { OBSERVER_SYSTEM } from "../src/om/agents/observer/prompts.js";
-import { RecordObservationsSchema } from "../src/om/agents/observer/tool-schema.js";
 import {
   buildCompactionProjection,
   foldLedger,
@@ -122,67 +119,5 @@ describe("observation supersession in the ledger", () => {
       ],
     } as any;
     expect(livePoolObservations(entries, pending).map((o) => o.id)).toEqual([FRESH]);
-  });
-});
-
-describe("observer prompt and tool schema", () => {
-  it("observer prompt and schema expose supersedes", () => {
-    expect(OBSERVER_SYSTEM).toContain("supersedes");
-    const item = (RecordObservationsSchema.properties.observations as any).items;
-    expect(Object.keys(item.properties)).toContain("supersedes");
-    expect(item.required ?? []).not.toContain("supersedes");
-  });
-});
-
-describe("runObserver supersedes handling", () => {
-  function loopCalling(batch: unknown[]): any {
-    return ((_p: any, context: any) => ({
-      async *[Symbol.asyncIterator]() {},
-      result: async () => {
-        await context.tools[0].execute("1", { observations: batch, complete: true });
-        return {};
-      },
-    })) as any;
-  }
-  const base = {
-    model: {} as any,
-    apiKey: "k",
-    priorReflections: [],
-    priorObservations: [`[${STALE}] 2026-01-01 12:00 [medium] unresolved: build fails`],
-    priorObservationIds: [STALE],
-    chunk: "[Source entry id: e1]\nfixed",
-    allowedSourceEntryIds: ["e1"],
-  };
-
-  it("keeps only supersedes ids that exist in the shown pool, without failing the batch", async () => {
-    const result = await runObserver({
-      ...base,
-      agentLoop: loopCalling([
-        {
-          content: "resolved: build fails",
-          relevance: "high",
-          sourceEntryIds: ["e1"],
-          supersedes: [STALE, "cccccccccccc", "bogus"],
-        },
-      ]),
-    });
-    expect(result.observations).toHaveLength(1);
-    expect(result.observations?.[0]?.supersedes).toEqual([STALE]);
-  });
-
-  it("omits the field when nothing valid remains", async () => {
-    const result = await runObserver({
-      ...base,
-      agentLoop: loopCalling([
-        {
-          content: "resolved: build fails",
-          relevance: "high",
-          sourceEntryIds: ["e1"],
-          supersedes: ["cccccccccccc"],
-        },
-      ]),
-    });
-    expect(result.observations).toHaveLength(1);
-    expect(result.observations?.[0]).not.toHaveProperty("supersedes");
   });
 });

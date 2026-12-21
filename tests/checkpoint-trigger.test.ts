@@ -121,9 +121,8 @@ describe("registerCheckpointTrigger", () => {
   });
 
   it("registers session lifecycle start/shutdown handlers", async () => {
-    const { runtime, ctx, fire } = makeEnv([]);
+    const { ctx, fire } = makeEnv([]);
     await fire("session_start", { type: "session_start", reason: "startup" }, ctx);
-    expect(runtime.cursorsLoadedSessionId).toBeUndefined();
     await fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
   });
 });

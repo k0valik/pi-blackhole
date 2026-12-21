@@ -22,8 +22,6 @@ import {
   getCooldownEntry,
 } from "./cooldown.js";
 import { classifyCooldownCause, isDeterministicError } from "./retryable-error.js";
-import { readPendingCursors, writePendingCursors } from "./pending.js";
-import type { PendingOMState } from "./pending.js";
 import type { ModelRegistry, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import type { AuthResult } from "@earendil-works/pi-ai";
 import { debugLog } from "./debug-log.js";
@@ -72,30 +70,13 @@ export type ResolveResult =
 
 type NotifyLevel = "warning" | "info" | "error";
 type Notify = (message: string, type?: NotifyLevel) => void;
-export type ConsolidationPhase = "observer" | "reflector" | "dropper";
+export type ConsolidationPhase = "observer";
 
 /** Captures the extension/session generation that owns a unit of deferred work. */
 export interface RuntimeGeneration {
   readonly generation: number;
   readonly sessionIdentity: string | undefined;
   readonly signal: AbortSignal;
-}
-
-export type CursorState = "initial" | "recorded" | "empty" | "error" | "skipped" | "not_due";
-
-export interface PipelineCursor {
-  entryId: string;
-  state: CursorState;
-  /** Signature (sorted observation-id list) of the pool an empty pressure run
-   *  evaluated — dropper only, and only on `"empty"` cursors. It suppresses
-   *  repeat pressure runs until the pool changes; see `consolidation.ts`. */
-  activePoolSignature?: string;
-}
-
-export interface PipelineCursors {
-  observer?: PipelineCursor;
-  reflector?: PipelineCursor;
-  dropper?: PipelineCursor;
 }
 
 export interface ResolveCtx {
@@ -260,8 +241,6 @@ export class Runtime {
   staleCtxWarnedSessions: Set<string> = new Set();
   resolveFailureNotified = false;
   lastObserverError: string | undefined;
-  lastReflectorError: string | undefined;
-  lastDropperError: string | undefined;
   /** Provider -> epoch ms of the last stale availability re-check. */
   availabilityRecheckedAt = new Map<string, number>();
   /** Epoch ms of the last failed consolidation run (any stage). */
@@ -285,10 +264,6 @@ export class Runtime {
    *  per cooldown window instead of one per compaction attempt; a fresh window
    *  (new expiry) announces again. */
   yieldCooldownNoticeKey: string | undefined = undefined;
-  /** In‑memory pipeline cursors — authoritative copy for gating decisions. */
-  cursors: PipelineCursors = {};
-  /** Session ID for which cursors have been loaded/validated.  Undefined until first load. */
-  cursorsLoadedSessionId: string | undefined = undefined;
   /** Info-notification gate: only the first info-level notification per turn/phase is emitted. */
   hasEmittedInfoThisTurn = false;
   /**
@@ -371,8 +346,8 @@ export class Runtime {
    * session and start a new one in the same process with the same Runtime
    * object, so a permanent dispose would wedge every later session. The
    * shutdown guard is scoped to the session that installed it and is cleared
-   * here (dispose intentionally keeps it so queued cursor flushes from the
-   * torn-down session stay blocked).
+   * here (dispose intentionally keeps it so queued work from the torn-down
+   * session stays blocked).
    */
   startSession(sessionIdentity: string | undefined): void {
     // A new session owns the runtime again: a coalesced recheck from the
@@ -1318,81 +1293,6 @@ export class Runtime {
     return Date.now() - this.lastConsolidationErrorAt < CONSOLIDATION_RETRY_COOLDOWN_MS;
   }
 
-  /** Get the current cursor for a pipeline stage. */
-  getCursor(stage: ConsolidationPhase): PipelineCursor | undefined {
-    return this.cursors[stage];
-  }
-
-  /** Advance a stage's cursor to a new entry ID with the given state. */
-  advanceCursor(
-    stage: ConsolidationPhase,
-    entryId: string,
-    state: CursorState,
-    activePoolSignature?: string,
-  ): void {
-    const cursor: PipelineCursor = { entryId, state };
-    if (activePoolSignature) cursor.activePoolSignature = activePoolSignature;
-    this.cursors[stage] = cursor;
-  }
-
-  /** Load cursors from the per‑session pending file into the in‑memory map. */
-  loadCursorsFromPending(sessionId: string): void {
-    try {
-      const stored = readPendingCursors(sessionId);
-      if (!stored) return;
-      if (stored.observer?.entryId && stored.observer?.state) {
-        this.cursors.observer = {
-          entryId: stored.observer.entryId,
-          state: stored.observer.state as CursorState,
-        };
-      }
-      if (stored.reflector?.entryId && stored.reflector?.state) {
-        this.cursors.reflector = {
-          entryId: stored.reflector.entryId,
-          state: stored.reflector.state as CursorState,
-        };
-      }
-      if (stored.dropper?.entryId && stored.dropper?.state) {
-        const activePoolSignature = stored.dropper.activePoolSignature;
-        this.cursors.dropper = {
-          entryId: stored.dropper.entryId,
-          state: stored.dropper.state as CursorState,
-          ...(typeof activePoolSignature === "string" && activePoolSignature
-            ? { activePoolSignature }
-            : {}),
-        };
-      }
-    } catch {
-      // Best‑effort: missing or corrupt files are harmless.
-    }
-  }
-
-  /** Save in‑memory cursors to the per‑session pending file (synchronous, for tests). */
-  saveCursorsToPending(sessionId: string): void {
-    try {
-      writePendingCursors(sessionId, this.cursors as PendingOMState["cursors"]);
-    } catch {
-      // Best‑effort: graceful degradation on read‑only filesystems.
-    }
-  }
-
-  /** Schedule an async flush of cursors to the pending file.
-   *  Uses a micro‑task to avoid blocking the pipeline. */
-  scheduleCursorFlush(sessionId: string): void {
-    const cursors = { ...this.cursors };
-    queueMicrotask(() => {
-      // Only the opted-in shutdown path adds this gate. A queued flush from
-      // its in-flight pipeline must not outlive host invalidation or disposal.
-      if (this.shutdownContextIsActive && (this.disposed || !this.isShutdownContextActive()))
-        return;
-      try {
-        writePendingCursors(sessionId, cursors as PendingOMState["cursors"]);
-      } catch {
-        // Best‑effort: graceful degradation.
-      }
-    });
-  }
-
   launchConsolidationTask(ctx: LaunchCtx, work: () => Promise<void>): Promise<void> {
     // A fresh launch re-evaluates the branch itself, so it supersedes any
     // inherited recheck request — and can never recursively consume one.
@@ -1459,22 +1359,6 @@ export class Runtime {
         this.config.debugLog === true,
       );
     }
-  }
-
-  recordConsolidationStageError(ctx: LaunchCtx, phase: ConsolidationPhase, error: unknown): string {
-    const message = error instanceof Error ? error.message : String(error);
-    if (phase === "observer") this.lastObserverError = message;
-    if (phase === "reflector") this.lastReflectorError = message;
-    if (phase === "dropper") this.lastDropperError = message;
-    if (ctx.hasUI && ctx.ui) {
-      try {
-        ctx.ui.notify(`Observational memory: ${phase} failed: ${message}`, "warning");
-      } catch {
-        // Stale extension context — harmless.
-      }
-    }
-    this.markConsolidationError();
-    return message;
   }
 
   private launchTrackedTask(

@@ -1,37 +1,28 @@
 /**
- * Footer status bar — token gauges plus live worker events, drawn with
- * ctx.ui.setStatus("blackhole", ...).
+ * Footer status bar — checkpoint/context gauges plus live observer events,
+ * drawn with ctx.ui.setStatus("blackhole", ...).
  *
- * Gauges: O = transcript tokens since the last observer run (fills at
- * observeAfterTokens), P = observation pool fill (fills at
- * observationsPoolMaxTokens), X = context tokens since the last compaction
- * (fills at the auto-compaction threshold). A gauge turns warning-colored at
- * or above 100%. O and P are omitted while `memory === false`: the
- * consolidation pipeline hard-returns before any observer runs, so a filling
- * gauge would imply a pass that is never due. They return on the next render
- * when memory is re-enabled (/blackhole om-on).
+ * Gauges:
+ * - O = uncovered source tokens filling the next checkpoint target (fraction
+ *       slot or observer-budget spacing). Hidden while memory is off.
+ * - S = context tokens relative to the self_compact eligibility threshold.
+ * - X = context tokens relative to the auto-compaction threshold.
  *
- * Worker events sit beside the gauges: a spinner while a stage runs, then
- * `✓ +N` for 5 seconds. A stage that skipped itself (nothing due) never
- * appears. Compactions show `✓ [compact] <reason>`.
- *
- * Worker state comes from the runtime, not from inference: the bar reads
- * runtime.consolidationPhase and runtime.consolidationInFlight on every
- * tick, so the consolidation pipeline needs no instrumentation.
- *
- * Ported from the standalone blackhole-status.ts footer extension. Its
- * config-file read, preset-curve copy, token-estimation mirror, and
- * threshold-inference blocks are all replaced by in-repo sources of truth.
+ * Worker events sit beside the gauges: a spinner while the checkpoint observer
+ * runs, then `✓ +N` for 5 seconds when checkpoints were appended. A skipped
+ * observer never appears. Compactions show `✓ [compact] <reason>`.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Runtime, ConsolidationPhase } from "./runtime.js";
 import type { SubagentContextLike } from "../core/subagent-detector.js";
+import type { Entry } from "./ledger/types.js";
 import {
-  foldLedger,
-  observationPoolTokens,
-  rawTokensSinceObservationCoverage,
-  type Entry,
-} from "./ledger/index.js";
+  collectCheckpoints,
+  checkpointsSinceLastCompaction,
+  nextCheckpointDue,
+  resolveCheckpointFractions,
+} from "./checkpoint/store.js";
+import { observerSpacingTokens } from "./checkpoint/budget.js";
 import { autoCompactThreshold } from "./model-budget.js";
 import { measureContextUsage } from "./context-accounting.js";
 import { debugLog } from "./debug-log.js";
@@ -60,15 +51,16 @@ interface WorkerEntry {
 }
 
 interface Counts {
-  observations: number;
-  reflections: number;
-  dropped: number;
+  checkpoints: number;
 }
 
 interface Gauges {
-  obsSince: number;
-  pool: number;
+  uncovered: number;
+  uncoveredTarget: number;
+  selfCompact: number;
+  selfCompactTarget: number;
   ctxTokens: number;
+  ctxTarget: number;
 }
 
 interface StatusBarUi {
@@ -85,14 +77,19 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
   let statusWritten = false;
   let lastRendered: string | undefined;
   const workers: WorkerEntry[] = [];
-  let gauges: Gauges = { obsSince: 0, pool: 0, ctxTokens: 0 };
-  // Change detection so the fold only re-runs when something actually moved.
+  let gauges: Gauges = {
+    uncovered: 0,
+    uncoveredTarget: 1,
+    selfCompact: 0,
+    selfCompactTarget: 1,
+    ctxTokens: 0,
+    ctxTarget: 1,
+  };
+  // Change detection so the branch scan only re-runs when something moved.
   let lastBranchLen = 0;
   let lastTailId: string | undefined;
   let lastInFlight = false;
   let lastPhase: ConsolidationPhase | undefined;
-  // O/P are only measured while memory is on, so a flip of that flag has to
-  // count as a change too (set in recompute; session_start always runs first).
   let lastMemoryOn = true;
 
   function theme(): ThemeShim {
@@ -138,18 +135,17 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
    * Compose the footer string for one theme. Every theme call lives here, so a
    * theme that throws while formatting takes down the composition, not the caller.
    */
-  function composeFooter(t: ThemeShim, cfg: Runtime["config"], threshold: number): string {
+  function composeFooter(t: ThemeShim): string {
     const segments: string[] = [];
-    // O and P describe observational-memory work the consolidation pipeline
-    // never launches while memory === false (it hard-returns first), so a
-    // filling gauge would promise a note-taking pass that cannot run.
     if (runtime.isMemoryEnabled(lastCtx as unknown as SubagentContextLike | undefined)) {
-      segments.push(`${t.fg("muted", "O")}${gaugeBar(t, gauges.obsSince, cfg.observeAfterTokens)}`);
       segments.push(
-        `${t.fg("muted", "P")}${gaugeBar(t, gauges.pool, cfg.observationsPoolMaxTokens)}`,
+        `${t.fg("muted", "O")}${gaugeBar(t, gauges.uncovered, gauges.uncoveredTarget)}`,
       );
     }
-    segments.push(`${t.fg("muted", "X")}${gaugeBar(t, gauges.ctxTokens, threshold)}`);
+    segments.push(
+      `${t.fg("muted", "S")}${gaugeBar(t, gauges.selfCompact, gauges.selfCompactTarget)}`,
+    );
+    segments.push(`${t.fg("muted", "X")}${gaugeBar(t, gauges.ctxTokens, gauges.ctxTarget)}`);
     let s = `${t.fg("success", "bh")} ${segments.join("  ")}`;
     const parts: string[] = [];
     for (const w of workers) {
@@ -178,18 +174,20 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
       return;
     }
     if (!ui.setStatus) return;
-    const cfg = runtime.config;
-    const threshold = autoCompactThreshold(cfg, model);
     let s: string;
     try {
-      s = composeFooter(theme(), cfg, threshold);
+      s = composeFooter(theme());
     } catch (error) {
       // Colors are cosmetic: a theme that throws while formatting must not take
       // down a background agent's timer. Recompose once in plain text; that pass
       // is deliberately unguarded so a failure there still surfaces. An unknown
       // style key also lands here, so record it instead of hiding it.
-      debugLog("statusBar.themeRenderFailed", { error: String(error) }, cfg.debugLog === true);
-      s = composeFooter(EMPTY_THEME, cfg, threshold);
+      debugLog(
+        "statusBar.themeRenderFailed",
+        { error: String(error) },
+        runtime.config.debugLog === true,
+      );
+      s = composeFooter(EMPTY_THEME);
     }
     if (s === lastRendered) return;
     lastRendered = s;
@@ -218,12 +216,10 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     w.settleTimer.unref?.();
   }
 
-  /** Close a running stage. A stage that added nothing (skipped itself) is
-   *  removed silently; one that added entries shows `✓ +N` for SETTLE_MS. */
+  /** Close a running observer. A skipped observer (no new checkpoint) is
+   *  removed silently; one that appended a checkpoint shows `✓ +N` briefly. */
   function finishWorker(w: WorkerEntry, counts: Counts): void {
-    const field =
-      w.type === "observer" ? "observations" : w.type === "reflector" ? "reflections" : "dropped";
-    const delta = w.startCounts ? Math.max(0, counts[field] - w.startCounts[field]) : 0;
+    const delta = w.startCounts ? Math.max(0, counts.checkpoints - w.startCounts.checkpoints) : 0;
     if (delta <= 0) {
       removeWorker(w);
       return;
@@ -236,7 +232,7 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     const running = runningWorker();
     if (runtime.consolidationInFlight) {
       // Covers pre-phase launch: launchConsolidationTask sets inFlight before
-      // the pipeline names its first stage. The tick picks the phase up.
+      // the observer sets its phase. The tick picks the phase up.
       startSpinner();
       const phase = runtime.consolidationPhase;
       if (phase && (!running || running.type !== phase)) {
@@ -244,7 +240,6 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
         workers.push({ type: phase, state: { kind: "running" }, startCounts: counts });
       }
     } else if (running) {
-      // Pipeline finished — settle the stage it was on.
       finishWorker(running, counts);
     }
   }
@@ -254,8 +249,8 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     spinnerTimer = setInterval(() => {
       frame = (frame + 1) % SPINNER_FRAMES.length;
       tick();
-      // Keep ticking while the pipeline runs with no phase yet, so the tick
-      // can pick up the first stage.
+      // Keep ticking while the observer runs with no phase yet, so the tick
+      // can pick up the first phase.
       if (!runningWorker() && !runtime.consolidationInFlight) stopSpinner();
     }, SPINNER_INTERVAL_MS);
     spinnerTimer.unref?.();
@@ -274,10 +269,23 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     sessionManager?: { getBranch?: () => Entry[] };
   }
 
-  // ── ledger reads ───────────────────────────────────────────────────────────
+  // ── checkpoint reads ───────────────────────────────────────────────────────
 
   function branchOf(ctx: BranchCtx | undefined): Entry[] {
     return ctx?.sessionManager?.getBranch?.() ?? [];
+  }
+
+  function nextObserverTarget(entries: Entry[], threshold: number): number {
+    const inCycle = checkpointsSinceLastCompaction(entries).length;
+    const fraction = resolveCheckpointFractions(runtime.config)[inCycle];
+    const fractionTarget = fraction !== undefined ? Math.floor(threshold * fraction) : undefined;
+    const spacingTarget = runtime.lastObserverBudget
+      ? observerSpacingTokens(runtime.lastObserverBudget)
+      : undefined;
+    const targets = [fractionTarget, spacingTarget].filter(
+      (value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0,
+    );
+    return targets.length > 0 ? Math.min(...targets) : Math.max(1, threshold);
   }
 
   function recompute(ctx: BranchCtx): void {
@@ -292,28 +300,27 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     lastTailId = entries[entries.length - 1]?.id;
     lastInFlight = runtime.consolidationInFlight;
     lastPhase = runtime.consolidationPhase;
-    const memoryOn = runtime.isMemoryEnabled(ctx as unknown as SubagentContextLike);
-    lastMemoryOn = memoryOn;
-    // foldLedger also feeds syncWorkers (worker deltas), so it always runs;
-    // the two O/P-only scans are skipped while memory is off, since nothing
-    // can read them until the next render where the gauges reappear.
-    const folded = foldLedger(entries);
-    gauges = {
-      obsSince: memoryOn ? rawTokensSinceObservationCoverage(entries) : 0,
-      // Live active pool only — the P gauge deliberately omits manual-mode
-      // pending batches (the dropper trigger includes them); see issue #120.
-      pool: memoryOn ? observationPoolTokens(entries).tokens : 0,
-      ctxTokens: measureContextUsage(entries, runtime.config, model).tokens,
-    };
-    syncWorkers({
-      observations: folded.observations.length,
-      reflections: folded.reflections.length,
-      dropped: folded.droppedObservationIds.size,
+    lastMemoryOn = runtime.isMemoryEnabled(ctx as unknown as SubagentContextLike);
+    const measurement = measureContextUsage(entries, runtime.config, model);
+    const threshold = measurement.threshold || autoCompactThreshold(runtime.config, model);
+    const due = nextCheckpointDue(entries, runtime.config, model, {
+      observerSpacingTokens: runtime.lastObserverBudget
+        ? observerSpacingTokens(runtime.lastObserverBudget)
+        : undefined,
     });
+    gauges = {
+      uncovered: due.uncoveredTokens,
+      uncoveredTarget: nextObserverTarget(entries, threshold),
+      selfCompact: measurement.tokens,
+      selfCompactTarget: Math.max(1, measurement.selfCompactEligibleAt),
+      ctxTokens: measurement.tokens,
+      ctxTarget: Math.max(1, threshold),
+    };
+    syncWorkers({ checkpoints: collectCheckpoints(entries).length });
     render();
   }
 
-  /** Spinner tick: re-read the ledger only when branch or runtime state moved. */
+  /** Spinner tick: re-read the branch only when branch or runtime state moved. */
   const IDLE_POLL_MS = 1_000;
   let idlePollTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -322,8 +329,8 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
       lastCtx &&
       runtime.consolidationInFlight === lastInFlight &&
       runtime.consolidationPhase === lastPhase &&
-      // A memory flip changes which gauges are measured, so it forces a
-      // recompute instead of a bare render (stale zeros otherwise).
+      // A memory flip changes whether the O gauge is measured, so it forces a
+      // recompute instead of a bare render.
       runtime.isMemoryEnabled(lastCtx as unknown as SubagentContextLike) === lastMemoryOn
     ) {
       try {
@@ -359,9 +366,9 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     clearWorkers();
     if (!ui) return;
     recompute(ctx as BranchCtx);
-    // The pipeline can launch after this module's event handlers ran (handler
-    // order inside one event is not a guarantee we own), and an idle session
-    // emits no events for minutes. Poll runtime state independently of events
+    // The checkpoint observer can launch after this module's event handlers
+    // ran (handler order inside one event is not guaranteed), and an idle
+    // session emits no events for minutes. Poll runtime state independently
     // so no run is missed. tick() is cheap when nothing moved.
     if (!idlePollTimer) {
       idlePollTimer = setInterval(tick, IDLE_POLL_MS);
@@ -376,9 +383,9 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     recompute(ctx as BranchCtx);
   });
 
-  // The consolidation pipeline launches on agent_start/turn_end, so those are
+  // The checkpoint observer launches on agent_start/turn_end, so those are
   // where a run becomes observable. Without these handlers the spinner can
-  // only ever start at agent_end, by which time the pipeline is usually done.
+  // only ever start at agent_end, by which time the observer is usually done.
   pi.on("agent_start", (_event, ctx) => {
     if (!ui) return;
     model = ctx.model ?? model;
@@ -409,7 +416,4 @@ export function registerStatusBar(pi: ExtensionAPI, runtime: Runtime): void {
     ui = undefined;
     lastCtx = undefined;
   });
-
-  // The idle poller starts in session_start and stops in session_shutdown,
-  // so it never runs outside a live session.
 }

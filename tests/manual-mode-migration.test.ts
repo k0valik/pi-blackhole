@@ -4,8 +4,6 @@
  * Tests cover:
  *   - isManualMode() helper correctness (new exported function)
  *   - Config migration preserves manual mode behavior after noAutoCompact is removed
- *   - Consolidation pending-state loading uses isManualMode gate
- *   - Memory command shows manual mode labels via isManualMode
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -110,104 +108,5 @@ describe("Config migration — manual mode parity", () => {
     expect(config.compaction).toBe("manual");
     expect(config.noAutoCompact).toBeUndefined();
     expect(isManualMode(config)).toBe(true);
-  });
-});
-
-// ── Consolidation pending-state loading gate ─────────────────────────────────
-
-describe("Consolidation — pending state loading uses isManualMode", () => {
-  it("anyStageDue receives pending state in manual mode and uses it for reflector checks", async () => {
-    // Verify that the consolidation module reads pending state when in manual mode.
-    // We check this via anyStageDue, which receives the pending parameter
-    // that maybeLaunchConsolidation passes when isManualMode(config) is true.
-    const { Runtime } = await import("../src/om/runtime.js");
-    const { anyStageDue } = await import("../src/om/consolidation.js");
-    const { isManualMode } = await import("../src/core/unified-config.js");
-
-    const runtime = new Runtime();
-    runtime.config.compaction = "manual";
-    runtime.config.observeAfterTokens = 100000;
-    runtime.config.reflectAfterTokens = 1;
-    runtime.config.observationsPoolMaxTokens = 100_000;
-    runtime.config.dropperPressureThreshold = 0.7;
-    runtime.config.reflectorInputMaxTokens = 500;
-
-    // Pending batch with coversUpToId AFTER the cursor → triggers reflector
-    const pending = {
-      observationBatches: [
-        {
-          coversUpToId: "entry-2",
-          data: {
-            observations: [{ id: "o1", content: "test", tokenCount: 4 }],
-          },
-        },
-      ],
-      reflectionBatches: [],
-      droppedBatches: [],
-      observation: { coversUpToId: "entry-2", data: {} },
-      reflection: undefined,
-      dropped: undefined,
-    };
-
-    const entries = [
-      {
-        type: "message",
-        id: "entry-1",
-        message: { role: "user", content: [{ type: "text", text: "hello" }] },
-      },
-      {
-        type: "message",
-        id: "entry-2",
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "world" }],
-        },
-      },
-    ];
-
-    // With pending observation batches after cursor, reflector should be due
-    runtime.advanceCursor("reflector", "entry-1", "recorded");
-    expect(isManualMode(runtime.config)).toBe(true);
-    expect(anyStageDue(entries, runtime, pending)).toBe(true);
-  });
-
-  it("anyStageDue ignores pending in auto mode", async () => {
-    const { Runtime } = await import("../src/om/runtime.js");
-    const { anyStageDue } = await import("../src/om/consolidation.js");
-    const { isManualMode } = await import("../src/core/unified-config.js");
-
-    const runtime = new Runtime();
-    runtime.config.compaction = "auto";
-    runtime.config.observeAfterTokens = 100000;
-    runtime.config.reflectAfterTokens = 10;
-    runtime.config.observationsPoolMaxTokens = 100_000;
-    runtime.config.dropperPressureThreshold = 0.7;
-    runtime.config.reflectorInputMaxTokens = 500;
-
-    const pending = {
-      observationBatches: [
-        {
-          coversUpToId: "entry-1",
-          data: {
-            observations: [{ id: "o1", content: "test", tokenCount: 4 }],
-          },
-        },
-      ],
-      reflectionBatches: [],
-      droppedBatches: [],
-    };
-
-    const entries = [
-      {
-        type: "message",
-        id: "entry-1",
-        message: { role: "user", content: [{ type: "text", text: "hello" }] },
-      },
-    ];
-
-    // In auto mode, pending is ignored — no OM markers on branch, no new data
-    runtime.advanceCursor("reflector", "entry-1", "recorded");
-    expect(isManualMode(runtime.config)).toBe(false);
-    expect(anyStageDue(entries, runtime, pending)).toBe(false);
   });
 });

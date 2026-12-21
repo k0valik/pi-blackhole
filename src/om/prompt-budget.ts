@@ -25,20 +25,11 @@
  * instead of crashing extension load at import (#174).)
  */
 import type { Model } from "@earendil-works/pi-ai";
-import { DROPPER_SYSTEM } from "./agents/dropper/prompts.js";
-import { DropObservationsSchema } from "./agents/dropper/tool-schema.js";
-import { OBSERVER_SYSTEM } from "./agents/observer/prompts.js";
-import { RecordObservationsSchema } from "./agents/observer/tool-schema.js";
-import { buildReflectorSystem, REFLECTOR_SYSTEM } from "./agents/reflector/prompts.js";
 import { CHECKPOINT_OBSERVER_SYSTEM, RecordCheckpointSchema } from "./checkpoint/prompt.js";
-import {
-  RecordReflectionsWithSupersedesSchema,
-  RecordReflectionsSchema,
-} from "./agents/reflector/tool-schema.js";
 import { AGENT_LOOP_MAX_TOKENS, boundedMaxTokens } from "./model-budget.js";
 import { estimateStringTokens } from "./tokens.js";
 
-export type WorkerPromptStage = "observer" | "reflector" | "dropper" | "checkpoint";
+export type WorkerPromptStage = "checkpoint";
 
 /**
  * Fixed user-text framing around the variable content: section headers plus
@@ -91,25 +82,12 @@ function measureStatic(system: string, schema: unknown): number {
   );
 }
 
-/** Static first-turn overhead per worker, measured once at import. */
-const STATIC_PROMPT_TOKENS: Record<WorkerPromptStage, number> = {
-  observer: measureStatic(OBSERVER_SYSTEM, RecordObservationsSchema),
-  reflector: measureStatic(REFLECTOR_SYSTEM, RecordReflectionsSchema),
-  dropper: measureStatic(DROPPER_SYSTEM, DropObservationsSchema),
-  checkpoint: measureStatic(CHECKPOINT_OBSERVER_SYSTEM, RecordCheckpointSchema),
-};
+/** Static first-turn overhead of the checkpoint observer, measured once at import. */
+const STATIC_PROMPT_TOKENS = measureStatic(CHECKPOINT_OBSERVER_SYSTEM, RecordCheckpointSchema);
 
 /** Measured static first-turn overhead (system + tool schema + framing). */
-export function workerStaticPromptTokens(
-  stage: WorkerPromptStage,
-  options?: { timestamps: boolean; supersedes: boolean },
-): number {
-  if (stage === "reflector" && options)
-    return measureStatic(
-      buildReflectorSystem(options),
-      options.supersedes ? RecordReflectionsWithSupersedesSchema : RecordReflectionsSchema,
-    );
-  return STATIC_PROMPT_TOKENS[stage];
+export function workerStaticPromptTokens(_stage: WorkerPromptStage): number {
+  return STATIC_PROMPT_TOKENS;
 }
 
 /**

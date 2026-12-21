@@ -1,11 +1,10 @@
 /**
- * Tests for the footer status bar (src/om/status-bar.ts).
+ * Tests for the checkpoint-aware footer status bar (src/om/status-bar.ts).
  *
- * Covers: gauge rendering (fill, warning state), the memory === false gate
- * that hides the O/P gauges, worker lifecycle derived
- * from runtime state (running spinner, settled ✓ +N, silent skip, 5s clear),
- * the session_compact event note, the statusBar config gate, and shutdown
- * cleanup. Timers run under vi.useFakeTimers.
+ * Covers gauge rendering (O observer backlog, S self-compact readiness, X
+ * context threshold), the memory gate on O, worker lifecycle derived from
+ * runtime checkpoint-observer state, the session_compact event note, the
+ * statusBar config gate, theme failure fallbacks, timers, and shutdown.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,60 +15,34 @@ vi.mock("../src/om/debug-log.js", () => ({
 import { debugLog } from "../src/om/debug-log.js";
 import { registerStatusBar } from "../src/om/status-bar.js";
 import {
-  OM_OBSERVATIONS_DROPPED,
-  OM_OBSERVATIONS_RECORDED,
-  OM_REFLECTIONS_RECORDED,
-  observationPoolTokens,
-} from "../src/om/ledger/index.js";
+  OM_CHECKPOINT_RECORDED,
+  emptyCheckpointDelta,
+  emptyCheckpointState,
+} from "../src/om/checkpoint/types.js";
+import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
+import type { Entry } from "../src/om/ledger/types.js";
 
-// ── fixtures ─────────────────────────────────────────────────────────────────
-
-function msg(id: string, tokens: number) {
-  // Branch summaries keep the compaction-gauge token math (ceil(chars/4)) while
-  // staying observer source entries; custom_message no longer counts (excluded
-  // from observer accounting).
+function sourceEntry(id: string, tokens: number): Entry {
+  // Branch summaries count as observer source entries and estimate at ~chars/4.
   return { type: "branch_summary", id, summary: "x".repeat(tokens * 4) };
 }
 
-function observation(id: string, tokenCount: number) {
-  return {
-    id,
-    content: `obs ${id}`,
-    timestamp: "2025-01-01T00:00:00.000Z",
-    relevance: "medium",
-    sourceEntryIds: ["e1"],
-    tokenCount,
-  };
-}
-
-function reflection(id: string, tokenCount: number) {
-  return { id, content: `ref ${id}`, supportingObservationIds: ["aabbccddeeff"], tokenCount };
-}
-
-function obsRecorded(id: string, coversUpToId: string, observations: unknown[]) {
+function checkpointEntry(id: string, source: Entry = sourceEntry("s0", 1)): Entry {
+  const record = makeObserverCheckpoint({
+    entries: [source],
+    coverage: {
+      coversFromId: source.id,
+      coversUpToId: source.id,
+      sourceEntryIds: [source.id],
+    },
+    state: { ...emptyCheckpointState(), objective: "goal" },
+    delta: emptyCheckpointDelta(),
+  });
   return {
     type: "custom",
     id,
-    customType: OM_OBSERVATIONS_RECORDED,
-    data: { coversUpToId, observations },
-  };
-}
-
-function refRecorded(id: string, coversUpToId: string, reflections: unknown[]) {
-  return {
-    type: "custom",
-    id,
-    customType: OM_REFLECTIONS_RECORDED,
-    data: { coversUpToId, reflections },
-  };
-}
-
-function obsDropped(id: string, coversUpToId: string, observationIds: string[]) {
-  return {
-    type: "custom",
-    id,
-    customType: OM_OBSERVATIONS_DROPPED,
-    data: { coversUpToId, observationIds },
+    customType: OM_CHECKPOINT_RECORDED,
+    data: record,
   };
 }
 
@@ -82,10 +55,9 @@ interface Harness {
   };
   setStatus: ReturnType<typeof vi.fn>;
   ctx: Record<string, unknown>;
-  entries: () => unknown[];
-  setEntries: (entries: unknown[]) => void;
+  entries: () => Entry[];
+  setEntries: (entries: Entry[]) => void;
   lastStatus: () => string | undefined;
-  /** Last status with the fake theme's "style:" markers removed. */
   plain: () => string | undefined;
 }
 
@@ -100,22 +72,22 @@ function setup(configOverrides: Record<string, unknown> = {}): Harness {
     config: {
       statusBar: true,
       memory: true,
-      observeAfterTokens: 15_000,
-      observationsPoolMaxTokens: 20_000,
       compactAfterTokens: 100_000,
+      compactAfterRatio: 0.9,
+      compactReserveTokens: 1,
+      checkpointFractions: [0.35, 0.55],
       ...configOverrides,
     },
     isMemoryEnabled: () => runtime.config.memory !== false,
-    noteSubagentMemorySkip: vi.fn(),
     consolidationInFlight: false,
     consolidationPhase: undefined,
+    lastObserverBudget: undefined as unknown,
   };
   registerStatusBar(pi as never, runtime as never);
 
   const setStatus = vi.fn();
-  // Theme records the style name so tests can assert warning vs dim.
   const theme = { fg: (style: string, text: string) => `${style}:${text}` };
-  let branch: unknown[] = [];
+  let branch: Entry[] = [];
   const ctx = {
     ui: { setStatus, theme },
     sessionManager: { getBranch: () => branch },
@@ -123,6 +95,8 @@ function setup(configOverrides: Record<string, unknown> = {}): Harness {
   };
   const start = handlers["session_start"];
   if (!start) throw new Error("session_start handler was not registered");
+  start({}, ctx);
+
   const lastStatus = () => {
     const calls = setStatus.mock.calls;
     const last = calls[calls.length - 1] as [string, string | undefined] | undefined;
@@ -138,15 +112,13 @@ function setup(configOverrides: Record<string, unknown> = {}): Harness {
     setStatus,
     ctx,
     entries: () => branch,
-    setEntries: (e: unknown[]) => {
-      branch = e;
+    setEntries: (entries: Entry[]) => {
+      branch = entries;
     },
     lastStatus,
-    plain: () => lastStatus()?.replace(/(muted|dim|warning|success|accent):/g, ""),
+    plain: () => lastStatus()?.replace(/(muted|dim|warning|success|accent|error):/g, ""),
   };
 }
-
-// ── tests ────────────────────────────────────────────────────────────────────
 
 describe("status bar", () => {
   beforeEach(() => {
@@ -155,11 +127,10 @@ describe("status bar", () => {
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+    vi.clearAllMocks();
   });
 
-  describe("uninitialized theme", () => {
-    // Pi exposes a truthy theme proxy even before initTheme() has run. Its
-    // property getter, not ctx.ui.theme itself, throws in a headless worker.
+  describe("theme failure handling", () => {
     function unavailableTheme() {
       return new Proxy(
         { fg: (_style: string, text: string) => text },
@@ -173,13 +144,9 @@ describe("status bar", () => {
 
     it("renders plain status when a UI bridge exposes an uninitialized theme", async () => {
       const h = setup();
-      const ctx = {
-        ...h.ctx,
-        hasUI: true,
-        ui: { setStatus: h.setStatus, theme: unavailableTheme() },
-      };
-      await h.fire("session_start", {}, ctx);
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
+      const ui = { setStatus: h.setStatus, theme: unavailableTheme() };
+      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
+      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
 
     it("does not throw from the idle timer when the theme becomes unavailable", async () => {
@@ -188,13 +155,12 @@ describe("status bar", () => {
         setStatus: h.setStatus,
         theme: { fg: (_style: string, text: string) => text },
       };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
+      const ctx = { ...h.ctx, hasUI: true, ui };
+      await h.fire("session_start", {}, ctx);
       ui.theme = unavailableTheme();
       expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
     });
-  });
 
-  describe("theme availability", () => {
     it("renders plain status when the theme getter throws", async () => {
       const h = setup();
       const ui = {
@@ -204,13 +170,13 @@ describe("status bar", () => {
         },
       };
       await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
+      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
 
     it("renders plain status when no theme is provided", async () => {
       const h = setup();
       await h.fire("session_start", {}, { ...h.ctx, ui: { setStatus: h.setStatus } });
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
+      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
 
     it("preserves the theme method receiver", async () => {
@@ -226,8 +192,6 @@ describe("status bar", () => {
     });
 
     it("binds fg to the proxy receiver", async () => {
-      // The installed host exposes `ui.theme` as a Proxy over the active Theme,
-      // so a method read through it must run with the proxy as `this`.
       const theme: { fg: (style: string, text: string) => string } = new Proxy(
         {
           fg(style: string, text: string) {
@@ -246,68 +210,20 @@ describe("status bar", () => {
     });
 
     it("renders plain status when the theme object has no fg yet", async () => {
-      // A bridge may hand out a partially built theme object: truthy, so the
-      // `t ? ...` branch is taken, but `fg` is still missing.
       const h = setup();
-      const ui = { setStatus: h.setStatus, theme: {} };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
+      await h.fire(
+        "session_start",
+        {},
+        { ...h.ctx, hasUI: true, ui: { setStatus: h.setStatus, theme: {} } },
+      );
+      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
 
-    it("re-renders with the new theme after the theme changes", async () => {
+    it("falls back to plain status and logs when a theme fg throws at call time", async () => {
       const h = setup();
-      const ui = {
-        setStatus: h.setStatus,
-        theme: { fg: (style: string, text: string) => `A-${style}:${text}` },
-      };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      expect(h.lastStatus()).toContain("A-success:bh");
-      ui.theme = { fg: (style: string, text: string) => `B-${style}:${text}` };
-      // No ledger change: only the idle poll re-renders.
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(h.lastStatus()).toContain("B-success:bh");
-      expect(h.lastStatus()).not.toContain("A-success:bh");
-    });
-
-    it("falls back to plain status when a theme fg throws at call time", async () => {
-      // A bridge may wrap the host theme method-by-method, so acquiring `fg`
-      // succeeds while calling it still throws until the host is initialized.
-      const h = setup();
-      const ui = {
-        setStatus: h.setStatus,
-        theme: {
-          fg: () => {
-            throw new Error("Theme not initialized. Call initTheme() first.");
-          },
-        },
-      };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
-    });
-
-    it("does not throw from the idle timer when a theme fg throws at call time", async () => {
-      const h = setup();
-      const ui = {
-        setStatus: h.setStatus,
-        theme: { fg: (style: string, text: string) => `S-${style}:${text}` },
-      };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      expect(h.lastStatus()).toContain("S-success:bh");
-      ui.theme = {
-        fg: () => {
-          throw new Error("Theme not initialized. Call initTheme() first.");
-        },
-      };
-      expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
-    });
-
-    it("restores colors after a call-time theme failure on an earlier render", async () => {
-      const h = setup();
-      let ready = false;
       const theme = {
-        fg: (style: string, text: string) => {
-          if (!ready) throw new Error("Theme not initialized. Call initTheme() first.");
+        fg(style: string, text: string) {
+          if (style === "dim") throw new Error("unknown theme color dim");
           return `${style}:${text}`;
         },
       };
@@ -316,539 +232,203 @@ describe("status bar", () => {
         {},
         { ...h.ctx, hasUI: true, ui: { setStatus: h.setStatus, theme } },
       );
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
-      ready = true;
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(h.lastStatus()).toContain("success:bh");
-    });
-
-    it("records a call-time theme failure in the debug log", async () => {
-      vi.mocked(debugLog).mockClear();
-      const h = setup();
-      const ui = {
-        setStatus: h.setStatus,
-        theme: {
-          fg: () => {
-            throw new Error("Theme not initialized. Call initTheme() first.");
-          },
-        },
-      };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      // The fallback must not hide an unrelated formatting failure (e.g. a
-      // misspelled style key) completely.
+      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
       expect(debugLog).toHaveBeenCalledWith(
         "statusBar.themeRenderFailed",
-        { error: expect.stringContaining("Theme not initialized") },
+        { error: expect.stringContaining("unknown theme color dim") },
         false,
       );
     });
 
-    it("picks up a theme initialized after session_start without a ledger change", async () => {
+    it("restores colors after a call-time theme failure on an earlier render", async () => {
       const h = setup();
-      let ready = false;
-      const theme = { fg: (style: string, text: string) => `${style}:${text}` };
+      let broken = true;
       const ui = {
         setStatus: h.setStatus,
-        get theme() {
-          if (!ready) throw new Error("Theme not initialized. Call initTheme() first.");
-          return theme;
-        },
-      };
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
-      ready = true;
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(h.lastStatus()).toContain("success:bh");
-    });
-
-    it("keeps the spinner timer safe without a theme", async () => {
-      const h = setup();
-      let ready = true;
-      const theme = { fg: (_style: string, text: string) => text };
-      const ui = {
-        setStatus: h.setStatus,
-        get theme() {
-          if (!ready) throw new Error("Theme not initialized. Call initTheme() first.");
-          return theme;
+        theme: {
+          fg(style: string, text: string) {
+            if (broken && style === "dim") throw new Error("broken");
+            return `${style}:${text}`;
+          },
         },
       };
       const ctx = { ...h.ctx, hasUI: true, ui };
       await h.fire("session_start", {}, ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "observer";
-      await h.fire("agent_start", {}, ctx);
-      expect(h.lastStatus()).toContain("[observer]");
-      ready = false;
-      expect(() => vi.advanceTimersByTime(80)).not.toThrow();
-      expect(h.lastStatus()).toContain("⠙ [observer]");
+      expect(h.lastStatus()).not.toContain("dim:");
+      broken = false;
+      ui.theme = { fg: (style: string, text: string) => `${style}:${text}` };
+      vi.advanceTimersByTime(1_000);
+      expect(h.lastStatus()).toContain("dim:▕");
     });
 
     it("keeps the settle timer safe without a theme", async () => {
       const h = setup();
-      let ready = true;
-      const theme = { fg: (_style: string, text: string) => text };
-      const ui = {
-        setStatus: h.setStatus,
-        get theme() {
-          if (!ready) throw new Error("Theme not initialized. Call initTheme() first.");
-          return theme;
-        },
-      };
-      const ctx = { ...h.ctx, hasUI: true, ui };
-      await h.fire("session_start", {}, ctx);
-      await h.fire("session_compact", { reason: "manual" }, ctx);
-      expect(h.lastStatus()).toContain("[compact]");
-      ready = false;
+      const ui = { setStatus: h.setStatus };
+      await h.fire("session_start", {}, { ...h.ctx, hasUI: true, ui });
+      await h.fire("session_compact", { reason: "manual" }, { ...h.ctx, hasUI: true, ui });
       expect(() => vi.advanceTimersByTime(5_000)).not.toThrow();
-      expect(h.lastStatus()).toBe("bh O▕░░░░░░░░▏  P▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
   });
 
   describe("gauges", () => {
-    it("renders the bar with three gauges on session_start", async () => {
+    it("renders O, S, and X gauges on session_start", () => {
       const h = setup();
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("success:bh");
-      expect(s).toContain("muted:O");
-      expect(s).toContain("muted:P");
-      expect(s).toContain("muted:X");
+      expect(h.plain()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
 
-    it("colors gauges by fill tier: dim under 80%, warning to 100%, error at full", async () => {
+    it("colors gauges by fill tier and marks >=100% error", async () => {
       const h = setup();
-      // O gauge 13k/15k = 87% → warning tier; pool gauge 0% → dim.
-      h.setEntries([msg("e1", 13_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const s = h.plain();
-      const raw = h.lastStatus()!;
-      const oSection = s!.slice(s!.indexOf("O"), s!.indexOf("P"));
-      const pSection = raw.slice(raw.indexOf("muted:P"), raw.indexOf("muted:X"));
-      expect(h.lastStatus()).toContain("warning:█");
-      expect(oSection).toContain("▕███████░▏");
-      expect(pSection).toContain("dim:▕");
+      // 40k tokens: O target 35k -> error, S target 50k -> warning, X target 100k -> dim.
+      h.setEntries([sourceEntry("a", 40_000)]);
+      await h.fire("agent_start", {}, h.ctx);
+      const status = h.lastStatus()!;
+      expect(status).toContain("error:▕");
+      expect(status).toContain("warning:▕");
+      expect(status).toContain("dim:▕");
     });
 
-    it("marks a gauge error-colored at or above 100%", async () => {
-      const h = setup();
-      // 20k tokens since coverage: O gauge 20k/15k ≥ 100% → error fill.
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const s = h.lastStatus();
-      // O gauge fill uses error; the pool gauge (0 tokens) stays dim.
-      expect(s).toContain("error:█");
-      expect(s).toContain("dim:░");
-      const oSection = s!.slice(s!.indexOf("muted:O"), s!.indexOf("muted:P"));
-      expect(oSection).toContain("error");
+    it("hides the O gauge while memory is off and restores it when on", async () => {
+      const h = setup({ memory: false });
+      expect(h.lastStatus()).not.toContain("muted:O");
+      expect(h.lastStatus()).toContain("muted:S");
+      expect(h.lastStatus()).toContain("muted:X");
+      h.runtime.config.memory = true;
+      vi.advanceTimersByTime(1_000);
+      expect(h.lastStatus()).toContain("muted:O");
     });
 
-    it("P gauge counts undropped observation tokens", async () => {
-      const h = setup();
-      h.setEntries([
-        msg("e1", 100),
-        obsRecorded("m1", "e1", [
-          observation("aabbccddeeff", 5_000),
-          observation("112233445566", 3_000),
-        ]),
-        obsDropped("m2", "e1", ["112233445566"]),
-      ]);
-      await h.fire("session_start", {}, h.ctx);
-      // Pool = 5000/20000 = 25% → 2 filled cells, all dim.
-      const pSection = h.plain()!.slice(h.plain()!.indexOf("P"), h.plain()!.indexOf("X"));
-      expect(pSection).toContain("▕██░░░░░░▏");
+    it("re-measures gauges on the idle poll when memory flips alone", async () => {
+      const h = setup({ memory: false });
+      h.setEntries([sourceEntry("a", 40_000)]);
+      await h.fire("agent_start", {}, h.ctx);
+      expect(h.lastStatus()).not.toContain("muted:O");
+      h.runtime.config.memory = true;
+      vi.advanceTimersByTime(1_000);
+      // O is 40k/35k -> error-colored after re-measuring.
+      expect(h.lastStatus()).toContain("muted:O");
+      expect(h.lastStatus()).toContain("error:▕");
     });
 
-    it("P gauge fill equals the shared observationPoolTokens measurement", async () => {
+    it("advances O only for uncovered source tokens", async () => {
       const h = setup();
-      const entries = [
-        msg("e1", 100),
-        obsRecorded("m1", "e1", [
-          observation("aabbccddeeff", 6_000),
-          observation("112233445566", 4_000),
-          observation("778899aabbcc", 3_000),
-        ]),
-        obsDropped("m2", "e1", ["778899aabbcc"]),
-      ];
-      h.setEntries(entries);
-      await h.fire("session_start", {}, h.ctx);
-      // Helper pool = 6,000 + 4,000 = 10,000 → 10k/20k = 50% → 4 filled cells.
-      expect(observationPoolTokens(entries as never).tokens).toBe(10_000);
-      const pSection = h.plain()!.slice(h.plain()!.indexOf("P"), h.plain()!.indexOf("X"));
-      expect(pSection).toContain("▕████░░░░▏");
-    });
-
-    it("X gauge counts tokens since the last compaction", async () => {
-      const h = setup();
-      h.setEntries([msg("old", 90_000), { type: "compaction", id: "c1" }, msg("e1", 50_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      // X = 50k/100k = 50% → 4 filled dim cells.
-      const xSection = h.plain()!.slice(h.plain()!.indexOf("X"));
-      expect(xSection).toContain("▕████░░░░▏");
+      const source = sourceEntry("a", 10_000);
+      const cp = checkpointEntry("cp-1", source);
+      h.setEntries([source, cp]);
+      await h.fire("agent_start", {}, h.ctx);
+      const plain = h.plain()!;
+      // 10k tokens is fully covered: O stays empty, S/X still measure context.
+      expect(plain).toContain("O▕░░░░░░░░▏");
+      expect(plain).not.toContain("O▕█");
     });
   });
 
-  // O and P describe observational-memory work the consolidation pipeline
-  // never launches while memory === false, so they must not fill.
-  describe("memory gate", () => {
-    it("hides the O and P gauges when memory is false", async () => {
-      const h = setup({ memory: false });
-      // 20k tokens ≥ the 15k observe threshold: O would render error-colored.
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("success:bh");
-      expect(s).toContain("muted:X");
-      expect(s).not.toContain("muted:O");
-      expect(s).not.toContain("muted:P");
+  describe("config gate", () => {
+    it("writes nothing while statusBar is false", async () => {
+      const h = setup({ statusBar: false });
+      await h.fire("agent_start", {}, h.ctx);
+      expect(h.setStatus).not.toHaveBeenCalled();
+      expect(h.lastStatus()).toBeUndefined();
     });
 
-    it("never warning- or error-colors a gauge while memory is false", async () => {
-      const h = setup({ memory: false });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const s = h.lastStatus();
-      // Pin the positive shape first: a gauge still renders (X, dim at
-      // 20k/100k), so the negatives below can only be about O/P being hidden.
-      expect(s).toContain("dim:▕");
-      expect(s).not.toContain("muted:O");
-      expect(s).not.toContain("warning:█");
-      expect(s).not.toContain("error:█");
-    });
-
-    it("renders O and P when memory is true", async () => {
-      const h = setup({ memory: true });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("muted:O");
-      expect(s).toContain("muted:P");
-      // O at 20k/15k ≥ 100% still fills error-colored when memory is on.
-      expect(s).toContain("error:█");
-    });
-
-    it("drops the gauges when memory is turned off mid-session", async () => {
-      const h = setup({ memory: true });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      expect(h.lastStatus()).toContain("muted:O");
-      h.runtime.config.memory = false;
-      await h.fire("agent_end", {}, h.ctx);
-      expect(h.lastStatus()).not.toContain("muted:O");
-      expect(h.lastStatus()).not.toContain("muted:P");
-    });
-
-    it("restores the gauges when memory is turned back on mid-session", async () => {
-      const h = setup({ memory: false });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      expect(h.lastStatus()).not.toContain("muted:O");
-      h.runtime.config.memory = true;
-      await h.fire("agent_end", {}, h.ctx);
-      expect(h.lastStatus()).toContain("muted:O");
-      expect(h.lastStatus()).toContain("muted:P");
-    });
-
-    it("re-measures the gauges on the idle poll when memory flips alone", async () => {
-      const h = setup({ memory: false });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      expect(h.lastStatus()).not.toContain("muted:O");
-      h.runtime.config.memory = true;
-      // No agent_end and no new branch entries — only the 1s idle poll runs.
-      await vi.advanceTimersByTimeAsync(1_000);
-      const s = h.lastStatus();
-      expect(s).toContain("muted:O");
-      // O at 20k/15k renders error-colored only if it was re-measured; the
-      // 0 written while memory was off would repaint dim instead.
-      expect(s).toContain("error:█");
-    });
-  });
-
-  describe("worker lifecycle", () => {
-    async function startWithObserver(h: Harness) {
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "observer";
-      await h.fire("agent_end", {}, h.ctx);
-    }
-
-    it("runs the idle poller only between session_start and session_shutdown", async () => {
-      const h = setup();
-      expect(vi.getTimerCount()).toBe(0);
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      expect(vi.getTimerCount()).toBeGreaterThan(0);
-      await h.fire("session_shutdown");
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it("does not re-write the status when idle polls see no change", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      const before = h.setStatus.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(h.setStatus.mock.calls.length).toBe(before);
-    });
-
-    it("re-writes the status on a new session even when the string matches", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      await h.fire("session_shutdown");
-      await h.fire("session_start", {}, h.ctx);
-      expect(h.lastStatus()).toContain("success:bh");
+    it("writes nothing while statusBar is false even with memory false", async () => {
+      const h = setup({ statusBar: false, memory: false });
+      expect(h.lastStatus()).toBeUndefined();
+      expect(h.setStatus).not.toHaveBeenCalled();
     });
 
     it("renders again when statusBar is re-enabled with an unchanged string", async () => {
-      const h = setup({ statusBar: false });
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
+      const h = setup({ statusBar: true });
+      h.runtime.config.statusBar = false;
+      await h.fire("agent_start", {}, h.ctx);
+      expect(h.lastStatus()).toBeUndefined();
       h.runtime.config.statusBar = true;
-      await h.fire("agent_end", {}, h.ctx);
-      expect(h.lastStatus()).toContain("success:bh");
-    });
-
-    it("keeps writing status when spinner frames advance", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "observer";
-      await h.fire("agent_end", {}, h.ctx);
-      const before = h.setStatus.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(80);
-      expect(h.setStatus.mock.calls.length).toBeGreaterThan(before);
-    });
-
-    it("picks up a pipeline launched between events, with no event after it", async () => {
-      // Regression: pi may run the status-bar agent_start handler before the
-      // consolidation trigger launches the pipeline. The bar must notice the
-      // launch by polling, not only by events.
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "observer";
-      await vi.advanceTimersByTimeAsync(1_000);
-      const s = h.lastStatus();
-      expect(s).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
-      expect(s).toContain("accent:[observer]");
-    });
-
-    it("shows a spinner entry while a stage runs", async () => {
-      const h = setup();
-      await startWithObserver(h);
-      const s = h.lastStatus();
-      expect(s).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
-      expect(s).toContain("accent:[observer]");
-    });
-
-    it("shows ✓ +N when the stage advances after adding observations", async () => {
-      const h = setup();
-      await startWithObserver(h);
-      const branch = [...h.entries(), obsRecorded("m1", "e1", [observation("aabbccddeeff", 100)])];
-      h.setEntries(branch);
-      h.runtime.consolidationPhase = "reflector";
-      await h.fire("agent_end", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("✓".replace("✓", "success:✓"));
-      expect(s).toContain("muted:[observer]");
-      expect(s).toContain("success:+1");
-    });
-
-    it("shows no ✓ for a stage that skipped itself", async () => {
-      const h = setup();
-      await startWithObserver(h);
-      // Branch unchanged (stage added nothing) — reflector phase starts.
-      h.runtime.consolidationPhase = "reflector";
-      await h.fire("agent_end", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).not.toContain("success:✓");
-      expect(s).not.toContain("[observer]");
-      expect(s).toContain("accent:[reflector]");
-    });
-
-    it("settles the last stage when the pipeline finishes", async () => {
-      const h = setup();
-      await startWithObserver(h);
-      const branch = [...h.entries(), obsRecorded("m1", "e1", [observation("aabbccddeeff", 100)])];
-      h.setEntries(branch);
-      h.runtime.consolidationInFlight = false;
-      h.runtime.consolidationPhase = undefined;
-      await h.fire("agent_end", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("success:✓");
-      expect(s).toContain("success:+1");
-      expect(s).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
-    });
-
-    it("clears a settled worker after 5 seconds", async () => {
-      const h = setup();
-      await startWithObserver(h);
-      const branch = [...h.entries(), obsRecorded("m1", "e1", [observation("aabbccddeeff", 100)])];
-      h.setEntries(branch);
-      h.runtime.consolidationInFlight = false;
-      h.runtime.consolidationPhase = undefined;
-      await h.fire("agent_end", {}, h.ctx);
-      expect(h.lastStatus()).toContain("success:✓");
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(h.lastStatus()).not.toContain("success:✓");
-    });
-
-    it("advances the spinner frame while a worker runs", async () => {
-      const h = setup();
-      await startWithObserver(h);
-      const before = h.lastStatus();
-      await vi.advanceTimersByTimeAsync(80);
-      const after = h.lastStatus();
-      const frameOf = (s: string) => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.exec(s)![0];
-      expect(frameOf(after!)).not.toBe(frameOf(before!));
-    });
-
-    it("starts the spinner when the pipeline launches mid-turn (phase not set yet)", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      // Consolidation triggers launch on agent_start; the pipeline names its
-      // first stage a moment later.
-      h.runtime.consolidationInFlight = true;
       await h.fire("agent_start", {}, h.ctx);
-      expect(h.lastStatus()).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
-      h.runtime.consolidationPhase = "observer";
-      await vi.advanceTimersByTimeAsync(80);
-      expect(h.lastStatus()).toContain("accent:[observer]");
-    });
-
-    it("catches stage transitions during a turn without waiting for agent_end", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "observer";
-      await h.fire("agent_start", {}, h.ctx);
-      const branch = [...h.entries(), obsRecorded("m1", "e1", [observation("aabbccddeeff", 100)])];
-      h.setEntries(branch);
-      h.runtime.consolidationPhase = "reflector";
-      await vi.advanceTimersByTimeAsync(80);
-      expect(h.lastStatus()).toContain("muted:[observer]");
-      expect(h.lastStatus()).toContain("success:+1");
-    });
-
-    it("shows ✓ +N when the reflector stage advances after adding reflections", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "reflector";
-      await h.fire("agent_end", {}, h.ctx);
-      const branch = [...h.entries(), refRecorded("m1", "e1", [reflection("aabbccddeeff", 50)])];
-      h.setEntries(branch);
-      h.runtime.consolidationPhase = "dropper";
-      await h.fire("agent_end", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("muted:[reflector]");
-      expect(s).toContain("success:+1");
-    });
-
-    it("shows ✓ +N when the dropper stage finishes after dropping", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000), obsRecorded("m0", "e1", [observation("aabbccddeeff", 100)])]);
-      await h.fire("session_start", {}, h.ctx);
-      h.runtime.consolidationInFlight = true;
-      h.runtime.consolidationPhase = "dropper";
-      await h.fire("agent_end", {}, h.ctx);
-      const branch = [...h.entries(), obsDropped("m1", "e1", ["aabbccddeeff"])];
-      h.setEntries(branch);
-      h.runtime.consolidationInFlight = false;
-      h.runtime.consolidationPhase = undefined;
-      await h.fire("agent_end", {}, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("muted:[dropper]");
-      expect(s).toContain("success:+1");
-    });
-  });
-
-  describe("session_compact", () => {
-    it("shows a settled compact event with its reason", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      await h.fire("session_compact", { reason: "threshold" }, h.ctx);
-      const s = h.lastStatus();
-      expect(s).toContain("muted:[compact]");
-      expect(s).toContain("muted:threshold");
-    });
-
-    it("clears the compact event after 5 seconds", async () => {
-      const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      await h.fire("session_compact", { reason: "manual" }, h.ctx);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(h.lastStatus()).not.toContain("[compact]");
-    });
-  });
-
-  describe("config gate and lifecycle", () => {
-    it("writes nothing while statusBar is false", async () => {
-      const h = setup({ statusBar: false });
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      await h.fire("agent_end", {}, h.ctx);
-      for (const call of h.setStatus.mock.calls) expect(call[1]).toBeUndefined();
-    });
-
-    it("writes nothing while statusBar is false, even with memory false", async () => {
-      const h = setup({ statusBar: false, memory: false });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      await h.fire("agent_end", {}, h.ctx);
-      for (const call of h.setStatus.mock.calls) expect(call[1]).toBeUndefined();
-    });
-
-    it("writes nothing when hasUI is false, even with memory false", async () => {
-      const h = setup({ memory: false });
-      h.setEntries([msg("e1", 20_000)]);
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: false });
-      expect(h.setStatus).not.toHaveBeenCalled();
+      expect(h.plain()).toBe("bh O▕░░░░░░░░▏  S▕░░░░░░░░▏  X▕░░░░░░░░▏");
     });
 
     it("clears the footer when statusBar is turned off mid-session", async () => {
       const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      expect(h.lastStatus()).toContain("success:bh");
+      expect(h.lastStatus()).toBeDefined();
       h.runtime.config.statusBar = false;
+      vi.advanceTimersByTime(1_000);
+      expect(h.lastStatus()).toBeUndefined();
+    });
+
+    it("clears status and timers on shutdown", async () => {
+      const h = setup();
+      await h.fire("session_compact", { reason: "manual" }, h.ctx);
+      await h.fire("session_shutdown", {}, h.ctx);
+      expect(h.lastStatus()).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe("worker lifecycle", () => {
+    it("shows a spinner when the checkpoint observer is in flight", async () => {
+      const h = setup();
+      h.runtime.consolidationInFlight = true;
+      h.runtime.consolidationPhase = "observer";
+      await h.fire("agent_start", {}, h.ctx);
+      expect(h.lastStatus()).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+      expect(h.lastStatus()).toContain("[observer]");
+    });
+
+    it("shows ✓ +N when the observer appends a checkpoint", async () => {
+      const h = setup();
+      h.setEntries([sourceEntry("a", 10)]);
+      h.runtime.consolidationInFlight = true;
+      h.runtime.consolidationPhase = "observer";
+      await h.fire("turn_end", {}, h.ctx);
+
+      h.setEntries([...h.entries(), checkpointEntry("cp-1")]);
+      h.runtime.consolidationInFlight = false;
       await h.fire("agent_end", {}, h.ctx);
-      expect(h.lastStatus()).toBeUndefined();
+
+      expect(h.lastStatus()).toContain("success:✓");
+      expect(h.lastStatus()).toContain("muted:[observer]");
+      expect(h.lastStatus()).toContain("success:+1");
     });
 
-    it("clears the footer on session_shutdown", async () => {
+    it("silently clears a skipped observer with no new checkpoint", async () => {
       const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      await h.fire("session_start", {}, h.ctx);
-      await h.fire("session_shutdown", {});
-      expect(h.lastStatus()).toBeUndefined();
+      h.runtime.consolidationInFlight = true;
+      h.runtime.consolidationPhase = "observer";
+      await h.fire("turn_end", {}, h.ctx);
+      h.runtime.consolidationInFlight = false;
+      await h.fire("agent_end", {}, h.ctx);
+      expect(h.lastStatus()).not.toContain("success:✓");
+      expect(h.lastStatus()).not.toContain("[observer]");
     });
 
-    it("does not render or start polling when ctx.hasUI is false", async () => {
+    it("clears a settled observer after 5 seconds", async () => {
       const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      const timersBefore = vi.getTimerCount();
-      await h.fire("session_start", {}, { ...h.ctx, hasUI: false });
-      expect(h.setStatus).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(timersBefore);
+      h.runtime.consolidationInFlight = true;
+      h.runtime.consolidationPhase = "observer";
+      await h.fire("turn_end", {}, h.ctx);
+      h.setEntries([checkpointEntry("cp-1")]);
+      h.runtime.consolidationInFlight = false;
+      h.runtime.consolidationPhase = undefined;
+      await h.fire("agent_end", {}, h.ctx);
+      expect(h.lastStatus()).toContain("success:✓");
+      vi.advanceTimersByTime(5_000);
+      expect(h.lastStatus()).not.toContain("success:✓");
     });
 
-    it("does not render or start polling when ctx.ui is undefined", async () => {
+    it("catches an observer launch during an idle poll without an event", async () => {
       const h = setup();
-      h.setEntries([msg("e1", 1_000)]);
-      const timersBefore = vi.getTimerCount();
-      await h.fire("session_start", {}, { ...h.ctx, ui: undefined });
-      expect(h.setStatus).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(timersBefore);
+      h.runtime.consolidationInFlight = true;
+      h.runtime.consolidationPhase = "observer";
+      vi.advanceTimersByTime(1_000);
+      expect(h.lastStatus()).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
+      expect(h.lastStatus()).toContain("[observer]");
+      expect(h.lastStatus()).not.toContain("success:✓");
+    });
+
+    it("shows a compact worker note after session_compact", async () => {
+      const h = setup();
+      await h.fire("session_compact", { reason: "threshold" }, h.ctx);
+      expect(h.lastStatus()).toContain("muted:[compact]");
+      expect(h.lastStatus()).toContain("threshold");
     });
   });
 });

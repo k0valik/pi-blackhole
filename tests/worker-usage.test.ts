@@ -1,19 +1,17 @@
 /**
  * Worker usage diagnostics (#200): provider usage is captured from assistant
- * messages in each worker stream and aggregated per stage invocation. The
- * tracker feeds entry-level metadata only; it must never enter a worker prompt.
+ * messages in worker streams and aggregated per run. The tracker feeds
+ * entry-level metadata only; it must never enter a worker prompt.
  */
 import { describe, expect, it } from "vitest";
 
-import { runDropper } from "../src/om/agents/dropper/agent.js";
-import { runObserver } from "../src/om/agents/observer/agent.js";
-import { runReflector } from "../src/om/agents/reflector/agent.js";
 import {
   assistantMessageUsage,
+  captureStreamEventUsage,
   WorkerUsageTracker,
+  type UsageCaptureState,
   type WorkerCallUsage,
 } from "../src/om/worker-usage.js";
-import { observation } from "./fixtures/session.js";
 
 interface FakeAssistantMessage {
   role: "assistant";
@@ -36,55 +34,6 @@ function assistantMessage(overrides: Partial<FakeAssistantMessage> = {}): FakeAs
     durationMs: 123,
     ...overrides,
   };
-}
-
-function eventLoop(events: unknown[]): any {
-  return ((_prompts: unknown, _context: unknown, _config: unknown) => ({
-    async *[Symbol.asyncIterator]() {
-      for (const event of events) yield event;
-    },
-    result: async () => ({}),
-  })) as any;
-}
-
-const observerArgs = {
-  model: {} as any,
-  apiKey: "test",
-  priorReflections: [],
-  priorObservations: [],
-  chunk: "A chunk worth observing.",
-  allowedSourceEntryIds: ["raw-1"],
-};
-
-const reflectorArgs = {
-  model: {} as any,
-  apiKey: "test",
-  reflections: [],
-  observations: [observation("aaaaaaaaaaaa")],
-};
-
-const dropperArgs = {
-  model: {} as any,
-  apiKey: "test",
-  reflections: [],
-  observations: [observation("aaaaaaaaaaaa", { relevance: "low" })],
-  budgetTokens: 100,
-};
-
-async function runWithUsage(
-  agent: "observer" | "reflector" | "dropper",
-  loop: any,
-  onUsage: (usage: WorkerCallUsage) => void,
-): Promise<void> {
-  if (agent === "observer") {
-    await runObserver({ ...observerArgs, agentLoop: loop, onUsage });
-    return;
-  }
-  if (agent === "reflector") {
-    await runReflector({ ...reflectorArgs, agentLoop: loop, onUsage });
-    return;
-  }
-  await runDropper({ ...dropperArgs, agentLoop: loop, onUsage });
 }
 
 describe("WorkerUsageTracker", () => {
@@ -178,67 +127,36 @@ describe("assistantMessageUsage", () => {
   });
 });
 
-describe("worker onUsage wiring", () => {
-  it.each(["observer", "reflector", "dropper"] as const)(
-    "%s captures usage from turn_end",
-    async (agent) => {
-      const seen: WorkerCallUsage[] = [];
-      await runWithUsage(
-        agent,
-        eventLoop([{ type: "turn_end", message: assistantMessage() }]),
-        (usage) => seen.push(usage),
-      );
+describe("captureStreamEventUsage", () => {
+  it("captures turn_end usage and suppresses the agent_end fallback", () => {
+    const state: UsageCaptureState = { sawTurnEndUsage: false };
+    const seen: WorkerCallUsage[] = [];
+    const message = assistantMessage();
 
-      expect(seen).toEqual([
-        {
-          input: 10,
-          output: 5,
-          cacheRead: 3,
-          cacheWrite: 2,
-          durationMs: 123,
-          failed: false,
-        },
-      ]);
-    },
-  );
+    captureStreamEventUsage({ type: "turn_end", message }, state, (usage) => seen.push(usage));
+    captureStreamEventUsage({ type: "agent_end", messages: [message] }, state, (usage) =>
+      seen.push(usage),
+    );
 
-  it.each(["observer", "reflector", "dropper"] as const)(
-    "%s falls back to agent_end messages when no turn_end usage was seen",
-    async (agent) => {
-      const seen: WorkerCallUsage[] = [];
-      await runWithAgentEndFallback(agent, (usage) => seen.push(usage));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ input: 10, output: 5, failed: false });
+  });
 
-      expect(seen).toHaveLength(1);
-      expect(seen[0]).toMatchObject({ input: 10, output: 5, failed: false });
-    },
-  );
+  it("falls back to agent_end messages when no turn_end usage was seen", () => {
+    const state: UsageCaptureState = { sawTurnEndUsage: false };
+    const seen: WorkerCallUsage[] = [];
 
-  it.each(["observer", "reflector", "dropper"] as const)(
-    "%s does not double-count a turn_end message repeated in agent_end",
-    async (agent) => {
-      const seen: WorkerCallUsage[] = [];
-      const message = assistantMessage();
-      await runWithUsage(
-        agent,
-        eventLoop([
-          { type: "turn_end", message },
-          { type: "agent_end", messages: [message] },
-        ]),
-        (usage) => seen.push(usage),
-      );
+    captureStreamEventUsage({ type: "agent_end", messages: [assistantMessage()] }, state, (usage) =>
+      seen.push(usage),
+    );
 
-      expect(seen).toHaveLength(1);
-    },
-  );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ input: 10, output: 5, failed: false });
+  });
+
+  it("ignores events when no callback is supplied", () => {
+    const state: UsageCaptureState = { sawTurnEndUsage: false };
+    captureStreamEventUsage({ type: "turn_end", message: assistantMessage() }, state, undefined);
+    expect(state.sawTurnEndUsage).toBe(false);
+  });
 });
-
-async function runWithAgentEndFallback(
-  agent: "observer" | "reflector" | "dropper",
-  onUsage: (usage: WorkerCallUsage) => void,
-): Promise<void> {
-  await runWithUsage(
-    agent,
-    eventLoop([{ type: "agent_end", messages: [assistantMessage()] }]),
-    onUsage,
-  );
-}

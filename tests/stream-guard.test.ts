@@ -6,11 +6,10 @@
  * `const response = await streamFunction(...)` (agent-loop.js:271): a stream
  * function that throws — synchronously, or as a rejected promise — rejects that
  * promise into the void AND leaves the loop's event stream open, so the
- * worker's `for await` / `stream.result()` never settles and the run hangs
- * (see the note at the top of tests/fixtures/scripted-stream.ts). The guard
- * converts the failure into pi's own terminal error stream instead, and the
- * run's completion check turns that into the WorkerStreamError the stage
- * already classifies.
+ * worker's `for await` / `stream.result()` never settles and the run hangs.
+ * The guard converts the failure into pi's own terminal error stream instead,
+ * and the checkpoint observer's completion check turns that into the
+ * WorkerStreamError the observer classifies.
  *
  * Both branches matter: `streamSimple` throws synchronously on missing auth
  * (pi-ai types), while a wrapped async provider can reject.
@@ -18,29 +17,16 @@
 
 import { describe, expect, it } from "vitest";
 
-import { runObserver } from "../src/om/agents/observer/agent.js";
-import { runReflector } from "../src/om/agents/reflector/agent.js";
+import { runCheckpointObserverAgent } from "../src/om/checkpoint/observer.js";
 import { neverThrow } from "../src/om/provider-stream.js";
 import { WorkerStreamError } from "../src/om/retryable-error.js";
-import { observation } from "./fixtures/session.js";
 
-// Real agent loop (no agentLoop override): the failure mode under test lives
-// inside pi's own stream handling, so a fake loop could not reproduce it.
 const observerArgs = {
   model: {} as any,
   apiKey: "test",
-  priorReflections: [],
-  priorObservations: [],
+  priorStateText: "",
   chunk: "[Source entry id: entry-a]\nUser asked for a memory update.",
   allowedSourceEntryIds: ["entry-a"],
-  sourceEntryTimestamps: { "entry-a": "2026-05-02 10:30" },
-};
-
-const reflectorArgs = {
-  model: {} as any,
-  apiKey: "test",
-  reflections: [],
-  observations: [observation("aaaaaaaaaaaa")],
 };
 
 describe("neverThrow wrapper", () => {
@@ -87,9 +73,9 @@ describe("neverThrow wrapper", () => {
   });
 });
 
-describe("streamFn failures never escape the worker as a throw or a hang", () => {
-  it("turns a synchronous streamFn throw into a classified worker failure", async () => {
-    const error = await runObserver({
+describe("streamFn failures never escape the checkpoint observer as a throw or a hang", () => {
+  it("turns a synchronous streamFn throw into a classified observer failure", async () => {
+    const error = await runCheckpointObserverAgent({
       ...observerArgs,
       streamFn: () => {
         throw new Error("network forbidden");
@@ -98,14 +84,14 @@ describe("streamFn failures never escape the worker as a throw or a hang", () =>
 
     expect(error).toBeInstanceOf(WorkerStreamError);
     expect(error).toMatchObject({
-      message: "Observer API error: network forbidden",
+      message: "Checkpoint observer: network forbidden",
       discardedCount: 0,
     });
   });
 
-  it("turns an async streamFn rejection into a classified worker failure", async () => {
-    const error = await runReflector({
-      ...reflectorArgs,
+  it("turns an async streamFn rejection into a classified observer failure", async () => {
+    const error = await runCheckpointObserverAgent({
+      ...observerArgs,
       streamFn: async () => {
         throw new Error("upstream connect reset");
       },
@@ -113,7 +99,7 @@ describe("streamFn failures never escape the worker as a throw or a hang", () =>
 
     expect(error).toBeInstanceOf(WorkerStreamError);
     expect(error).toMatchObject({
-      message: "Reflector API error: upstream connect reset",
+      message: "Checkpoint observer: upstream connect reset",
       discardedCount: 0,
     });
   });

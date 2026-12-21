@@ -13,6 +13,12 @@ vi.mock("../src/om/clipboard.js", () => ({
 import { registerMemoryCommand } from "../src/commands/memory.js";
 import { copyTextToClipboard } from "../src/om/clipboard.js";
 import {
+  OM_CHECKPOINT_RECORDED,
+  emptyCheckpointDelta,
+  emptyCheckpointState,
+} from "../src/om/checkpoint/types.js";
+import { makeObserverCheckpoint } from "../src/om/checkpoint/store.js";
+import {
   compactionEntry,
   memoryDetails,
   observation,
@@ -59,15 +65,17 @@ function createMockEnvironment() {
       dropperPressureThreshold: 0.7,
       observerChunkMaxTokens: 40_000,
       observerPreambleMaxTokens: 0,
+      compactAfterRatio: 0.9,
+      compactReserveTokens: 1,
+      checkpointFractions: [0.35, 0.55],
       passive: false,
       noAutoCompact: false,
     },
     consolidationInFlight: false,
     compactInFlight: false,
     compactHookInFlight: false,
+    pendingSelfCompact: undefined,
     lastObserverError: undefined,
-    lastReflectorError: undefined,
-    lastDropperError: undefined,
     staleCtxSkippedCompactions: 0,
     staleCtxWarnedSessions: new Set<string>(),
   };
@@ -84,9 +92,10 @@ function createMockEnvironment() {
       observations: number;
       reflections: number;
       drops: number;
+      checkpoint?: boolean;
     }> = {},
   ) {
-    const { observations = 2, reflections = 1, drops = 0 } = overrides;
+    const { observations = 2, reflections = 1, drops = 0, checkpoint = false } = overrides;
     const entries: TestEntry[] = [textCustomMessage("raw-1", "aaaa")];
     if (observations > 0) {
       const obsList = Array.from({ length: observations }, (_, i) =>
@@ -120,6 +129,27 @@ function createMockEnvironment() {
           coversUpToId: "om-obs",
         }),
       );
+    }
+    if (checkpoint) {
+      const record = makeObserverCheckpoint({
+        entries: entries as any,
+        coverage: { coversFromId: "raw-1", coversUpToId: "raw-1", sourceEntryIds: ["raw-1"] },
+        state: {
+          ...emptyCheckpointState(),
+          objective: "finish checkpoint cleanup",
+          currentState: "legacy runtime removed",
+          nextActions: ["run tests", "update docs"],
+          constraints: ["preserve recall"],
+          completed: ["removed old pipeline"],
+        },
+        delta: emptyCheckpointDelta(),
+      });
+      entries.push({
+        type: "custom",
+        id: "cp-1",
+        customType: OM_CHECKPOINT_RECORDED,
+        data: record,
+      } as TestEntry);
     }
     return entries;
   }
@@ -183,12 +213,12 @@ describe("/blackhole-memory command", () => {
     );
   });
 
-  it("shows status with pipeline counters for default config", async () => {
+  it("shows checkpoint and context status for default config", async () => {
     const { pi, runtime, handlerMap, buildBranch } = createMockEnvironment();
     registerMemoryCommand(pi as any, runtime as any);
 
     const ui = { notify: vi.fn() };
-    const entries = buildBranch({ observations: 3, reflections: 2 });
+    const entries = buildBranch({ observations: 3, reflections: 2, checkpoint: true });
 
     await handlerMap.get("blackhole-memory")!([], {
       cwd: "/tmp/test",
@@ -201,42 +231,47 @@ describe("/blackhole-memory command", () => {
 
     expect(ui.notify).toHaveBeenCalledTimes(1);
     const msg = (ui.notify as any).mock.calls[0][0] as string;
-    expect(msg).toContain("Memory");
-    expect(msg).toContain("Observations:");
-    expect(msg).toContain("Reflections:");
-    expect(msg).toContain("Observer:");
-    expect(msg).toContain("Reflector:");
-    expect(msg).toContain("Dropper:");
-    expect(msg).toContain("eligible at ≥10% with new data; pressure at ≥70% pool");
+    expect(msg).toContain("── Checkpoints ──");
+    expect(msg).toContain("Recorded: 1 (latest #1, observer");
+    expect(msg).toContain("Covered: all source entries");
+    expect(msg).toContain("Objective: finish checkpoint cleanup");
+    expect(msg).toContain("Current state: legacy runtime removed");
+    expect(msg).toContain("2 next actions · 1 constraint · 1 completed");
+    expect(msg).toContain("── Context ──");
     expect(msg).toContain("Compaction:");
-    expect(msg).toContain("Obs pool:");
-    expect(msg).toContain("Reflect pool:");
+    expect(msg).toContain("Next checkpoint: 55% of threshold");
+    expect(msg).toContain("Preparation notice: 68% of threshold");
+    expect(msg).toContain("── Legacy ledger (historical compatibility) ──");
+    expect(msg).toContain("Observations: 3 recorded");
+    expect(msg).toContain("Reflections:  2 recorded");
   });
 
-  it("status shows recorded / dropped / visible counts", async () => {
-    const { pi, runtime, handlerMap, buildBranch } = createMockEnvironment();
+  it("reports uncovered source entries when no checkpoint covers them", async () => {
+    const { pi, runtime, handlerMap } = createMockEnvironment();
     registerMemoryCommand(pi as any, runtime as any);
 
     const ui = { notify: vi.fn() };
-    // 2 observations, 1 reflection, 1 dropped
-    const entries = buildBranch({ observations: 2, reflections: 1, drops: 1 });
-
     await handlerMap.get("blackhole-memory")!([], {
       cwd: "/tmp/test",
       sessionManager: {
-        getBranch: vi.fn(() => entries),
+        getBranch: vi.fn(() => [
+          {
+            type: "message",
+            id: "raw-1",
+            message: { role: "user", content: [{ type: "text", text: "x".repeat(400) }] },
+          },
+        ]),
         getSessionId: vi.fn(() => "test-session"),
       },
       ui,
     });
 
     const msg = (ui.notify as any).mock.calls[0][0] as string;
-    expect(msg).toContain("2 recorded");
-    expect(msg).toContain("1 dropped");
-    expect(msg).toContain("1 visible");
+    expect(msg).toContain("Recorded: 0 (no checkpoint yet)");
+    expect(msg).toContain("1 source entry uncovered");
   });
 
-  it("status Obs pool uses the live active observation pool, not the compaction snapshot", async () => {
+  it("status legacy ledger uses live active fold rather than the compaction snapshot", async () => {
     const { pi, runtime, handlerMap } = createMockEnvironment();
     registerMemoryCommand(pi as any, runtime as any);
 
@@ -271,10 +306,9 @@ describe("/blackhole-memory command", () => {
     });
 
     const msg = (ui.notify as any).mock.calls[0][0] as string;
-    // Live fold has 3 active observations (10 + 20 + 30 = 60 tokens).
-    // The compaction snapshot only preserves 1 observation (10 tokens).
-    expect(msg).toContain("~60 / 20,000 tokens");
-    expect(msg).toContain("pool 0%"); // 60 / 20000 = 0.3%, rounds to 0%
+    // The live fold sees 3 active observations; the old compaction snapshot only 1.
+    expect(msg).toContain("Observations: 3 recorded");
+    expect(msg).toContain("+2");
   });
 
   it("shows passive mode indicator when config.passive is true", async () => {
@@ -317,14 +351,13 @@ describe("/blackhole-memory command", () => {
 
     const msg = (ui.notify as any).mock.calls[0][0] as string;
     expect(msg).toContain("In flight");
-    expect(msg).toContain("Consolidation: running");
+    expect(msg).toContain("Checkpoint observer: running");
     expect(msg).toContain("Auto-compaction: running");
   });
 
   it("shows last errors when present", async () => {
     const { pi, runtime, handlerMap } = createMockEnvironment();
     runtime.lastObserverError = "Model unavailable";
-    runtime.lastDropperError = "Budget exceeded";
     registerMemoryCommand(pi as any, runtime as any);
 
     const ui = { notify: vi.fn() };
@@ -341,7 +374,6 @@ describe("/blackhole-memory command", () => {
     const msg = (ui.notify as any).mock.calls[0][0] as string;
     expect(msg).toContain("Last error");
     expect(msg).toContain("Observer: Model unavailable");
-    expect(msg).toContain("Dropper: Budget exceeded");
   });
 
   it("view mode renders visible observations and reflections", async () => {

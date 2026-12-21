@@ -11,8 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Runtime } from "../src/om/runtime.js";
-import { registerConsolidationTrigger } from "../src/om/consolidation.js";
-import { observeTailOnShutdown } from "../src/om/shutdown-observe.js";
+import { registerCheckpointTrigger } from "../src/om/checkpoint/trigger.js";
 import { DEBUG_LOG_RELATIVE_PATH, flushDebugLog } from "../src/om/debug-log.js";
 import {
   ROOT_SESSIONS_ENV,
@@ -199,21 +198,19 @@ describe("Runtime.isMemoryEnabled", () => {
   });
 });
 
-describe("consolidation trigger wiring", () => {
-  it("returns before launching a worker when isMemoryEnabled is false", () => {
+describe("checkpoint trigger wiring", () => {
+  it("returns before launching an observer when isMemoryEnabled is false", () => {
     const runtime = {
       config: { memory: true, subagentMemory: "off", debugLog: false },
       ensureConfig: vi.fn(),
       startSession: vi.fn(),
-      isConsolidationRetryGated: vi.fn(() => false),
+      isConsolidationShutdownSuppressed: vi.fn(() => false),
       isMemoryEnabled: vi.fn(() => false),
       noteSubagentMemorySkip: vi.fn(),
-      isConsolidationShutdownSuppressed: vi.fn(() => false),
-      cancelPendingConsolidationRecheck: vi.fn(),
       launchConsolidationTask: vi.fn(),
     } as any;
     const { pi, fire } = makePi();
-    registerConsolidationTrigger(pi, runtime);
+    registerCheckpointTrigger(pi, runtime);
 
     const ctx = ctxFor("child-1");
     fire("agent_start", {}, ctx);
@@ -227,7 +224,7 @@ describe("root registry teardown", () => {
   it("unregisters the ending main session id on shutdown", () => {
     const runtime = new Runtime();
     const { pi, fire } = makePi();
-    registerConsolidationTrigger(pi, runtime);
+    registerCheckpointTrigger(pi, runtime);
     const parent = ctxFor("parent-1");
     runtime.noteSessionStart(parent, { reason: "startup" });
     expect(readRootSessionIds(process.env)).toContain("parent-1");
@@ -240,7 +237,7 @@ describe("root registry teardown", () => {
   it("keeps the root id registered on a reload", () => {
     const runtime = new Runtime();
     const { pi, fire } = makePi();
-    registerConsolidationTrigger(pi, runtime);
+    registerCheckpointTrigger(pi, runtime);
     const parent = ctxFor("parent-1");
     runtime.noteSessionStart(parent, { reason: "startup" });
 
@@ -249,32 +246,6 @@ describe("root registry teardown", () => {
     expect(readRootSessionIds(process.env)).toContain("parent-1");
   });
 });
-
-describe("shutdown observer wiring", () => {
-  it("does not start a shutdown observation for a memory-disabled session", async () => {
-    const runtime = {
-      config: {
-        observeOnShutdown: true,
-        memory: true,
-        subagentMemory: "off",
-        compaction: "auto",
-        compactionEngine: "blackhole",
-        debugLog: false,
-      },
-      isConsolidationRetryGated: vi.fn(() => false),
-      isMemoryEnabled: vi.fn(() => false),
-      noteSubagentMemorySkip: vi.fn(),
-      captureGeneration: vi.fn(),
-      dispose: vi.fn(),
-    } as any;
-
-    await observeTailOnShutdown({} as any, runtime, ctxFor("child-1"), "quit");
-
-    expect(runtime.isMemoryEnabled).toHaveBeenCalled();
-    expect(runtime.captureGeneration).not.toHaveBeenCalled();
-  });
-});
-
 describe("session_start detection logging", () => {
   // A fresh host process delivers session_start before any other handler has
   // loaded config, and noteSessionStart logs its decision only when
@@ -284,7 +255,7 @@ describe("session_start detection logging", () => {
     writeConfigFile({ debugLog: true });
     const runtime = new Runtime();
     const { pi, fire } = makePi();
-    registerConsolidationTrigger(pi, runtime);
+    registerCheckpointTrigger(pi, runtime);
 
     fire("session_start", { type: "session_start", reason: "startup" }, ctxFor("debug-parent"));
 
@@ -296,7 +267,7 @@ describe("session_start detection logging", () => {
     writeConfigFile({ memory: true });
     const runtime = new Runtime();
     const { pi, fire } = makePi();
-    registerConsolidationTrigger(pi, runtime);
+    registerCheckpointTrigger(pi, runtime);
 
     fire("session_start", { type: "session_start", reason: "startup" }, ctxFor("quiet-parent"));
 

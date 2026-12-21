@@ -296,26 +296,8 @@ const BARE_DETERMINISTIC_CODE_RE = /(?:^|[\s:([{="'])(40[014]|403|422)\b/;
 const DETERMINISTIC_SIGNAL_RE =
   /error|fail|missing|forbidden|denied|bad request|not found|unauthorized|invalid/i;
 
-/** Workers whose own framing is prepended to provider error text. */
-const WORKER_NAMES = ["Observer", "Reflector", "Dropper"] as const;
-
-/** One of the consolidation workers whose messages reach the classifier. */
-export type ConsolidationWorker = (typeof WORKER_NAMES)[number];
-
-/**
- * Build `<worker> API error: <provider text>`. The framing is stripped again
- * in `isDeterministicError`, so building and stripping both read
- * `WORKER_NAMES` and cannot drift apart the way two literals would.
- */
-export function workerStreamErrorMessage(
-  worker: ConsolidationWorker,
-  providerText: string,
-): string {
-  return `${worker} API error: ${providerText}`;
-}
-
-/** The framing `workerStreamErrorMessage` adds, anchored at the start only. */
-const WORKER_FRAMING_RE = new RegExp(`^(?:${WORKER_NAMES.join("|")}) API error: `);
+/** The framing added around worker-provider error text (legacy + checkpoint observer). */
+const WORKER_FRAMING_RE = /^(?:Checkpoint observer: |(?:Observer|Reflector|Dropper) API error: )/;
 
 /**
  * A consolidation worker (observer, reflector, dropper) run that ended before

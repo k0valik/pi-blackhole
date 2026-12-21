@@ -1,8 +1,10 @@
 /**
- * /blackhole-memory command — shows memory pipeline status and content.
+ * /blackhole-memory command — checkpoint status plus historical ledger views.
  *
- * Created by pi-vcc-om. Replaces OM's standalone /om-status and /om-view.
  * Usage: /blackhole-memory [status|view|full]
+ * - status: active checkpoint/context state, plus legacy ledger counts when present
+ * - view: historical visible observations/reflections (ledger compatibility)
+ * - full: historical recorded observations/reflections (copied to clipboard)
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { copyTextToClipboard } from "../om/clipboard.js";
@@ -11,15 +13,9 @@ import { measureContextUsage } from "../om/context-accounting.js";
 import type { Runtime } from "../om/runtime.js";
 import {
   diffProjection,
-  entryIndexForId,
   foldLedger,
   fullProjection,
-  observationPoolTokens,
   observationToSummaryLine,
-  rawTokensAfterIndex,
-  rawTokensSinceDropCoverage,
-  rawTokensSinceObservationCoverage,
-  rawTokensSinceReflectionCoverage,
   reflectionToSummaryLine,
   makeReflectionRenderer,
   renderOptionsFromConfig,
@@ -27,7 +23,15 @@ import {
   type Entry,
   type Projection,
 } from "../om/ledger/index.js";
-import { readPendingState } from "../om/pending.js";
+import {
+  COMPACTION_NOTICE_FRACTION,
+  checkpointsSinceLastCompaction,
+  collectCheckpoints,
+  nextCheckpointDue,
+  resolveCheckpointFractions,
+  uncoveredSourceEntries,
+} from "../om/checkpoint/store.js";
+import { hasPendingData } from "../om/pending.js";
 import { isManualMode } from "../core/unified-config.js";
 
 function firstArg(args: unknown): string | undefined {
@@ -38,19 +42,6 @@ function firstArg(args: unknown): string | undefined {
     return typeof mode === "string" ? mode : undefined;
   }
   return undefined;
-}
-
-function pct(current: number, total: number): number {
-  return total > 0 ? Math.round((current / total) * 100) : 0;
-}
-
-function pressureHint(config: {
-  dropperPressureThreshold: number;
-  dropperPoolFullnessThreshold: number;
-}): string {
-  if (config.dropperPressureThreshold >= 1) return "pressure off";
-  const threshold = Math.max(config.dropperPressureThreshold, config.dropperPoolFullnessThreshold);
-  return `pressure at ≥${Math.round(threshold * 100)}% pool`;
 }
 
 /**
@@ -74,10 +65,6 @@ function compactThresholdSuffix(cfg: CompactThresholdConfig, window: number): st
     parts.push(`reserve bound ${resolved.candidates.reserve.toLocaleString()}`);
   }
   return parts.length > 1 ? ` · min(${parts.join(", ")})` : ` · ${parts[0]}`;
-}
-
-function tokenSum(items: { tokenCount: number }[]): number {
-  return items.reduce((sum, item) => sum + item.tokenCount, 0);
 }
 
 function addedSuffix(count: number): string | undefined {
@@ -111,17 +98,22 @@ function renderContentOnlyProjection(
   ].join("\n");
 }
 
+function truncateInline(text: string, max = 160): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+}
+
 export function registerMemoryCommand(pi: ExtensionAPI, runtime: Runtime): void {
   pi.registerCommand("blackhole-memory", {
     description:
-      "Show memory pipeline status & token counters. /blackhole-memory [view] visible observations & reflections, [full] complete recorded memory (copies to clipboard).",
+      "Show checkpoint status & context counters. /blackhole-memory [view] legacy visible observations & reflections, [full] complete legacy recorded memory (copies to clipboard).",
     handler: async (args, ctx) => {
       runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
       const entries = ctx.sessionManager.getBranch() as Entry[];
       const sessionId = ctx.sessionManager.getSessionId();
       const mode = firstArg(args);
 
-      // /blackhole-memory full — show full recorded memory + copy to clipboard
+      // /blackhole-memory full — show full recorded historical ledger + copy to clipboard
       if (mode === "full") {
         const projection = fullProjection(
           entries,
@@ -143,7 +135,7 @@ export function registerMemoryCommand(pi: ExtensionAPI, runtime: Runtime): void 
         return;
       }
 
-      // /blackhole-memory view — show visible memory + copy to clipboard
+      // /blackhole-memory view — show visible historical ledger + copy to clipboard
       if (mode === "view") {
         const projection = visibleProjection(
           entries,
@@ -171,116 +163,113 @@ export function registerMemoryCommand(pi: ExtensionAPI, runtime: Runtime): void 
         return;
       }
 
-      const folded = foldLedger(entries);
-      const visible = visibleProjection(
-        entries,
-        undefined,
-        runtime.config.reflectionSupersedes === true,
-      );
-      const full = fullProjection(entries, undefined, runtime.config.reflectionSupersedes === true);
-      const drift = diffProjection(visible, full);
-
-      // Manual mode keeps observations in pending.json rather than the branch;
-      // include those batches so this line matches the dropper trigger's pool.
-      const pending = isManualMode(runtime.config) ? readPendingState(sessionId) : undefined;
-      const { tokens: poolTokens } = observationPoolTokens(entries, pending);
-      // Manual mode keeps records out of the branch; surface the pending share
-      // explicitly so a manual-only user can see where the pool number comes from.
-      const branchPoolTokens = pending ? observationPoolTokens(entries).tokens : poolTokens;
-      const pendingPoolTokens = poolTokens - branchPoolTokens;
-      const poolScopeSuffix =
-        pendingPoolTokens > 0
-          ? ` · branch ${branchPoolTokens.toLocaleString()} + pending ${pendingPoolTokens.toLocaleString()}`
-          : "";
-      const visibleReflectionTokens = tokenSum(visible.reflections);
-      const observationLine = appendSuffixes(
-        `Observations: ${folded.observations.length} recorded / ${folded.droppedObservationIds.size} dropped / ${visible.observations.length} visible`,
-        [
-          addedSuffix(drift.observationsOnlyInFull.length),
-          removedSuffix(drift.droppedOnlyInFull.length),
-        ],
-      );
-      const reflectionLine = appendSuffixes(
-        `Reflections:  ${folded.reflections.length} recorded / ${visible.reflections.length} visible`,
-        [addedSuffix(drift.reflectionsOnlyInFull.length)],
-      );
-      let obsProgress = rawTokensSinceObservationCoverage(entries);
-      let reflectionProgress = rawTokensSinceReflectionCoverage(entries);
-      let dropProgress = rawTokensSinceDropCoverage(entries);
+      const checkpoints = collectCheckpoints(entries);
+      const latest = checkpoints[checkpoints.length - 1];
+      const uncovered = uncoveredSourceEntries(entries);
+      const due = nextCheckpointDue(entries, runtime.config, ctx.model);
       const contextMeasurement = measureContextUsage(entries, runtime.config, ctx.model);
       const compactionProgress = contextMeasurement.tokens;
 
-      // In manual mode, pending coversUpToId entries act as virtual coverage markers
-      // that aren't reflected in the branch. Adjust accumulated counts accordingly.
-      if (pending) {
-        if (pending.observation?.coversUpToId) {
-          const idx = entryIndexForId(entries, pending.observation.coversUpToId);
-          if (idx >= 0) obsProgress = rawTokensAfterIndex(entries, idx);
-        }
-        if (pending.reflection?.coversUpToId) {
-          const idx = entryIndexForId(entries, pending.reflection.coversUpToId);
-          if (idx >= 0) reflectionProgress = rawTokensAfterIndex(entries, idx);
-        }
-        if (pending.dropped?.coversUpToId) {
-          const idx = entryIndexForId(entries, pending.dropped.coversUpToId);
-          if (idx >= 0) dropProgress = rawTokensAfterIndex(entries, idx);
-        }
-      }
+      const inCycle = checkpointsSinceLastCompaction(entries).length;
+      const fractions = resolveCheckpointFractions(runtime.config);
+      const nextFraction = fractions[inCycle];
+      const scheduleLine = nextFraction
+        ? `Next checkpoint: ${Math.round(nextFraction * 100)}% of threshold (~${Math.floor(contextMeasurement.threshold * nextFraction).toLocaleString()} tokens)`
+        : `Next checkpoint: observer-budget spacing (~${due.observerSpacingTokens?.toLocaleString() ?? "threshold"} tokens)`;
 
       const passiveLines =
         runtime.config.passive === true
           ? ["── Mode ──", "Passive: automatic memory workers and auto-compaction disabled", ""]
           : [];
 
-      const lines = [
+      const lines: string[] = [
         ...passiveLines,
-        "── Memory ──",
-        observationLine,
-        reflectionLine,
+        "── Checkpoints ──",
+        latest
+          ? `Recorded: ${checkpoints.length} (latest #${latest.record.sequence}, ${latest.record.source}, ${latest.record.coversFromId} → ${latest.record.coversUpToId})`
+          : "Recorded: 0 (no checkpoint yet)",
+        `Covered: ${uncovered.length === 0 ? "all source entries" : `${uncovered.length} source entr${uncovered.length === 1 ? "y" : "ies"} uncovered (~${due.uncoveredTokens.toLocaleString()} tokens)`}`,
+      ];
+
+      if (latest) {
+        lines.push(
+          `Objective: ${truncateInline(latest.record.state.objective) || "(none)"}`,
+          `Current state: ${truncateInline(latest.record.state.currentState) || "(none)"}`,
+          `Handoff: ${latest.record.state.nextActions.length} next action${latest.record.state.nextActions.length === 1 ? "" : "s"} · ${latest.record.state.constraints.length} constraint${latest.record.state.constraints.length === 1 ? "" : "s"} · ${latest.record.state.completed.length} completed`,
+        );
+      }
+
+      lines.push(
         "",
-        "── Pipeline ──",
-        "Transcript accumulated since last run. Triggers when exceeding threshold.",
-        `Observer:       ~${obsProgress.toLocaleString()} tokens (triggers at ${runtime.config.observeAfterTokens.toLocaleString()})`,
-        `Reflector:      ~${reflectionProgress.toLocaleString()} tokens (triggers at ${runtime.config.reflectAfterTokens.toLocaleString()})`,
-        `Dropper:        pool ${pct(poolTokens, runtime.config.observationsPoolMaxTokens)}% — eligible at ≥${Math.round(runtime.config.dropperPoolFullnessThreshold * 100)}% with new data; ${pressureHint(runtime.config)} (${dropProgress.toLocaleString()}/${runtime.config.reflectAfterTokens.toLocaleString()} new tokens)`,
-        `Compaction:     ~${compactionProgress.toLocaleString()} tokens (${contextMeasurement.source})` +
+        "── Context ──",
+        `Compaction: ~${compactionProgress.toLocaleString()} tokens (${contextMeasurement.source})` +
           (isManualMode(runtime.config)
             ? " [manual]"
             : ` (triggers at ${contextMeasurement.threshold.toLocaleString()}${compactThresholdSuffix(runtime.config, contextMeasurement.window)}; self_compact at ${contextMeasurement.selfCompactEligibleAt.toLocaleString()})`),
-        `Obs pool:       ~${poolTokens.toLocaleString()} / ${runtime.config.observationsPoolMaxTokens.toLocaleString()} tokens (${pct(poolTokens, runtime.config.observationsPoolMaxTokens)}%)${poolScopeSuffix}`,
-        `Reflect pool:   ~${visibleReflectionTokens.toLocaleString()} tokens`,
-      ];
+        scheduleLine,
+        `Preparation notice: ${Math.round(COMPACTION_NOTICE_FRACTION * 100)}% of threshold (~${Math.floor(contextMeasurement.threshold * COMPACTION_NOTICE_FRACTION).toLocaleString()} tokens)`,
+      );
 
-      // Show pending data when manual mode is active
-      if (pending) {
-        const hasObs = !!pending.observation;
-        const hasRef = !!pending.reflection;
-        const hasDrop = !!pending.dropped;
-        if (hasObs || hasRef || hasDrop) {
-          lines.push("", "── Pending (manual mode) ──");
-          if (hasObs) lines.push("Observation:  waiting in pending.json");
-          if (hasRef) lines.push("Reflection:   waiting in pending.json");
-          if (hasDrop) lines.push("Dropper:      waiting in pending.json");
-          const preambleCap =
-            runtime.config.observerPreambleMaxTokens > 0
-              ? runtime.config.observerPreambleMaxTokens
-              : Math.round(runtime.config.observerChunkMaxTokens * 0.3);
-          const pctNote =
-            runtime.config.observerPreambleMaxTokens > 0
-              ? ""
-              : ` (30% of ${runtime.config.observerChunkMaxTokens.toLocaleString()} chunk)`;
-          lines.push(
-            `Preamble cap: ${preambleCap.toLocaleString()} tokens per section (observations, reflections)${pctNote}`,
-          );
-          lines.push("Run /blackhole to flush and compact.");
-        }
+      if (runtime.lastObserverBudget) {
+        lines.push(
+          `Observer budget: ~${runtime.lastObserverBudget.usableChunkTokens.toLocaleString()} usable chunk / ${runtime.lastObserverBudget.window.toLocaleString()}-token window`,
+        );
       }
 
-      if (runtime.consolidationInFlight || runtime.compactInFlight || runtime.compactHookInFlight) {
+      if (isManualMode(runtime.config) && hasPendingData(sessionId)) {
+        lines.push(
+          "",
+          "── Legacy pending ──",
+          "Found an old-style pending file; `/blackhole` will migrate/flush it before compacting.",
+        );
+      }
+
+      const legacyFolded = foldLedger(entries);
+      if (
+        legacyFolded.observations.length > 0 ||
+        legacyFolded.reflections.length > 0 ||
+        legacyFolded.droppedObservationIds.size > 0
+      ) {
+        const visible = visibleProjection(
+          entries,
+          undefined,
+          runtime.config.reflectionSupersedes === true,
+        );
+        const full = fullProjection(
+          entries,
+          undefined,
+          runtime.config.reflectionSupersedes === true,
+        );
+        const drift = diffProjection(visible, full);
+        lines.push(
+          "",
+          "── Legacy ledger (historical compatibility) ──",
+          appendSuffixes(
+            `Observations: ${legacyFolded.observations.length} recorded / ${legacyFolded.droppedObservationIds.size} dropped / ${visible.observations.length} visible`,
+            [
+              addedSuffix(drift.observationsOnlyInFull.length),
+              removedSuffix(drift.droppedOnlyInFull.length),
+            ],
+          ),
+          appendSuffixes(
+            `Reflections:  ${legacyFolded.reflections.length} recorded / ${visible.reflections.length} visible`,
+            [addedSuffix(drift.reflectionsOnlyInFull.length)],
+          ),
+        );
+      }
+
+      if (
+        runtime.consolidationInFlight ||
+        runtime.compactInFlight ||
+        runtime.compactHookInFlight ||
+        runtime.pendingSelfCompact
+      ) {
         lines.push("", "── In flight ──");
         if (runtime.consolidationInFlight) {
-          const phase = runtime.consolidationPhase ? ` (${runtime.consolidationPhase})` : "";
-          lines.push(`Consolidation: running${phase}`);
+          lines.push("Checkpoint observer: running");
+        }
+        if (runtime.pendingSelfCompact) {
+          lines.push(`Pending self_compact: ${runtime.pendingSelfCompact.id}`);
         }
         if (runtime.compactInFlight) lines.push("Auto-compaction: running");
         if (runtime.compactHookInFlight) lines.push("Compaction hook: running");
@@ -296,11 +285,8 @@ export function registerMemoryCommand(pi: ExtensionAPI, runtime: Runtime): void 
         );
       }
 
-      if (runtime.lastObserverError || runtime.lastReflectorError || runtime.lastDropperError) {
-        lines.push("", "── Last error ──");
-        if (runtime.lastObserverError) lines.push(`Observer: ${runtime.lastObserverError}`);
-        if (runtime.lastReflectorError) lines.push(`Reflector: ${runtime.lastReflectorError}`);
-        if (runtime.lastDropperError) lines.push(`Dropper: ${runtime.lastDropperError}`);
+      if (runtime.lastObserverError) {
+        lines.push("", "── Last error ──", `Observer: ${runtime.lastObserverError}`);
       }
 
       ctx.ui.notify(lines.join("\n"), "info");

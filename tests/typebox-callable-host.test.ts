@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import type * as ReflectorToolSchema from "../src/om/agents/reflector/tool-schema.js";
+import type * as CheckpointPrompt from "../src/om/checkpoint/prompt.js";
 
 type Json = Record<string, unknown>;
 
@@ -30,7 +30,7 @@ function jsonOf(schema: unknown): Json {
 }
 
 // Models omp's callable shape only, not TypeBox output: no `~kind`/`~optional` markers, and an
-// empty `required` is kept. The golden schema test in reflector.test.ts pins real typebox output.
+// empty `required` is kept.
 const shimType = {
   Object: (fields: Record<string, unknown>) =>
     callable({
@@ -50,18 +50,17 @@ const shimType = {
   Optional: (inner: unknown) => callable(jsonOf(inner), true),
 };
 
-// Dynamic import: the typebox mock must be registered before the schema modules evaluate.
-async function loadReflectorSchemasUnderShim(
+// Dynamic import: the typebox mock must be registered before the schema module evaluates.
+async function loadCheckpointSchemaUnderShim(
   type: typeof shimType = shimType,
-): Promise<typeof ReflectorToolSchema> {
+): Promise<typeof CheckpointPrompt> {
   vi.doMock("typebox", () => ({ Type: type }));
   vi.resetModules();
-  return await import("../src/om/agents/reflector/tool-schema.js");
+  return await import("../src/om/checkpoint/prompt.js");
 }
 
 // Hosts may expose `.properties` as a non-enumerable accessor instead of
-// omitting it. The module must never touch it, so make any read fatal: the
-// pre-fix formulation threw here, and the fix must keep it unreachable.
+// omitting it. The module must never touch it, so make any read fatal.
 const shimTypeWithReadGuard: typeof shimType = {
   ...shimType,
   Object: (fields: Record<string, unknown>) => {
@@ -82,47 +81,48 @@ afterEach(() => {
 });
 
 describe("typebox shim with callable schemas and no .properties", () => {
-  test("prompt-budget imports, which loads every worker tool schema", async () => {
+  test("prompt-budget imports, which loads the checkpoint schema", async () => {
     vi.doMock("typebox", () => ({ Type: shimType }));
     vi.resetModules();
     await expect(import("../src/om/prompt-budget.js")).resolves.toBeDefined();
   });
 
   test("never reads .properties, even when the shim exposes it as a throwing getter", async () => {
-    await expect(loadReflectorSchemasUnderShim(shimTypeWithReadGuard)).resolves.toBeDefined();
+    await expect(loadCheckpointSchemaUnderShim(shimTypeWithReadGuard)).resolves.toBeDefined();
   });
 
-  test("supersedes schema adds an array-typed supersedes to the reflection item", async () => {
-    const { RecordReflectionsWithSupersedesSchema } = await loadReflectorSchemasUnderShim();
-    expect(jsonOf(RecordReflectionsWithSupersedesSchema)).toHaveProperty(
-      "properties.reflections.items.properties.supersedes.type",
+  test("keeps supersededConstraints optional on the state object", async () => {
+    const schemas = await loadCheckpointSchemaUnderShim();
+    const schema = jsonOf(schemas.RecordCheckpointSchema);
+    expect(schema).toHaveProperty(
+      "properties.state.properties.supersededConstraints.type",
       "array",
     );
+    expect(schema).toHaveProperty("properties.state.required", [
+      "objective",
+      "currentState",
+      "completed",
+      "inProgress",
+      "blocked",
+      "nextActions",
+      "constraints",
+    ]);
   });
 
-  test("supersedes stays optional on the reflection item", async () => {
-    const { RecordReflectionsWithSupersedesSchema } = await loadReflectorSchemasUnderShim();
-    expect(jsonOf(RecordReflectionsWithSupersedesSchema)).toHaveProperty(
-      "properties.reflections.items.required",
-      ["content", "supportingObservationIds"],
-    );
+  test("keeps complete required at the top level", async () => {
+    const schemas = await loadCheckpointSchemaUnderShim();
+    expect(jsonOf(schemas.RecordCheckpointSchema)).toMatchObject({
+      properties: { complete: { type: "boolean" } },
+      required: ["state", "delta", "sourceEntryIds", "complete"],
+    });
   });
 
-  test("base schema leaves supersedes out of the reflection item", async () => {
-    const { RecordReflectionsSchema } = await loadReflectorSchemasUnderShim();
-    expect(jsonOf(RecordReflectionsSchema)).not.toHaveProperty(
-      "properties.reflections.items.properties.supersedes",
-    );
+  test("keeps explicit sourceEntryIds validation constraints", async () => {
+    const schemas = await loadCheckpointSchemaUnderShim();
+    expect(jsonOf(schemas.RecordCheckpointSchema)).toHaveProperty("properties.sourceEntryIds", {
+      type: "array",
+      items: { type: "string", minLength: 1 },
+      minItems: 1,
+    });
   });
-
-  test.each(["RecordReflectionsSchema", "RecordReflectionsWithSupersedesSchema"] as const)(
-    "%s keeps complete optional at the top level",
-    async (name) => {
-      const schemas = await loadReflectorSchemasUnderShim();
-      expect(jsonOf(schemas[name])).toMatchObject({
-        properties: { complete: { type: "boolean" } },
-        required: ["reflections"],
-      });
-    },
-  );
 });
