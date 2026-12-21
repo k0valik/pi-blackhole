@@ -32,7 +32,7 @@ validation. Normal module caching reuses imports on later calls.
 ```
 [Pi session entries]
       │
-      ├──> checkpoint trigger (agent_start / turn_end / tool_execution_end notices)
+      ├──> checkpoint trigger (agent_start / turn_end)
       │      configured checkpointFractions or observer-budget spacing due
       │         └─> checkpoint observer (structured record_checkpoint)
       │                └─> om.checkpoint.recorded branch custom entry
@@ -62,7 +62,7 @@ validation. Normal module caching reuses imports on later calls.
 ### Lifecycle hooks
 
 - **`session_start` / `session_shutdown`** — Runtime generation lifecycle, subagent detection, checkpoint/idle timer reset, optional bounded shutdown observation.
-- **`agent_start` / `turn_end` / `tool_execution_end`** — Checkpoint scheduling and compaction evaluation run on `agent_start` / `turn_end`; preparation notices (`steer`) are also evaluated after each finalized non-nested tool call. Post-tool accounting includes that not-yet-persisted result, but never launches an observer or compacts mid-batch; `self_compact` intents execute at `turn_end`, and observer/compaction writers serialize through observer grace.
+- **`agent_start` / `turn_end`** — Checkpoint scheduling, preparation notice (`steer`), and mid-run/hard-threshold compaction evaluation; `self_compact` intents execute at `turn_end`; observer and compaction writers serialize through observer grace.
 - **`agent_end`** — Settled auto-compaction backstop and one-shot continuation if a `self_compact` run settled immediately after compaction.
 - **`/blackhole` command handler** — Manual compaction: waits for an active observer, runs a due observer checkpoint, compacts immediately with existing checkpoints/VCC fallback, then sends the follow-up prompt or post-compaction continuation steer after `onComplete`.
 - **`agent_settled`** — Arms the opt-in idle/cache-aware compaction timer after a fully settled run.
