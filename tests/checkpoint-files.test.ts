@@ -141,6 +141,24 @@ describe("checkpoint deterministic file index", () => {
     expect(formatDeterministicFilesSection(selection)).toContain("notes/important.custom [pinned]");
   });
 
+  it("caps rendered pinned tags even when more than maxPinned files are referenced", () => {
+    const entries = [
+      ...readFile("src/a.ts", 1),
+      ...readFile("src/b.ts", 1),
+      ...readFile("src/c.ts", 1),
+    ];
+    const index = collectCheckpointFileIndex({ entries, cwd: "/repo" });
+    const selection = selectDeterministicFiles(index, {
+      maxFiles: 10,
+      maxPinned: 2,
+      pinnedText: "Continue with src/a.ts, src/b.ts, and src/c.ts.",
+    });
+    expect(selection.pinned).toHaveLength(2);
+    expect(selection.selected.filter((file) => file.pinned)).toHaveLength(2);
+    const section = formatDeterministicFilesSection(selection);
+    expect(section.match(/\[pinned\]/g)).toHaveLength(2);
+  });
+
   it("surfaces unseen files in append mode and never repeats paths already visible in prior segments", () => {
     const entries: Entry[] = [];
     for (let i = 0; i < 12; i++) {

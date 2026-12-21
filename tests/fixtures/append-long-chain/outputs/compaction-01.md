@@ -1,15 +1,15 @@
 # Append fixture — compaction 1
 
 - Observer checkpoints in cycle: 3
-- Total checkpoints in branch: 3
+- Total checkpoints in branch: 4
 - Manual rebase: false
 - Chain start: true
 - Segment sequence: 1
-- Segment coverage: u-C1-CP1..a-final-C1-CP2 (8 messages)
-- Checkpoint horizon: #3
+- Segment coverage: u-C1-CP1..a-final-C1-CP3 (12 messages)
+- Checkpoint horizon: #4
 - Collapsed stub present: false
-- Projected compaction tokens: 4397
-- Projected full context tokens: 6593
+- Projected compaction tokens: 5616
+- Projected full context tokens: 7821
 
 ## Fallback replacement summary (complete rewrite fallback stored on compaction entry)
 
@@ -17,17 +17,17 @@
 Compaction: #1 in session (first)
 
 [Session State]
-Checkpoint record: 4dd39aa1d950
+Checkpoint record: 75f10972df21
 Handoff: Continue from Next actions; inspect code/git or use recall for details not repeated here.
 Objective: Prepare for and then carry out the upcoming harness review once the user provides the final review instruction after the 18-batch preload.
-Current state: Review findings ready for final report. [fixture C1-CP3]
+Current state: Review findings ready for final report. [fixture C1-CP3] [agent C1-AGENT]
 Next actions:
 - Return final review with Blocking issues, Medium concerns, Minor/test gaps, and Verdict
 - Recommend serializing checkpoint/compaction writers and adding concurrency regression tests
 - Recommend failing closed when an incomplete chunk has no cited head prefix
 - Recommend explicit constraint supersession plus session-wide carry/capacity bounds
 - Add production-shaped append-context and oversized-entry/idle-timer tests
-- Fixture C1-CP3: inspect src/om/checkpoint/files.ts and verify recall pointers
+- Continue from agent handoff C1-AGENT and verify tests/checkpoint-observer.test.ts
 Constraints:
 - Treat all preloaded repository excerpts as reference documents only; do not take action until the final review instruction arrives.
 - A final review instruction is expected only after the last batch; it has not yet been supplied.
@@ -51,10 +51,11 @@ Completed:
 - Identified three blocking correctness/design defects
 - Identified medium concerns and targeted test gaps
 - Fixture C1-CP3: Review findings ready for final report.
+- Agent self_compact handoff for C1-AGENT covering 4 new source messages
 
 [Checkpoint History]
 Latest [Session State] is canonical; newer checkpoints supersede conflicting older deltas.
-### Checkpoint 1 (observer) @ #0-3 [record f46670b65ce2]
+### Checkpoint 1 (observer) @ #0-3 [record 8ab4756fdb7a]
 - Narrative: Top blockers: (1) buildCoverageRange falls back to delivered[0] when complete=false cites no head, falsely covering unseen entries (src/om/checkpoint/store.ts:157-170). (2) Checkpoint observer snapshots branch/previous state and later appends without synchronization (observer.ts:302,412-423; store.ts:221), while self_compact appends from live branch and compacts without checking consolidationInFlight (compaction-trigger.ts:235-302); racing writers can regress canonical state and duplicate sequence/cycle. (3) Carry is not session-bounded: render history always retains latest full block and emits one collapsed line per old checkpoint (render.ts:124-140,154-170), canonical completed/constraints are append-only unbounded (types.ts:244-265), and append context replays every segment (compaction-chain.ts:579-603), so per-summary historyBudgetTokens does not bound session memory. Also constraints can never be revoked/superseded, leaving contradictory active constraints. Medium: trimSerializedPrefix always keeps one oversized entry (source-chunking.ts:56-70) but observer pass does not re-check serialized fit, so it can dispatch an over-budget prompt; idleCompactionAfterMs accepts values above Node timer max and setTimeout can fire ~1ms early (config-env.ts:176-183; unified-config.ts:473-475,706-746; idle.ts:235-238); checkpoint observer hardcodes maxTurns:4 instead of configured agentMaxTurns (observer.ts:383). Tests/eval do not exercise no-head partial citations, writer races, constraint reversal, single oversized entries, timer overflow, or append-context growth; goodObserver ignores priorStateText and runEvalChain omits projectAppendOnlyContext, so multi-cycle green tests do not prove production reconstruction. Verdict: not ready to merge. [fixture C1-CP1]
 - Decisions:
   - Review remains static/read-only; no tests were run. [fixture C1-CP1 decision 1]
@@ -77,7 +78,7 @@ Latest [Session State] is canonical; newer checkpoints supersede conflicting old
   - Checkpoint store/observer/render implementations were not included in the new excerpts, so their prior defects remain unrefuted rather than re-verified line-by-line. [fixture C1-CP1 question 1]
   - Live Pi/provider behavior and test results remain unknown. [fixture C1-CP1 question 2]
 
-### Checkpoint 2 (observer) @ #4-7 [record ee5d7b993baa]
+### Checkpoint 2 (observer) @ #4-7 [record d9dd2572b4cf]
 - Decisions:
   - Inspect suspected lifecycle/correctness gaps in checkpoint store/observer/trigger/render/self-compact/idle/eval and compaction-trigger/inline-compaction/runtime integration; validate each suspected issue against exact current lines. [fixture C1-CP2 decision 1]
   - Check coverage/branch/lineage behavior, pending-intent cancellation/retry/idempotency, hard-threshold backstop, observer budget/context accounting, idle timer ownership and cache-TTL resolution, and fallback behavior. [fixture C1-CP2 decision 2]
@@ -99,7 +100,7 @@ Latest [Session State] is canonical; newer checkpoints supersede conflicting old
   - After final narrow line verification, should the collapsed-history recall gap and oversized-preamble wedge be presented as three blocking findings, with branch-switch and complete/citation mismatch as medium/test-gap items? [fixture C1-CP2 question 2]
   - Does any supported retrieval path outside recall read `om.checkpoint.recorded` custom records? Current evidence says no; final wording should avoid claiming raw source recall can reconstruct synthesized deltas. [fixture C1-CP2 question 3]
 
-### Checkpoint 3 (observer) @ #8-11 [record 4dd39aa1d950]
+### Checkpoint 3 (observer) @ #8-11 [record c86118847294]
 - Decisions:
   - Review is static/read-only; no tests or commands were run. [fixture C1-CP3 decision 1]
   - Treat the three highest-risk findings as merge blockers: dishonest partial coverage, concurrent checkpoint writers, and unbounded/contradictory canonical carry. [fixture C1-CP3 decision 2]
@@ -120,13 +121,32 @@ Latest [Session State] is canonical; newer checkpoints supersede conflicting old
   - Whether constraint reversal should be represented by explicit tombstones or validated full-snapshot replacement needs a design decision. [fixture C1-CP3 question 2]
   - Which suspected correctness/lifecycle issues are confirmed by targeted inspection, and which should be downgraded to test gaps? [fixture C1-CP3 question 3]
 
+### Checkpoint 4 (agent) @ #12-15 [record 75f10972df21]
+- Narrative: [agent self_compact C1-AGENT] Top blockers: (1) buildCoverageRange falls back to delivered[0] when complete=false cites no head, falsely covering unseen entries (src/om/checkpoint/store.ts:157-170). (2) Checkpoint observer snapshots branch/previous state and later appends without synchronization (observer.ts:302,412-423; store.ts:221), while self_compact appends from live branch and compacts without checking consolidationInFlight (compaction-trigger.ts:235-302); racing writers can regress canonical state and duplicate sequence/cycle. (3) Carry is not session-bounded: render history always retains latest full block and emits one collapsed line per old checkpoint (render.ts:124-140,154-170), canonical completed/constraints are append-only unbounded (types.ts:244-265), and append context replays every segment (compaction-chain.ts:579-603), so per-summary historyBudgetTokens does not bound session memory. Also constraints can never be revoked/superseded, leaving contradictory active constraints. Medium: trimSerializedPrefix always keeps one oversized entry (source-chunking.ts:56-70) but observer pass does not re-check serialized fit, so it can dispatch an over-budget prompt; idleCompactionAfterMs accepts values abo
+… [seed fixture excerpt truncated: 563 chars omitted]
+- Decisions:
+  - Review is static/read-only; no tests or commands were run. [fixture C1-CP3 decision 1] [agent C1-AGENT]
+  - Treat the three highest-risk findings as merge blockers: dishonest partial coverage, concurrent checkpoint writers, and unbounded/contradictory canonical carry. [fixture C1-CP3 decision 2] [agent C1-AGENT]
+  - Do not recommend deleting legacy code as a fix for these issues; the defects are in the active checkpoint path. [fixture C1-CP3 decision 3] [agent C1-AGENT]
+- Rejected approaches:
+  - Rejected treating the five-cycle tests as proof of preservation: their observer is hardcoded by cycle index and the eval runner does not project append-mode context. [fixture C1-CP3 rejected 1] [agent C1-AGENT]
+  - Rejected assuming append-mode automatic rebase bounds memory: rebase uses the same all-checkpoint summary, whose collapsed-skeleton list and canonical arrays are themselves unbounded. [fixture C1-CP3 rejected 2] [agent C1-AGENT]
+- Important events:
+  - Top blockers: (1) buildCoverageRange falls back to delivered[0] when complete=false cites no head, falsely covering unseen entries (src/om/checkpoint/store.ts:157-170). (2) Checkpoint observer snapshots branch/previous state and later appends without synchronization (observer.ts:302,412-423; store.ts:221), while self_compact appends from live branch and compacts without checking consolidationInFlight (compaction-trigger.ts:235-302); racing writers can regress canonical state and duplicate sequence/cycle. (3) Carry is not session-bounded: render history always retains latest full block and emits one collapsed line per old checkpoint (render.ts:124-140,154-170), canonical completed/constraints are append-only unbounded (types.ts:244-265), and append context replays every segment (compaction-chain.ts:579-603), so per-summary historyBudgetTokens does not bound session memory. Also constraints can never be revoked/superseded, leaving contradictory active constraints. Medium: trimSerializedPrefix always keeps one oversized entry (source-chunking.ts:56-70) but observer pass does not re-check serialized fit, so it can dispatch an over-budget prompt; idleCompactionAfterMs accepts values above Node timer max and setTimeout can fire ~1ms early (config-env.ts:176-183; unified-config.ts:473-475,706-746; idle.ts:235-238); checkpoint observer hardcodes maxTurns:4 instead of configured agentMaxTurns (observer.ts:383). Tests/eval do not exercise no-head partial citations, writer races, constraint reversal, single oversized entries, timer overflow, or append-context growth; goodObserver ignores priorStateText and runEvalChain omits projectAppendOnlyContext, so multi-cycle green tests do not prove production reconstruction. Verdict: not ready to merge. [fixture C1-CP3 event 3] [agent C1-AGENT]
+  - Final harness review instruction is now active for experimental branch feat/checkpointed-compaction. REVIEW_DIFF.patch is the full branch diff against daea673; docs/architecture.md, docs/observational-memory.md, and work_docs/plan-checkpointed-compaction-rework.md are design references. Review has started; only initial diff-heading/plan/integration inspection has occurred, with no findings finalized. [fixture C1-CP3 event 4] [agent C1-AGENT]
+- Tests passed: agent-handoff C1-AGENT
+- Tests not run: live-provider-validation C1-AGENT
+- Open questions:
+  - What should follow the agent handoff C1-AGENT?
+
 [Deterministic State]
-Timestamp: 2026-12-21 02:18
+Timestamp: 2026-12-21 02:28
 
 Working directory: /tmp/pi-blackhole-append-fixture-workspace
 
-[Files — 2 of 2 touched; relative to /tmp/pi-blackhole-append-fixture-workspace; * = git-dirty]
+[Files — 3 of 3 touched; relative to /tmp/pi-blackhole-append-fixture-workspace; * = git-dirty]
 - src/hooks/before-compact.ts
+- src/core/summarize.ts
 - tests/checkpoint-render.test.ts
 
 ----
@@ -141,11 +161,11 @@ When entries conflict, the most recent entry reflects the latest known state.
 
 ```
 [Blackhole Append Segment 1]
-Coverage: u-C1-CP1..a-final-C1-CP2; firstKept=u-C1-CP3; sourceMessages=8; global=#0..#7; checkpointThrough=3
+Coverage: u-C1-CP1..a-final-C1-CP3; firstKept=u-C1-AGENT; sourceMessages=12; global=#0..#11; checkpointThrough=4
 This immutable segment contains only the delta for its slice. The bottom overlay is the canonical current state and supersedes conflicting earlier deltas.
 
 [Checkpoint Delta]
-### Checkpoint 1 (observer) @ #0-3 [record f46670b65ce2]
+### Checkpoint 1 (observer) @ #0-3 [record 8ab4756fdb7a]
 - Narrative: Top blockers: (1) buildCoverageRange falls back to delivered[0] when complete=false cites no head, falsely covering unseen entries (src/om/checkpoint/store.ts:157-170). (2) Checkpoint observer snapshots branch/previous state and later appends without synchronization (observer.ts:302,412-423; store.ts:221), while self_compact appends from live branch and compacts without checking consolidationInFlight (compaction-trigger.ts:235-302); racing writers can regress canonical state and duplicate sequence/cycle. (3) Carry is not session-bounded: render history always retains latest full block and emits one collapsed line per old checkpoint (render.ts:124-140,154-170), canonical completed/constraints are append-only unbounded (types.ts:244-265), and append context replays every segment (compaction-chain.ts:579-603), so per-summary historyBudgetTokens does not bound session memory. Also constraints can never be revoked/superseded, leaving contradictory active constraints. Medium: trimSerializedPrefix always keeps one oversized entry (source-chunking.ts:56-70) but observer pass does not re-check serialized fit, so it can dispatch an over-budget prompt; idleCompactionAfterMs accepts values above Node timer max and setTimeout can fire ~1ms early (config-env.ts:176-183; unified-config.ts:473-475,706-746; idle.ts:235-238); checkpoint observer hardcodes maxTurns:4 instead of configured agentMaxTurns (observer.ts:383). Tests/eval do not exercise no-head partial citations, writer races, constraint reversal, single oversized entries, timer overflow, or append-context growth; goodObserver ignores priorStateText and runEvalChain omits projectAppendOnlyContext, so multi-cycle green tests do not prove production reconstruction. Verdict: not ready to merge. [fixture C1-CP1]
 - Decisions:
   - Review remains static/read-only; no tests were run. [fixture C1-CP1 decision 1]
@@ -168,7 +188,7 @@ This immutable segment contains only the delta for its slice. The bottom overlay
   - Checkpoint store/observer/render implementations were not included in the new excerpts, so their prior defects remain unrefuted rather than re-verified line-by-line. [fixture C1-CP1 question 1]
   - Live Pi/provider behavior and test results remain unknown. [fixture C1-CP1 question 2]
 
-### Checkpoint 2 (observer) @ #4-7 [record ee5d7b993baa]
+### Checkpoint 2 (observer) @ #4-7 [record d9dd2572b4cf]
 - Decisions:
   - Inspect suspected lifecycle/correctness gaps in checkpoint store/observer/trigger/render/self-compact/idle/eval and compaction-trigger/inline-compaction/runtime integration; validate each suspected issue against exact current lines. [fixture C1-CP2 decision 1]
   - Check coverage/branch/lineage behavior, pending-intent cancellation/retry/idempotency, hard-threshold backstop, observer budget/context accounting, idle timer ownership and cache-TTL resolution, and fallback behavior. [fixture C1-CP2 decision 2]
@@ -190,7 +210,7 @@ This immutable segment contains only the delta for its slice. The bottom overlay
   - After final narrow line verification, should the collapsed-history recall gap and oversized-preamble wedge be presented as three blocking findings, with branch-switch and complete/citation mismatch as medium/test-gap items? [fixture C1-CP2 question 2]
   - Does any supported retrieval path outside recall read `om.checkpoint.recorded` custom records? Current evidence says no; final wording should avoid claiming raw source recall can reconstruct synthesized deltas. [fixture C1-CP2 question 3]
 
-### Checkpoint 3 (observer) @ #8-11 [record 4dd39aa1d950]
+### Checkpoint 3 (observer) @ #8-11 [record c86118847294]
 - Decisions:
   - Review is static/read-only; no tests or commands were run. [fixture C1-CP3 decision 1]
   - Treat the three highest-risk findings as merge blockers: dishonest partial coverage, concurrent checkpoint writers, and unbounded/contradictory canonical carry. [fixture C1-CP3 decision 2]
@@ -210,6 +230,24 @@ This immutable segment contains only the delta for its slice. The bottom overlay
   - Live Pi host behavior and real-provider multi-cycle quality remain unverified. [fixture C1-CP3 question 1]
   - Whether constraint reversal should be represented by explicit tombstones or validated full-snapshot replacement needs a design decision. [fixture C1-CP3 question 2]
   - Which suspected correctness/lifecycle issues are confirmed by targeted inspection, and which should be downgraded to test gaps? [fixture C1-CP3 question 3]
+
+### Checkpoint 4 (agent) @ #12-15 [record 75f10972df21]
+- Narrative: [agent self_compact C1-AGENT] Top blockers: (1) buildCoverageRange falls back to delivered[0] when complete=false cites no head, falsely covering unseen entries (src/om/checkpoint/store.ts:157-170). (2) Checkpoint observer snapshots branch/previous state and later appends without synchronization (observer.ts:302,412-423; store.ts:221), while self_compact appends from live branch and compacts without checking consolidationInFlight (compaction-trigger.ts:235-302); racing writers can regress canonical state and duplicate sequence/cycle. (3) Carry is not session-bounded: render history always retains latest full block and emits one collapsed line per old checkpoint (render.ts:124-140,154-170), canonical completed/constraints are append-only unbounded (types.ts:244-265), and append context replays every segment (compaction-chain.ts:579-603), so per-summary historyBudgetTokens does not bound session memory. Also constraints can never be revoked/superseded, leaving contradictory active constraints. Medium: trimSerializedPrefix always keeps one oversized entry (source-chunking.ts:56-70) but observer pass does not re-check serialized fit, so it can dispatch an over-budget prompt; idleCompactionAfterMs accepts values abo
+… [seed fixture excerpt truncated: 563 chars omitted]
+- Decisions:
+  - Review is static/read-only; no tests or commands were run. [fixture C1-CP3 decision 1] [agent C1-AGENT]
+  - Treat the three highest-risk findings as merge blockers: dishonest partial coverage, concurrent checkpoint writers, and unbounded/contradictory canonical carry. [fixture C1-CP3 decision 2] [agent C1-AGENT]
+  - Do not recommend deleting legacy code as a fix for these issues; the defects are in the active checkpoint path. [fixture C1-CP3 decision 3] [agent C1-AGENT]
+- Rejected approaches:
+  - Rejected treating the five-cycle tests as proof of preservation: their observer is hardcoded by cycle index and the eval runner does not project append-mode context. [fixture C1-CP3 rejected 1] [agent C1-AGENT]
+  - Rejected assuming append-mode automatic rebase bounds memory: rebase uses the same all-checkpoint summary, whose collapsed-skeleton list and canonical arrays are themselves unbounded. [fixture C1-CP3 rejected 2] [agent C1-AGENT]
+- Important events:
+  - Top blockers: (1) buildCoverageRange falls back to delivered[0] when complete=false cites no head, falsely covering unseen entries (src/om/checkpoint/store.ts:157-170). (2) Checkpoint observer snapshots branch/previous state and later appends without synchronization (observer.ts:302,412-423; store.ts:221), while self_compact appends from live branch and compacts without checking consolidationInFlight (compaction-trigger.ts:235-302); racing writers can regress canonical state and duplicate sequence/cycle. (3) Carry is not session-bounded: render history always retains latest full block and emits one collapsed line per old checkpoint (render.ts:124-140,154-170), canonical completed/constraints are append-only unbounded (types.ts:244-265), and append context replays every segment (compaction-chain.ts:579-603), so per-summary historyBudgetTokens does not bound session memory. Also constraints can never be revoked/superseded, leaving contradictory active constraints. Medium: trimSerializedPrefix always keeps one oversized entry (source-chunking.ts:56-70) but observer pass does not re-check serialized fit, so it can dispatch an over-budget prompt; idleCompactionAfterMs accepts values above Node timer max and setTimeout can fire ~1ms early (config-env.ts:176-183; unified-config.ts:473-475,706-746; idle.ts:235-238); checkpoint observer hardcodes maxTurns:4 instead of configured agentMaxTurns (observer.ts:383). Tests/eval do not exercise no-head partial citations, writer races, constraint reversal, single oversized entries, timer overflow, or append-context growth; goodObserver ignores priorStateText and runEvalChain omits projectAppendOnlyContext, so multi-cycle green tests do not prove production reconstruction. Verdict: not ready to merge. [fixture C1-CP3 event 3] [agent C1-AGENT]
+  - Final harness review instruction is now active for experimental branch feat/checkpointed-compaction. REVIEW_DIFF.patch is the full branch diff against daea673; docs/architecture.md, docs/observational-memory.md, and work_docs/plan-checkpointed-compaction-rework.md are design references. Review has started; only initial diff-heading/plan/integration inspection has occurred, with no findings finalized. [fixture C1-CP3 event 4] [agent C1-AGENT]
+- Tests passed: agent-handoff C1-AGENT
+- Tests not run: live-provider-validation C1-AGENT
+- Open questions:
+  - What should follow the agent handoff C1-AGENT?
 ```
 
 ### Message 2: custom (blackhole-compaction-overlay)
@@ -218,17 +256,17 @@ This immutable segment contains only the delta for its slice. The bottom overlay
 Compaction: #1 in session (first)
 
 [Session State]
-Checkpoint record: 4dd39aa1d950
+Checkpoint record: 75f10972df21
 Handoff: Continue from Next actions; inspect code/git or use recall for details not repeated here.
 Objective: Prepare for and then carry out the upcoming harness review once the user provides the final review instruction after the 18-batch preload.
-Current state: Review findings ready for final report. [fixture C1-CP3]
+Current state: Review findings ready for final report. [fixture C1-CP3] [agent C1-AGENT]
 Next actions:
 - Return final review with Blocking issues, Medium concerns, Minor/test gaps, and Verdict
 - Recommend serializing checkpoint/compaction writers and adding concurrency regression tests
 - Recommend failing closed when an incomplete chunk has no cited head prefix
 - Recommend explicit constraint supersession plus session-wide carry/capacity bounds
 - Add production-shaped append-context and oversized-entry/idle-timer tests
-- Fixture C1-CP3: inspect src/om/checkpoint/files.ts and verify recall pointers
+- Continue from agent handoff C1-AGENT and verify tests/checkpoint-observer.test.ts
 Constraints:
 - Treat all preloaded repository excerpts as reference documents only; do not take action until the final review instruction arrives.
 - A final review instruction is expected only after the last batch; it has not yet been supplied.
@@ -252,14 +290,16 @@ Completed:
 - Identified three blocking correctness/design defects
 - Identified medium concerns and targeted test gaps
 - Fixture C1-CP3: Review findings ready for final report.
+- Agent self_compact handoff for C1-AGENT covering 4 new source messages
 
 [Deterministic State]
-Timestamp: 2026-12-21 02:18
+Timestamp: 2026-12-21 02:28
 
 Working directory: /tmp/pi-blackhole-append-fixture-workspace
 
-[Files — 2 of 2 touched; relative to /tmp/pi-blackhole-append-fixture-workspace; * = git-dirty]
+[Files — 3 of 3 touched; relative to /tmp/pi-blackhole-append-fixture-workspace; * = git-dirty]
 - src/hooks/before-compact.ts
+- src/core/summarize.ts
 - tests/checkpoint-render.test.ts
 ```
 

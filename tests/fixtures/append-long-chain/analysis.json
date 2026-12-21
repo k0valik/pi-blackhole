@@ -1,6 +1,6 @@
 {
   "generator": "scripts/generate-append-chain-fixture.mjs",
-  "generatedAt": "2026-12-21T01:18:41.594Z",
+  "generatedAt": "2026-12-21T01:28:27.096Z",
   "options": {
     "compactions": 8,
     "rebaseAt": [
@@ -11,9 +11,11 @@
     "workspace": "/tmp/pi-blackhole-append-fixture-workspace"
   },
   "totals": {
-    "entries": 109,
-    "messages": 81,
-    "checkpoints": 20,
+    "entries": 148,
+    "messages": 112,
+    "checkpoints": 28,
+    "observerCheckpoints": 20,
+    "agentCheckpoints": 8,
     "compactions": 8,
     "collapseEvents": 2,
     "manualRebaseEvents": 1,
@@ -23,44 +25,53 @@
   "compactions": [
     {
       "compaction": 1,
-      "checkpointsInCycle": 3,
-      "totalCheckpoints": 3,
+      "observerCheckpointsInCycle": 3,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 4,
+      "totalCheckpoints": 4,
+      "observerCheckpointRecordIds": [
+        "8ab4756fdb7a",
+        "d9dd2572b4cf",
+        "c86118847294"
+      ],
+      "agentCheckpointRecordId": "75f10972df21",
       "checkpointRecordIds": [
-        "f46670b65ce2",
-        "ee5d7b993baa",
-        "4dd39aa1d950"
+        "8ab4756fdb7a",
+        "d9dd2572b4cf",
+        "c86118847294",
+        "75f10972df21"
       ],
       "manualRebase": false,
       "chainStart": true,
       "segmentSequence": 1,
       "segmentFiles": {
         "firstCoveredEntryId": "u-C1-CP1",
-        "lastCoveredEntryId": "a-final-C1-CP2",
-        "firstKeptEntryId": "u-C1-CP3",
-        "sourceMessageCount": 8,
+        "lastCoveredEntryId": "a-final-C1-CP3",
+        "firstKeptEntryId": "u-C1-AGENT",
+        "sourceMessageCount": 12,
         "firstCoveredGlobalIndex": 0,
-        "lastCoveredGlobalIndex": 7
+        "lastCoveredGlobalIndex": 11
       },
-      "checkpointThroughSequence": 3,
-      "checkpointRecordCount": 3,
-      "fallbackSummaryChars": 17278,
-      "fallbackSummaryTokens": 4320,
-      "segmentChars": 13887,
-      "segmentTokens": 3472,
-      "overlayChars": 3374,
-      "overlayTokens": 844,
+      "checkpointThroughSequence": 4,
+      "checkpointRecordCount": 4,
+      "fallbackSummaryChars": 22153,
+      "fallbackSummaryTokens": 5539,
+      "segmentChars": 18648,
+      "segmentTokens": 4662,
+      "overlayChars": 3492,
+      "overlayTokens": 873,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 13887
+          "chars": 18648
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 3374
+          "chars": 3492
         },
         {
           "role": "custom",
@@ -75,11 +86,11 @@
       "activeChainSegments": 1,
       "plannedFullSegments": 1,
       "plannedCollapsedSegments": 0,
-      "latestCheckpointRecord": "4dd39aa1d950",
+      "latestCheckpointRecord": "75f10972df21",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 4238,
-      "projectedCompactionTokens": 4397,
-      "projectedFullContextTokens": 6593,
+      "observerPreambleTokens": 5448,
+      "projectedCompactionTokens": 5616,
+      "projectedFullContextTokens": 7821,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
@@ -91,48 +102,56 @@
     },
     {
       "compaction": 2,
-      "checkpointsInCycle": 2,
-      "totalCheckpoints": 5,
+      "observerCheckpointsInCycle": 2,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 3,
+      "totalCheckpoints": 7,
+      "observerCheckpointRecordIds": [
+        "73450d84a2ce",
+        "f5c82ba75e32"
+      ],
+      "agentCheckpointRecordId": "5a273955c15c",
       "checkpointRecordIds": [
-        "f6ade5a20be7",
-        "67022e311400"
+        "73450d84a2ce",
+        "f5c82ba75e32",
+        "5a273955c15c"
       ],
       "manualRebase": false,
       "chainStart": false,
       "segmentSequence": 2,
       "segmentFiles": {
-        "firstCoveredEntryId": "u-C1-CP3",
-        "lastCoveredEntryId": "a-final-C2-CP1",
-        "firstKeptEntryId": "u-C2-CP2",
-        "sourceMessageCount": 8,
-        "firstCoveredGlobalIndex": 8,
-        "lastCoveredGlobalIndex": 15
+        "firstCoveredEntryId": "u-C1-AGENT",
+        "lastCoveredEntryId": "a-final-C2-CP2",
+        "firstKeptEntryId": "u-C2-AGENT",
+        "sourceMessageCount": 12,
+        "firstCoveredGlobalIndex": 12,
+        "lastCoveredGlobalIndex": 23
       },
-      "checkpointThroughSequence": 5,
-      "checkpointRecordCount": 2,
-      "fallbackSummaryChars": 29946,
-      "fallbackSummaryTokens": 7487,
-      "segmentChars": 12087,
-      "segmentTokens": 3022,
-      "overlayChars": 4267,
-      "overlayTokens": 1067,
+      "checkpointThroughSequence": 7,
+      "checkpointRecordCount": 3,
+      "fallbackSummaryChars": 34867,
+      "fallbackSummaryTokens": 8717,
+      "segmentChars": 20356,
+      "segmentTokens": 5089,
+      "overlayChars": 4041,
+      "overlayTokens": 1011,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 13887
+          "chars": 18648
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 12087
+          "chars": 20356
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 4267
+          "chars": 4041
         },
         {
           "role": "custom",
@@ -147,11 +166,11 @@
       "activeChainSegments": 2,
       "plannedFullSegments": 2,
       "plannedCollapsedSegments": 0,
-      "latestCheckpointRecord": "67022e311400",
+      "latestCheckpointRecord": "5a273955c15c",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 7380,
-      "projectedCompactionTokens": 7669,
-      "projectedFullContextTokens": 9463,
+      "observerPreambleTokens": 10560,
+      "projectedCompactionTokens": 10870,
+      "projectedFullContextTokens": 13132,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
@@ -163,54 +182,63 @@
     },
     {
       "compaction": 3,
-      "checkpointsInCycle": 3,
-      "totalCheckpoints": 8,
+      "observerCheckpointsInCycle": 3,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 4,
+      "totalCheckpoints": 11,
+      "observerCheckpointRecordIds": [
+        "4b1c6a805827",
+        "5cf6560aba29",
+        "f30a7bbfa765"
+      ],
+      "agentCheckpointRecordId": "7c7ae9346be5",
       "checkpointRecordIds": [
-        "924cecf0dd96",
-        "8172769da9e4",
-        "2fdd1aa44242"
+        "4b1c6a805827",
+        "5cf6560aba29",
+        "f30a7bbfa765",
+        "7c7ae9346be5"
       ],
       "manualRebase": false,
       "chainStart": false,
       "segmentSequence": 3,
       "segmentFiles": {
-        "firstCoveredEntryId": "u-C2-CP2",
-        "lastCoveredEntryId": "a-final-C3-CP2",
-        "firstKeptEntryId": "u-C3-CP3",
-        "sourceMessageCount": 12,
-        "firstCoveredGlobalIndex": 16,
-        "lastCoveredGlobalIndex": 27
+        "firstCoveredEntryId": "u-C2-AGENT",
+        "lastCoveredEntryId": "a-final-C3-CP3",
+        "firstKeptEntryId": "u-C3-AGENT",
+        "sourceMessageCount": 16,
+        "firstCoveredGlobalIndex": 24,
+        "lastCoveredGlobalIndex": 39
       },
-      "checkpointThroughSequence": 8,
-      "checkpointRecordCount": 3,
-      "fallbackSummaryChars": 36514,
-      "fallbackSummaryTokens": 9129,
-      "segmentChars": 16517,
-      "segmentTokens": 4130,
-      "overlayChars": 6040,
-      "overlayTokens": 1510,
+      "checkpointThroughSequence": 11,
+      "checkpointRecordCount": 4,
+      "fallbackSummaryChars": 38002,
+      "fallbackSummaryTokens": 9501,
+      "segmentChars": 19454,
+      "segmentTokens": 4864,
+      "overlayChars": 6120,
+      "overlayTokens": 1530,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 13887
+          "chars": 18648
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 12087
+          "chars": 20356
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 16517
+          "chars": 19454
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 6040
+          "chars": 6120
         },
         {
           "role": "custom",
@@ -225,11 +253,11 @@
       "activeChainSegments": 3,
       "plannedFullSegments": 3,
       "plannedCollapsedSegments": 0,
-      "latestCheckpointRecord": "2fdd1aa44242",
+      "latestCheckpointRecord": "7c7ae9346be5",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 11848,
-      "projectedCompactionTokens": 12268,
-      "projectedFullContextTokens": 14402,
+      "observerPreambleTokens": 15835,
+      "projectedCompactionTokens": 16280,
+      "projectedFullContextTokens": 17305,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
@@ -241,43 +269,51 @@
     },
     {
       "compaction": 4,
-      "checkpointsInCycle": 2,
-      "totalCheckpoints": 10,
+      "observerCheckpointsInCycle": 2,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 3,
+      "totalCheckpoints": 14,
+      "observerCheckpointRecordIds": [
+        "8e4da4b74a75",
+        "7e4d52549386"
+      ],
+      "agentCheckpointRecordId": "9a3086fa364d",
       "checkpointRecordIds": [
-        "a155eed36dc4",
-        "8f011917e8de"
+        "8e4da4b74a75",
+        "7e4d52549386",
+        "9a3086fa364d"
       ],
       "manualRebase": true,
       "chainStart": true,
       "segmentSequence": 1,
       "segmentFiles": {
         "firstCoveredEntryId": "u-C1-CP1",
-        "lastCoveredEntryId": "a-final-C4-CP1",
-        "firstKeptEntryId": "u-C4-CP2",
-        "sourceMessageCount": 36,
+        "lastCoveredEntryId": "a-final-C4-CP2",
+        "firstKeptEntryId": "u-C4-AGENT",
+        "sourceMessageCount": 52,
         "firstCoveredGlobalIndex": 0,
-        "lastCoveredGlobalIndex": 35
+        "lastCoveredGlobalIndex": 51
       },
-      "checkpointThroughSequence": 10,
-      "checkpointRecordCount": 2,
-      "fallbackSummaryChars": 35506,
-      "fallbackSummaryTokens": 8877,
-      "segmentChars": 10887,
-      "segmentTokens": 2722,
-      "overlayChars": 4934,
-      "overlayTokens": 1234,
+      "checkpointThroughSequence": 14,
+      "checkpointRecordCount": 3,
+      "fallbackSummaryChars": 32840,
+      "fallbackSummaryTokens": 8210,
+      "segmentChars": 14762,
+      "segmentTokens": 3691,
+      "overlayChars": 4913,
+      "overlayTokens": 1229,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 10887
+          "chars": 14762
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 4934
+          "chars": 4913
         },
         {
           "role": "custom",
@@ -292,11 +328,11 @@
       "activeChainSegments": 1,
       "plannedFullSegments": 1,
       "plannedCollapsedSegments": 0,
-      "latestCheckpointRecord": "8f011917e8de",
+      "latestCheckpointRecord": "9a3086fa364d",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 14189,
-      "projectedCompactionTokens": 4037,
-      "projectedFullContextTokens": 7306,
+      "observerPreambleTokens": 19125,
+      "projectedCompactionTokens": 5001,
+      "projectedFullContextTokens": 7200,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
@@ -308,49 +344,58 @@
     },
     {
       "compaction": 5,
-      "checkpointsInCycle": 3,
-      "totalCheckpoints": 13,
+      "observerCheckpointsInCycle": 3,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 4,
+      "totalCheckpoints": 18,
+      "observerCheckpointRecordIds": [
+        "c46fd2e055af",
+        "11aa9fe50812",
+        "0699be2b6685"
+      ],
+      "agentCheckpointRecordId": "292625bad431",
       "checkpointRecordIds": [
-        "1a48f87b172d",
-        "72f0d1153b5d",
-        "01bb39c1369e"
+        "c46fd2e055af",
+        "11aa9fe50812",
+        "0699be2b6685",
+        "292625bad431"
       ],
       "manualRebase": false,
       "chainStart": false,
       "segmentSequence": 2,
       "segmentFiles": {
-        "firstCoveredEntryId": "u-C4-CP2",
+        "firstCoveredEntryId": "u-C4-AGENT",
         "lastCoveredEntryId": "a-final-C5-CP3",
-        "firstKeptEntryId": "uncovered-5",
+        "firstKeptEntryId": "u-C5-AGENT",
         "sourceMessageCount": 16,
-        "firstCoveredGlobalIndex": 36,
-        "lastCoveredGlobalIndex": 51
+        "firstCoveredGlobalIndex": 52,
+        "lastCoveredGlobalIndex": 67
       },
-      "checkpointThroughSequence": 13,
-      "checkpointRecordCount": 3,
-      "fallbackSummaryChars": 40834,
-      "fallbackSummaryTokens": 10209,
-      "segmentChars": 26011,
-      "segmentTokens": 6503,
-      "overlayChars": 4563,
-      "overlayTokens": 1141,
+      "checkpointThroughSequence": 18,
+      "checkpointRecordCount": 4,
+      "fallbackSummaryChars": 33877,
+      "fallbackSummaryTokens": 8470,
+      "segmentChars": 23756,
+      "segmentTokens": 5939,
+      "overlayChars": 4324,
+      "overlayTokens": 1081,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 10887
+          "chars": 14762
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 26011
+          "chars": 23756
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 4563
+          "chars": 4324
         },
         {
           "role": "custom",
@@ -365,69 +410,77 @@
       "activeChainSegments": 2,
       "plannedFullSegments": 2,
       "plannedCollapsedSegments": 0,
-      "latestCheckpointRecord": "01bb39c1369e",
+      "latestCheckpointRecord": "292625bad431",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 17857,
-      "projectedCompactionTokens": 10474,
-      "projectedFullContextTokens": 10496,
+      "observerPreambleTokens": 24790,
+      "projectedCompactionTokens": 10819,
+      "projectedFullContextTokens": 13089,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
       "segmentHasSessionState": false,
       "segmentHasDeterministicState": false,
-      "segmentHasFallbackSummary": true,
-      "projectionHasFallbackSummary": true,
+      "segmentHasFallbackSummary": false,
+      "projectionHasFallbackSummary": false,
       "projectionHasCollapsedStub": false
     },
     {
       "compaction": 6,
-      "checkpointsInCycle": 2,
-      "totalCheckpoints": 15,
+      "observerCheckpointsInCycle": 2,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 3,
+      "totalCheckpoints": 21,
+      "observerCheckpointRecordIds": [
+        "95e373af180f",
+        "0ecd09c5195a"
+      ],
+      "agentCheckpointRecordId": "9524f6045ab1",
       "checkpointRecordIds": [
-        "0e914e080026",
-        "4ee4f3a7b0a1"
+        "95e373af180f",
+        "0ecd09c5195a",
+        "9524f6045ab1"
       ],
       "manualRebase": false,
       "chainStart": false,
       "segmentSequence": 3,
       "segmentFiles": {
-        "firstCoveredEntryId": "uncovered-5",
-        "lastCoveredEntryId": "a-final-C6-CP1",
-        "firstKeptEntryId": "u-C6-CP2",
-        "sourceMessageCount": 5,
-        "firstCoveredGlobalIndex": 52,
-        "lastCoveredGlobalIndex": 56
+        "firstCoveredEntryId": "u-C5-AGENT",
+        "lastCoveredEntryId": "a-final-C6-CP2",
+        "firstKeptEntryId": "u-C6-AGENT",
+        "sourceMessageCount": 12,
+        "firstCoveredGlobalIndex": 68,
+        "lastCoveredGlobalIndex": 79
       },
-      "checkpointThroughSequence": 15,
-      "checkpointRecordCount": 2,
-      "fallbackSummaryChars": 37276,
-      "fallbackSummaryTokens": 9319,
-      "segmentChars": 19354,
-      "segmentTokens": 4839,
-      "overlayChars": 12215,
-      "overlayTokens": 3054,
+      "checkpointThroughSequence": 21,
+      "checkpointRecordCount": 3,
+      "fallbackSummaryChars": 34453,
+      "fallbackSummaryTokens": 8614,
+      "segmentChars": 14043,
+      "segmentTokens": 3511,
+      "overlayChars": 6379,
+      "overlayTokens": 1595,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 10887
+          "chars": 14762
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 26011
+          "chars": 23756
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 19354
+          "chars": 14043
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 12215
+          "chars": 6379
         },
         {
           "role": "custom",
@@ -442,70 +495,79 @@
       "activeChainSegments": 3,
       "plannedFullSegments": 3,
       "plannedCollapsedSegments": 0,
-      "latestCheckpointRecord": "4ee4f3a7b0a1",
+      "latestCheckpointRecord": "9524f6045ab1",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 24511,
-      "projectedCompactionTokens": 17253,
-      "projectedFullContextTokens": 20518,
+      "observerPreambleTokens": 28711,
+      "projectedCompactionTokens": 14871,
+      "projectedFullContextTokens": 17140,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
       "segmentHasSessionState": false,
       "segmentHasDeterministicState": false,
       "segmentHasFallbackSummary": false,
-      "projectionHasFallbackSummary": true,
+      "projectionHasFallbackSummary": false,
       "projectionHasCollapsedStub": false
     },
     {
       "compaction": 7,
-      "checkpointsInCycle": 3,
-      "totalCheckpoints": 18,
+      "observerCheckpointsInCycle": 3,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 4,
+      "totalCheckpoints": 25,
+      "observerCheckpointRecordIds": [
+        "7cd07e5a0044",
+        "52ea9f7a3f2e",
+        "ba1471c4fb0b"
+      ],
+      "agentCheckpointRecordId": "e10e73c49b73",
       "checkpointRecordIds": [
-        "d5b7c8bd1922",
-        "415496e6d502",
-        "7449b437924a"
+        "7cd07e5a0044",
+        "52ea9f7a3f2e",
+        "ba1471c4fb0b",
+        "e10e73c49b73"
       ],
       "manualRebase": false,
       "chainStart": false,
       "segmentSequence": 4,
       "segmentFiles": {
-        "firstCoveredEntryId": "u-C6-CP2",
-        "lastCoveredEntryId": "a-final-C7-CP2",
-        "firstKeptEntryId": "u-C7-CP3",
-        "sourceMessageCount": 12,
-        "firstCoveredGlobalIndex": 57,
-        "lastCoveredGlobalIndex": 68
+        "firstCoveredEntryId": "u-C6-AGENT",
+        "lastCoveredEntryId": "a-final-C7-CP3",
+        "firstKeptEntryId": "u-C7-AGENT",
+        "sourceMessageCount": 16,
+        "firstCoveredGlobalIndex": 80,
+        "lastCoveredGlobalIndex": 95
       },
-      "checkpointThroughSequence": 18,
-      "checkpointRecordCount": 3,
-      "fallbackSummaryChars": 25096,
-      "fallbackSummaryTokens": 6274,
-      "segmentChars": 14190,
-      "segmentTokens": 3548,
-      "overlayChars": 5167,
-      "overlayTokens": 1292,
+      "checkpointThroughSequence": 25,
+      "checkpointRecordCount": 4,
+      "fallbackSummaryChars": 33082,
+      "fallbackSummaryTokens": 8271,
+      "segmentChars": 18066,
+      "segmentTokens": 4517,
+      "overlayChars": 5258,
+      "overlayTokens": 1315,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 476
+          "chars": 505
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 19354
+          "chars": 14043
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 14190
+          "chars": 18066
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 5167
+          "chars": 5258
         },
         {
           "role": "custom",
@@ -520,11 +582,11 @@
       "activeChainSegments": 4,
       "plannedFullSegments": 2,
       "plannedCollapsedSegments": 2,
-      "latestCheckpointRecord": "7449b437924a",
+      "latestCheckpointRecord": "e10e73c49b73",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 26190,
-      "projectedCompactionTokens": 9933,
-      "projectedFullContextTokens": 12203,
+      "observerPreambleTokens": 32830,
+      "projectedCompactionTokens": 9604,
+      "projectedFullContextTokens": 12604,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,
@@ -536,58 +598,66 @@
     },
     {
       "compaction": 8,
-      "checkpointsInCycle": 2,
-      "totalCheckpoints": 20,
+      "observerCheckpointsInCycle": 2,
+      "agentCheckpointsInCycle": 1,
+      "checkpointsInCycle": 3,
+      "totalCheckpoints": 28,
+      "observerCheckpointRecordIds": [
+        "b2624373a93a",
+        "c66666a58249"
+      ],
+      "agentCheckpointRecordId": "704af21d8ca5",
       "checkpointRecordIds": [
-        "1d129a9e128e",
-        "847ab618b945"
+        "b2624373a93a",
+        "c66666a58249",
+        "704af21d8ca5"
       ],
       "manualRebase": false,
       "chainStart": false,
       "segmentSequence": 5,
       "segmentFiles": {
-        "firstCoveredEntryId": "u-C7-CP3",
-        "lastCoveredEntryId": "a-final-C8-CP1",
-        "firstKeptEntryId": "u-C8-CP2",
-        "sourceMessageCount": 8,
-        "firstCoveredGlobalIndex": 69,
-        "lastCoveredGlobalIndex": 76
+        "firstCoveredEntryId": "u-C7-AGENT",
+        "lastCoveredEntryId": "a-final-C8-CP2",
+        "firstKeptEntryId": "u-C8-AGENT",
+        "sourceMessageCount": 12,
+        "firstCoveredGlobalIndex": 96,
+        "lastCoveredGlobalIndex": 107
       },
-      "checkpointThroughSequence": 20,
-      "checkpointRecordCount": 2,
-      "fallbackSummaryChars": 32912,
-      "fallbackSummaryTokens": 8228,
-      "segmentChars": 9044,
-      "segmentTokens": 2261,
-      "overlayChars": 4253,
-      "overlayTokens": 1064,
+      "checkpointThroughSequence": 28,
+      "checkpointRecordCount": 3,
+      "fallbackSummaryChars": 34038,
+      "fallbackSummaryTokens": 8510,
+      "segmentChars": 12134,
+      "segmentTokens": 3034,
+      "overlayChars": 4552,
+      "overlayTokens": 1138,
       "trailingChars": 214,
       "trailingTokens": 54,
       "projectedMessages": [
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 476
+          "chars": 505
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 19354
+          "chars": 14043
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 14190
+          "chars": 18066
         },
         {
           "role": "compactionSummary",
           "customType": null,
-          "chars": 9044
+          "chars": 12134
         },
         {
           "role": "custom",
           "customType": "blackhole-compaction-overlay",
-          "chars": 4253
+          "chars": 4552
         },
         {
           "role": "custom",
@@ -602,11 +672,11 @@
       "activeChainSegments": 5,
       "plannedFullSegments": 3,
       "plannedCollapsedSegments": 2,
-      "latestCheckpointRecord": "847ab618b945",
+      "latestCheckpointRecord": "704af21d8ca5",
       "summaryBudgetTokens": 40000,
-      "observerPreambleTokens": 28120,
-      "projectedCompactionTokens": 11993,
-      "projectedFullContextTokens": 13518,
+      "observerPreambleTokens": 35600,
+      "projectedCompactionTokens": 12488,
+      "projectedFullContextTokens": 15110,
       "overlayObjectiveOccurrences": 1,
       "projectionHasSessionState": true,
       "projectionHasDeterministicState": true,

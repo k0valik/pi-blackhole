@@ -7,10 +7,12 @@ made.
 
 - Compactions: 8
 - Observer checkpoints per cycle: alternating 3, 2, 3, 2, … (20 total)
+- Agent self_compact checkpoints: one per compaction cycle (8 total)
 - Manual `/blackhole` rebase cycles: 4
 - Seed prose/messages: committed live-review fixtures
 - Deterministic appendix cwd: `/tmp/pi-blackhole-append-fixture-workspace` (not a git repo; file index comes from branch tool calls)
-- Uncovered-tail fallback exercise: cycle 5 adds one message after its final checkpoint
+- Uncovered-tail fallback exercise: disabled by default (pass --with-uncovered-fallback)
+- Large stress checkpoint: disabled by default (pass --stress-large)
 - Collapse events observed: 2
 
 ## Files
@@ -23,11 +25,11 @@ made.
 
 | # | checkpoints | rebase | segment seq | collapsed | segment tok | overlay tok | compaction tok | full ctx tok |
 | - | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 3 | yes | 1 | no | 3472 | 844 | 4397 | 6593 |
-| 2 | 2 | no | 2 | no | 3022 | 1067 | 7669 | 9463 |
-| 3 | 3 | no | 3 | no | 4130 | 1510 | 12268 | 14402 |
-| 4 | 2 | yes | 1 | no | 2722 | 1234 | 4037 | 7306 |
-| 5 | 3 | no | 2 | no | 6503 | 1141 | 10474 | 10496 |
-| 6 | 2 | no | 3 | no | 4839 | 3054 | 17253 | 20518 |
-| 7 | 3 | no | 4 | yes | 3548 | 1292 | 9933 | 12203 |
-| 8 | 2 | no | 5 | yes | 2261 | 1064 | 11993 | 13518 |
+| 1 | 4 | yes | 1 | no | 4662 | 873 | 5616 | 7821 |
+| 2 | 3 | no | 2 | no | 5089 | 1011 | 10870 | 13132 |
+| 3 | 4 | no | 3 | no | 4864 | 1530 | 16280 | 17305 |
+| 4 | 3 | yes | 1 | no | 3691 | 1229 | 5001 | 7200 |
+| 5 | 4 | no | 2 | no | 5939 | 1081 | 10819 | 13089 |
+| 6 | 3 | no | 3 | no | 3511 | 1595 | 14871 | 17140 |
+| 7 | 4 | no | 4 | yes | 4517 | 1315 | 9604 | 12604 |
+| 8 | 3 | no | 5 | yes | 3034 | 1138 | 12488 | 15110 |

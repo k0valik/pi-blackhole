@@ -23,26 +23,38 @@ const projectedFor = (index: number) =>
   projectAppendOnlyContext([fallbackMessage(entries[index])], entries.slice(0, index + 1)) as any[];
 
 describe("long append-compaction fixture", () => {
-  it("contains 8 compactions with 2–3 observer checkpoints each and a manual rebase", () => {
+  it("contains 8 compactions with 2–3 observer checkpoints plus an agent self_compact handoff each", () => {
     const compactions = entries.filter((entry) => entry.type === "compaction");
     expect(compactions).toHaveLength(8);
     const checkpoints = entries.filter(
       (entry) => entry.type === "custom" && entry.customType === OM_CHECKPOINT_RECORDED,
     );
-    expect(checkpoints).toHaveLength(20);
-    const counts = [];
-    let current = 0;
+    expect(checkpoints).toHaveLength(28);
+    expect(checkpoints.filter((entry) => entry.data.source === "observer")).toHaveLength(20);
+    expect(checkpoints.filter((entry) => entry.data.source === "agent")).toHaveLength(8);
+    const observerCounts = [];
+    const agentCounts = [];
+    let currentObserver = 0;
+    let currentAgent = 0;
     for (const entry of entries) {
-      if (entry.type === "custom" && entry.customType === OM_CHECKPOINT_RECORDED) current++;
+      if (entry.type === "custom" && entry.customType === OM_CHECKPOINT_RECORDED) {
+        if (entry.data.source === "agent") currentAgent++;
+        else currentObserver++;
+      }
       if (entry.type === "compaction") {
-        counts.push(current);
-        current = 0;
+        observerCounts.push(currentObserver);
+        agentCounts.push(currentAgent);
+        currentObserver = 0;
+        currentAgent = 0;
       }
     }
-    expect(counts).toEqual([3, 2, 3, 2, 3, 2, 3, 2]);
+    expect(observerCounts).toEqual([3, 2, 3, 2, 3, 2, 3, 2]);
+    expect(agentCounts).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
 
     expect(analysis.totals).toMatchObject({
-      checkpoints: 20,
+      checkpoints: 28,
+      observerCheckpoints: 20,
+      agentCheckpoints: 8,
       compactions: 8,
       collapseEvents: 2,
       manualRebaseEvents: 1,
@@ -68,10 +80,14 @@ describe("long append-compaction fixture", () => {
       true,
       true,
     ]);
-    expect(metrics[4].segmentHasFallbackSummary).toBe(true);
-    expect(metrics[5].segmentHasFallbackSummary).toBe(false);
-    expect(metrics[5].projectionHasFallbackSummary).toBe(true);
     for (const metric of metrics) {
+      expect(metric.observerCheckpointsInCycle).toBeGreaterThanOrEqual(2);
+      expect(metric.observerCheckpointsInCycle).toBeLessThanOrEqual(3);
+      expect(metric.agentCheckpointsInCycle).toBe(1);
+      expect(metric.checkpointsInCycle).toBe(metric.observerCheckpointsInCycle + 1);
+      expect(metric.agentCheckpointRecordId).toBeTruthy();
+      expect(metric.segmentHasFallbackSummary).toBe(false);
+      expect(metric.projectionHasFallbackSummary).toBe(false);
       expect(metric.overlayMessageCount).toBe(1);
       expect(metric.trailingMessageCount).toBe(1);
       expect(metric.overlayObjectiveOccurrences).toBe(1);
@@ -111,6 +127,10 @@ describe("long append-compaction fixture", () => {
       expect((overlays[0]!.content as string).split("[Session State]").length - 1).toBe(1);
       expect((overlays[0]!.content as string).split("[Deterministic State]").length - 1).toBe(1);
       expect((overlays[0]!.content as string).split("[Files —").length - 1).toBe(1);
+      const overlayText = overlays[0]!.content as string;
+      expect(overlayText).not.toContain(`- ${analysis.options.workspace}\n`);
+      expect((overlayText.match(/\[pinned\]/g) ?? []).length).toBeLessThanOrEqual(4);
+      expect(overlayText).not.toMatch(/(?:^|\n)\[Fallback Summary\]\n/);
     }
 
     // Manual rebase at compaction 4 drops the earlier active chain from the
@@ -118,8 +138,9 @@ describe("long append-compaction fixture", () => {
     const rebased = projections[3]!;
     expect(rebased.filter((message) => message.role === "compactionSummary")).toHaveLength(1);
     expect(rebased[0].summary).toContain("[Blackhole Append Segment 1]");
-    expect(rebased[0].summary).toContain("### Checkpoint 9");
-    expect(rebased[0].summary).toContain("### Checkpoint 10");
+    expect(rebased[0].summary).toContain("### Checkpoint 12");
+    expect(rebased[0].summary).toContain("### Checkpoint 13");
+    expect(rebased[0].summary).toContain("### Checkpoint 14");
     expect(rebased[0].summary).not.toContain("### Checkpoint 1 (");
     expect(rebased[0].summary).not.toContain("[Earlier Compactions — Collapsed]");
 
@@ -157,12 +178,12 @@ describe("long append-compaction fixture", () => {
     expect(c1.chainStart).toBe(true);
     expect(c1.segment.sequence).toBe(1);
     expect(c3.segment.sequence).toBe(3);
-    expect(c3.segment.checkpointThroughSequence).toBe(8);
+    expect(c3.segment.checkpointThroughSequence).toBe(11);
     expect(c4.chainStart).toBe(true);
     expect(c4.segment.sequence).toBe(1);
     expect(c8.segment.sequence).toBe(5);
-    expect(c8.segment.checkpointThroughSequence).toBe(20);
-    expect(c8.segment.checkpointRecordIds).toHaveLength(2);
+    expect(c8.segment.checkpointThroughSequence).toBe(28);
+    expect(c8.segment.checkpointRecordIds).toHaveLength(3);
     const chain = collectActiveSegments(entries);
     expect(chain.ok).toBe(true);
     if (chain.ok) expect(chain.segments).toHaveLength(5);

@@ -338,14 +338,23 @@ export function selectDeterministicFiles(
   // lead when explicitly referenced, while protected anchors trail so they
   // cannot push hot working-set files down. Internal slot selection above
   // still reserves their capacity first.
-  const selected = [...selectedPinned, ...selectedHot, ...selectedAnchors];
+  // Pinned is a capped selection tier, not merely a property of any text
+  // mentioned in canonical state. Files that overflow maxPinned can still be
+  // selected as hot activity, but must not render another `[pinned]` tag.
+  const selectedPinnedPaths = new Set(selectedPinned.map((file) => file.path));
+  const normalizedHot = selectedHot.map((file) => ({
+    ...file,
+    pinned: selectedPinnedPaths.has(file.path),
+    anchor: false,
+  }));
+  const selected = [...selectedPinned, ...normalizedHot, ...selectedAnchors];
   const omittedCount = Math.max(0, unseenTotal - selected.length);
   return {
     mode,
     ...(cwd ? { cwd } : {}),
     selected,
     pinned: selectedPinned,
-    hot: selectedHot,
+    hot: normalizedHot,
     anchors: selectedAnchors,
     totalTouched,
     previouslyVisibleCount,

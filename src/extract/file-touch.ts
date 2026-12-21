@@ -1070,6 +1070,17 @@ const PATH_LIKE_KEYS = [
 
 const MUTATING_TOOL_NAME_RE =
   /(?:write|edit|replace|patch|apply|create|delete|remove|move|rename|update|save|insert|append|upload|put|copy|truncate)/i;
+const DIRECTORY_SEARCH_TOOL_NAMES = new Set([
+  "find",
+  "fd",
+  "glob",
+  "ls",
+  "list",
+  "list_dir",
+  "list_directory",
+  "tree",
+]);
+const TRIVIAL_DIRECTORY_PATHS = new Set(["", ".", "./", "..", "../", "/"]);
 const CONTENT_BEARING_KEYS = [
   "content",
   "contents",
@@ -1160,6 +1171,12 @@ function getTrackedToolActions(name: string, args: Record<string, unknown>): Fil
     const command = typeof args.command === "string" ? args.command : "";
     return parseBashActions(command);
   }
+
+  // Directory search roots (find/ls/tree/glob) and trivial directory paths
+  // are not file touches; recording them makes the deterministic file list
+  // show the workspace directory as if it were a file.
+  if (DIRECTORY_SEARCH_TOOL_NAMES.has(lowerName)) return [];
+  if (pathLikeArg !== null && TRIVIAL_DIRECTORY_PATHS.has(pathLikeArg.trim())) return [];
 
   // Arbitrary MCP/custom tools: a path-like argument is evidence of a file
   // touch even when the tool name is unknown. Classify obvious mutations as

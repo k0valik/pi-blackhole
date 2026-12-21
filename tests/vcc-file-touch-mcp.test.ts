@@ -82,6 +82,18 @@ describe("collectFilesTouched — arbitrary MCP tools and nested calls", () => {
     expect(touched[0]!.counts.read).toBe(1);
   });
 
+  it("ignores directory search roots from find/ls tools", () => {
+    const findCall = nextId();
+    const lsCall = nextId();
+    const messages = [
+      assistantWith({ id: findCall, name: "find", args: { path: ".", pattern: "**/*.ts" } }),
+      toolResult(findCall, "find", "src/a.ts"),
+      assistantWith({ id: lsCall, name: "ls", args: { path: "./" } }),
+      toolResult(lsCall, "ls", "src"),
+    ];
+    expect(collectFilesTouched(messages, "/repo")).toEqual([]);
+  });
+
   it("classifies a deleting MCP tool as a delete operation", () => {
     const call = nextId();
     const messages = [

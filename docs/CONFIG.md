@@ -887,7 +887,7 @@ Controls how auto-compaction summaries are stored and presented to the model. On
 { "compactionSummaryMode": "append" }
 ```
 
-See [`docs/APPEND_COMPACTION.md`](APPEND_COMPACTION.md) for the projection shape, collapse limits, fallback, branch, observational-memory, and cache-measurement rules. The append implementation is exercised end-to-end by `tests/append-long-chain-fixture.test.ts` against the generated 8-compaction / 20-checkpoint fixture in `tests/fixtures/append-long-chain/` (regenerate with `node scripts/generate-append-chain-fixture.mjs`).
+See [`docs/APPEND_COMPACTION.md`](APPEND_COMPACTION.md) for the projection shape, collapse limits, fallback, branch, observational-memory, and cache-measurement rules. The append implementation is exercised end-to-end by `tests/append-long-chain-fixture.test.ts` against the generated 8-compaction fixture in `tests/fixtures/append-long-chain/` (20 observer checkpoints, one agent `self_compact` checkpoint per cycle, a manual rebase at compaction 4, and collapse at compactions 7–8; regenerate with `node scripts/generate-append-chain-fixture.mjs`).
 
 ### Unobserved raw tail (opt-in)
 

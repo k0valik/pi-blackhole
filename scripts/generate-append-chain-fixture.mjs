@@ -54,6 +54,8 @@ function parseArgs(argv) {
     keepOutputs: true,
     seedSessions: [],
     useDefaultSeeds: true,
+    withUncoveredFallback: false,
+    stressLarge: false,
   };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -69,6 +71,8 @@ function parseArgs(argv) {
           "  --summary-budget <n>   checkpointSummaryMaxTokens override (default 0 auto)",
           "  --seed-session <file>  add a real session JSONL to seed prose/message excerpts (repeatable)",
           "  --no-seed              use synthetic fixture prose instead of committed live-review seeds",
+          "  --with-uncovered-fallback  add an uncovered tail message to exercise [Fallback Summary]",
+          "  --stress-large         expand cycle 6 checkpoint 2 to near delta caps",
           "  --no-outputs           skip per-compaction markdown output files",
         ].join("\n"),
       );
@@ -80,6 +84,8 @@ function parseArgs(argv) {
     else if (arg === "--summary-budget") options.summaryBudget = Number(next());
     else if (arg === "--seed-session") options.seedSessions.push(next() ?? "");
     else if (arg === "--no-seed") options.useDefaultSeeds = false;
+    else if (arg === "--with-uncovered-fallback") options.withUncoveredFallback = true;
+    else if (arg === "--stress-large") options.stressLarge = true;
     else if (arg === "--no-outputs") options.keepOutputs = false;
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -113,7 +119,7 @@ const { PI_VCC_COMPACT_INSTRUCTION, registerBeforeCompactHook } =
   await import("../src/hooks/before-compact.ts");
 const { checkpointSummaryBudgetTokens } = await import("../src/om/checkpoint/budget.ts");
 const { renderObserverPreamble } = await import("../src/om/checkpoint/render.ts");
-const { collectCheckpoints, makeObserverCheckpoint } =
+const { buildAgentCheckpoint, collectCheckpoints, makeObserverCheckpoint } =
   await import("../src/om/checkpoint/store.ts");
 const { normalizeCheckpointDelta, OM_CHECKPOINT_RECORDED } =
   await import("../src/om/checkpoint/types.ts");
@@ -561,9 +567,9 @@ function pushEntry(entry) {
   return full;
 }
 
-function generateSlice(cycle, checkpointInCycle, checkpointOrdinal) {
+function generateSlice(cycle, checkpointInCycle, checkpointOrdinal, tagOverride) {
   const timestamp = nextTimestamp();
-  const tag = `C${cycle}-CP${checkpointInCycle}`;
+  const tag = tagOverride ?? `C${cycle}-CP${checkpointInCycle}`;
   const sourceEntries = [];
   const seedUser =
     seed.userTexts.length > 0
@@ -722,31 +728,9 @@ for (let cycle = 1; cycle <= options.compactions; cycle++) {
   const cycleCheckpointIds = [];
   for (let checkpointInCycle = 1; checkpointInCycle <= checkpointCount; checkpointInCycle++) {
     globalCheckpoint++;
-    const heavy = cycle === 6 && checkpointInCycle === 2;
+    const heavy = options.stressLarge && cycle === 6 && checkpointInCycle === 2;
     const sourceEntries = generateSlice(cycle, checkpointInCycle, globalCheckpoint);
     const sourceIds = sourceEntries.map((entry) => entry.id);
-    // Add one uncovered message after the final checkpoint in cycle 5 to
-    // exercise the delta segment's [Fallback Summary] path without polluting
-    // the overlay.
-    if (cycle === 5 && checkpointInCycle === checkpointCount) {
-      pushEntry({
-        entry: {
-          id: `uncovered-${cycle}`,
-          type: "message",
-          timestamp: nextTimestamp(),
-          message: {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `UNCOVERED_TAIL_${cycle}: raw tail message after the final checkpoint, compacting via fallback.`,
-              },
-            ],
-            timestamp: baseTimestampMs,
-          },
-        },
-      });
-    }
     const state = stateFor(cycle, checkpointInCycle, globalCheckpoint, heavy);
     const { delta, narrative } = deltaFor(cycle, checkpointInCycle, globalCheckpoint, heavy);
     const record = makeObserverCheckpoint({
@@ -781,6 +765,96 @@ for (let cycle = 1; cycle <= options.compactions; cycle++) {
       },
     });
     cycleCheckpointIds.push(record.id);
+  }
+
+  // The main session agent calls self_compact after the observer checkpoints,
+  // covering any final messages since the last observer checkpoint. This
+  // exercises the normal cooperative path without needing an uncovered-tail
+  // fallback summary.
+  const agentTag = `C${cycle}-AGENT`;
+  const agentSliceOrdinal = globalCheckpoint + 1;
+  const agentSourceEntries = generateSlice(cycle, checkpointCount + 1, agentSliceOrdinal, agentTag);
+  const agentSourceIds = agentSourceEntries.map((entry) => entry.id);
+  const beforeAgent = collectCheckpoints(entries);
+  const latestObserverRecord = beforeAgent.at(-1).record;
+  const agentNarrativeBase =
+    seedNarratives.length > 0
+      ? seedNarratives[(cycle - 1) % seedNarratives.length]
+      : (latestObserverRecord.narrative ?? latestObserverRecord.state.currentState);
+  const agentDecisions =
+    latestObserverRecord.delta.decisions.length > 0
+      ? latestObserverRecord.delta.decisions
+      : latestObserverRecord.state.nextActions;
+  const agentRejected =
+    latestObserverRecord.delta.rejectedApproaches.length > 0
+      ? latestObserverRecord.delta.rejectedApproaches
+      : latestObserverRecord.state.constraints;
+  const agentEvents =
+    latestObserverRecord.delta.importantEvents.length > 0
+      ? latestObserverRecord.delta.importantEvents
+      : latestObserverRecord.state.completed;
+  const agentPending = {
+    id: `self-compact-fixture-${cycle}`,
+    sessionId,
+    createdAt: baseTimestampMs + timestampCounter * 1000,
+    summary: `[agent self_compact ${agentTag}] ${trimSeedText(agentNarrativeBase, 1_200)}`,
+    state: {
+      objective: latestObserverRecord.state.objective,
+      currentState: `${latestObserverRecord.state.currentState} [agent ${agentTag}]`,
+      completed: [
+        ...latestObserverRecord.state.completed.slice(-2),
+        `Agent self_compact handoff for ${agentTag} covering ${agentSourceIds.length} new source messages`,
+      ],
+      inProgress: latestObserverRecord.state.inProgress,
+      blocked: latestObserverRecord.state.blocked,
+      nextActions: [
+        ...latestObserverRecord.state.nextActions.slice(0, 5),
+        `Continue from agent handoff ${agentTag} and verify ${pick(touchedFiles)}`,
+      ],
+      constraints: latestObserverRecord.state.constraints.slice(-4),
+    },
+    delta: {
+      decisions: agentDecisions.slice(0, 3).map((text) => `${text} [agent ${agentTag}]`),
+      rejectedApproaches: agentRejected.slice(0, 2).map((text) => `${text} [agent ${agentTag}]`),
+      importantEvents: agentEvents.slice(-2).map((text) => `${text} [agent ${agentTag}]`),
+      filesChanged: agentSourceIds.length > 0 ? [pick(touchedFiles), pick(touchedFiles)] : [],
+      verification: {
+        testsPassed: [`agent-handoff ${agentTag}`],
+        testsFailed: [],
+        testsNotRun: [`live-provider-validation ${agentTag}`],
+      },
+      openQuestions: [`What should follow the agent handoff ${agentTag}?`],
+    },
+  };
+  const agentCheckpoint = buildAgentCheckpoint(entries, agentPending);
+  if (!agentCheckpoint) throw new Error(`agent checkpoint build failed at cycle ${cycle}`);
+  pushEntry({
+    entry: {
+      id: `agent-cp-${cycle}`,
+      type: "custom",
+      customType: OM_CHECKPOINT_RECORDED,
+      timestamp: nextTimestamp(),
+      data: agentCheckpoint,
+    },
+  });
+  if (options.withUncoveredFallback && cycle === 5) {
+    pushEntry({
+      entry: {
+        id: `uncovered-${cycle}`,
+        type: "message",
+        timestamp: nextTimestamp(),
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `UNCOVERED_TAIL_${cycle}: raw tail message after the final checkpoint, compacting via fallback.`,
+            },
+          ],
+          timestamp: baseTimestampMs,
+        },
+      },
+    });
   }
 
   const isManualRebase = options.rebaseAt.has(cycle);
@@ -871,9 +945,13 @@ for (let cycle = 1; cycle <= options.compactions; cycle++) {
   });
   const metric = {
     compaction: cycle,
-    checkpointsInCycle: checkpointCount,
+    observerCheckpointsInCycle: checkpointCount,
+    agentCheckpointsInCycle: 1,
+    checkpointsInCycle: checkpointCount + 1,
     totalCheckpoints: preCompactionCheckpoints.length,
-    checkpointRecordIds: cycleCheckpointIds,
+    observerCheckpointRecordIds: cycleCheckpointIds,
+    agentCheckpointRecordId: agentCheckpoint.id,
+    checkpointRecordIds: [...cycleCheckpointIds, agentCheckpoint.id],
     manualRebase: isManualRebase,
     chainStart: details.chainStart,
     segmentSequence: details.segment.sequence,
@@ -1036,6 +1114,18 @@ const analysis = {
     checkpoints: entries.filter(
       (entry) => entry.type === "custom" && entry.customType === OM_CHECKPOINT_RECORDED,
     ).length,
+    observerCheckpoints: entries.filter(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === OM_CHECKPOINT_RECORDED &&
+        entry.data?.source === "observer",
+    ).length,
+    agentCheckpoints: entries.filter(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === OM_CHECKPOINT_RECORDED &&
+        entry.data?.source === "agent",
+    ).length,
     compactions: entries.filter((entry) => entry.type === "compaction").length,
     collapseEvents: compactionMetrics.filter((metric) => metric.collapsedStubPresent).length,
     manualRebaseEvents: compactionMetrics.filter((metric) => metric.manualRebase).length,
@@ -1065,7 +1155,7 @@ const table = compactionMetrics
       `| ${metric.compaction} | ${metric.checkpointsInCycle} | ${metric.chainStart ? "yes" : "no"} | ${metric.segmentSequence} | ${metric.collapsedStubPresent ? "yes" : "no"} | ${metric.segmentTokens} | ${metric.overlayTokens} | ${metric.projectedCompactionTokens} | ${metric.projectedFullContextTokens} |`,
   )
   .join("\n");
-const readme = `# Long append-compaction fixture\n\nGenerated by \`node scripts/generate-append-chain-fixture.mjs\` using the actual\nruntime modules (\`session_before_compact\`, \`renderAppendCompactionParts\`,\n\`buildAppendOnlyDetails\`, and \`projectAppendOnlyContext\`). No provider calls are\nmade.\n\n- Compactions: ${options.compactions}\n- Observer checkpoints per cycle: alternating 3, 2, 3, 2, … (${analysis.totals.checkpoints} total)\n- Manual \`/blackhole\` rebase cycles: ${[...options.rebaseAt].sort((a, b) => a - b).join(", ") || "none"}\n- Seed prose/messages: ${options.useDefaultSeeds || options.seedSessions.length > 0 ? [options.useDefaultSeeds ? "committed live-review fixtures" : null, ...options.seedSessions].filter(Boolean).join(", ") : "synthetic fallback"}\n- Deterministic appendix cwd: \`${workspace}\` (not a git repo; file index comes from branch tool calls)\n- Uncovered-tail fallback exercise: cycle 5 adds one message after its final checkpoint\n- Collapse events observed: ${analysis.totals.collapseEvents}\n\n## Files\n\n- \`session.jsonl\` — generated Pi session entries: source messages/tool calls, observer checkpoints, and compaction entries with real append details and complete fallback summaries.\n- \`analysis.json\` — per-compaction chain/projection metrics, collapse/rebase flags, token sizes, and checkpoint horizons.\n- \`outputs/compaction-XX.md\` — complete stored fallback summary and actual provider projection after each compaction (delta segments/stubs, bottom overlay, trailing suffix).\n\n## Compaction metrics\n\n| # | checkpoints | rebase | segment seq | collapsed | segment tok | overlay tok | compaction tok | full ctx tok |\n| - | --- | --- | --- | --- | --- | --- | --- | --- |\n${table}\n`;
+const readme = `# Long append-compaction fixture\n\nGenerated by \`node scripts/generate-append-chain-fixture.mjs\` using the actual\nruntime modules (\`session_before_compact\`, \`renderAppendCompactionParts\`,\n\`buildAppendOnlyDetails\`, and \`projectAppendOnlyContext\`). No provider calls are\nmade.\n\n- Compactions: ${options.compactions}\n- Observer checkpoints per cycle: alternating 3, 2, 3, 2, … (${analysis.totals.observerCheckpoints} total)\n- Agent self_compact checkpoints: one per compaction cycle (${analysis.totals.agentCheckpoints} total)\n- Manual \`/blackhole\` rebase cycles: ${[...options.rebaseAt].sort((a, b) => a - b).join(", ") || "none"}\n- Seed prose/messages: ${options.useDefaultSeeds || options.seedSessions.length > 0 ? [options.useDefaultSeeds ? "committed live-review fixtures" : null, ...options.seedSessions].filter(Boolean).join(", ") : "synthetic fallback"}\n- Deterministic appendix cwd: \`${workspace}\` (not a git repo; file index comes from branch tool calls)\n- Uncovered-tail fallback exercise: ${options.withUncoveredFallback ? "enabled at cycle 5" : "disabled by default (pass --with-uncovered-fallback)"}\n- Large stress checkpoint: ${options.stressLarge ? "enabled at cycle 6 checkpoint 2" : "disabled by default (pass --stress-large)"}\n- Collapse events observed: ${analysis.totals.collapseEvents}\n\n## Files\n\n- \`session.jsonl\` — generated Pi session entries: source messages/tool calls, observer checkpoints, and compaction entries with real append details and complete fallback summaries.\n- \`analysis.json\` — per-compaction chain/projection metrics, collapse/rebase flags, token sizes, and checkpoint horizons.\n- \`outputs/compaction-XX.md\` — complete stored fallback summary and actual provider projection after each compaction (delta segments/stubs, bottom overlay, trailing suffix).\n\n## Compaction metrics\n\n| # | checkpoints | rebase | segment seq | collapsed | segment tok | overlay tok | compaction tok | full ctx tok |\n| - | --- | --- | --- | --- | --- | --- | --- | --- |\n${table}\n`;
 writeFileSync(join(outDir, "README.md"), readme, "utf8");
 
 console.log(
