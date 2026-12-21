@@ -61,6 +61,8 @@ export function createExtensionApiDouble(options: ExtensionApiDoubleOptions = {}
     exec: notImplemented("exec"),
     getActiveTools: notImplemented("getActiveTools"),
     getAllTools: notImplemented("getAllTools"),
+    registerPendingNamespace: notImplemented("registerPendingNamespace"),
+    getPendingNamespaces: notImplemented("getPendingNamespaces"),
     getSettings: notImplemented("getSettings"),
     setActiveTools: notImplemented("setActiveTools"),
     getCommands: notImplemented("getCommands"),

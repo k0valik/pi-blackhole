@@ -456,6 +456,24 @@ describe("V3 dropper agent", () => {
 });
 
 describe("dropper reflection annotation display", () => {
+  it("does not send reflection bodies when the projection is empty, but preserves coverage", async () => {
+    let text = "";
+    const loop = fakeAgentLoop((prompts) => {
+      text = prompts[0].content[0].text;
+    });
+    await runDropper({
+      model: reflectionTestModel,
+      apiKey: "test",
+      observations: [observation("bbbbbbbbbbbb", { tokenCount: 100 })],
+      reflections: [reflection("aaaaaaaaaaaa", ["bbbbbbbbbbbb"], { content: "OMITTED-EVIDENCE" })],
+      reflectionContext: "",
+      budgetTokens: 20,
+      agentLoop: loop,
+    });
+    expect(text).not.toContain("OMITTED-EVIDENCE");
+    expect(text).toContain("[coverage: partial]");
+  });
+
   it.each([true, false])("renders timestamps=%s without changing coverage", async (enabled) => {
     const { makeReflectionRenderer } = await import("../src/om/ledger/index.js");
     let text = "";

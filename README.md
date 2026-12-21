@@ -4,17 +4,7 @@
 
 `/blackhole` replaces Pi's LLM-based `/compact` with an algorithmic structural summary — fast, and the compaction step itself is zero-cost. Three background workers (Observer, Reflector, Dropper) run as separate billed model calls to capture durable facts and decisions that survive across compactions. Per-worker model fallback chains with persisted cooldowns. Manual flush mode. One JSON file to configure it all.
 
-> **A note from the maintainer: this is experimental.**
->
-> It won't save you tokens by itself. Compacting is free — no model call, just structure. Remembering is not: the background workers wake up as your session grows, read what happened, and write down what seems worth keeping. Those are real billed calls. Untuned, on your main coding model, this costs more than doing nothing. It only earns its keep with the workers on something cheap or free.
->
-> It also doesn't solve compaction — nobody has, as far as I know. It takes a different approach ([observational memory](https://mastra.ai/blog/observational-memory), via [pi-observational-memory](https://github.com/elpapi42/pi-observational-memory)) and merges it with [pi-vcc](https://github.com/sting8k/pi-vcc), because the two conflicted when installed together. I merged them and vibeslopped a lot on top: robustness work, new behavior, and bugfixes ported from both upstreams. The recap is pattern-matching, not understanding: it guesses at goals and preferences from their shape. The memory is model-written, so it has the opposite weakness: it can keep what sounds right but isn't. Assume both need the search tool as a backstop.
->
-> Want only one half? Use the project that does just that half. No hard feelings.
->
-> Scope stays tight on purpose: forks welcome, bug fixes welcome and reviewed, new features only if they serve conversation compaction itself — not the week's AI fad bolted on. Almost everything is a toggle, which I'll admit is tiring; I use a small slice myself. Memory on most days, off some days. Workers on free models, waking rarely, size-based auto-compaction as a backstop. Most days I don't compact at all — fresh sessions beat resumed ones.
->
-> Best fit is someone who doesn't count every token: code locally and push the workers to free hosted models, or code on a top model and run the workers on a local card — knowing each worker's different instructions wipe the local prompt cache for the next one. No measurements, no comparisons against other methods. Fast and nearly free the way I run it, good enough for what I need.
+> **Development note:** Active development is happening on `feat/checkpointed-compaction`, which will likely replace observational memory in a future release. For now, `main` continues to release the existing observational-memory implementation.
 
 ---
 
@@ -46,14 +36,11 @@ Then `/reload` or restart Pi. The config file at `~/.pi/agent/pi-blackhole/pi-bl
 
 ## ✨ What's new
 
-> **Latest release: [0.6.0](CHANGELOG.md#060---2026-12-15)**
+> **Latest release: [0.6.1](CHANGELOG.md#061---2026-12-21)**
 >
-> - **`recall` is rebuilt around refs and scoped search** — `#N`/`#N-M`, `#N:path`/`#N:text`, sticky `mN` aliases and 12-hex ids share one grammar with refs+scoped search; `source:file` aggregates touched files, search pages hold 5 hits, refs pages 10 items, and `/blackhole-recall` shares the same service and 48k budget. Removed `scope:`/`mode:` tokens are literal search text.
-> - **Recall refuses content already in the current context window** — compaction-aware detection omits live refs and search hits, returns a teaching note when everything is live, and keeps summarized-away or `context_edit`-replaced originals recallable; detection is fail-open.
-> - **Search reranks by per-block term coverage and keeps thinking searchable** — assistant thinking is indexed in `source:"all"`, hits rerank after BM25 by distinct query terms inside one independently searchable block, and raw tool output loses ties to conversation and reasoning.
-> - **Recall refs, drill-downs and budgets stay accurate under pressure** — malformed ref tokens are tolerated and reported, partial ranges show lineage coverage, drill-downs point at real content with paging headers and continuation hints, and paged/ref responses name exact omitted refs instead of skipping content.
-> - **Observer skips Pi's system-prompt entries, and inline compaction survives wrapped `compact()`** — leading `role:"system"` entries no longer trigger observers early, and host discovery accepts delegating `compact()` wrappers without loading a duplicate Pi copy.
-> - **Memory entries now record the worker model and usage behind them** — observations and reflections carry optional `model`, `thinking` and `usage` metadata (including batched and fallback runs) without ever leaking into folded worker prompts; `debugLog` adds per-stage `worker.usage` summaries even for empty or failed runs.
+> - **Dropper reflection context is bounded** — large reflection histories no longer inflate every pruning request; provider input overflows retry in bounded batches without cooling the model or committing partial pruning.
+> - **Images survive worker and recall serialization as compact references** — observer, recall, and VCC normalization keep source paths and MIME types without replaying base64 bytes, including attribution of `read` tool-result images across chunks.
+> - **Background diagnostics no longer write directly to the terminal** — in-process warnings and logging failures go to a rotated JSONL file instead of interfering with the TUI; intentional CLI output stays on stdout/stderr.
 >
 > See [`CHANGELOG.md`](CHANGELOG.md) for detailed fixes and contribution history.
 
@@ -214,7 +201,7 @@ Three background workers (separate LLM calls) run automatically during the sessi
 
 - **Observer** — reads conversation since the last observation marker and extracts timestamped facts: events, decisions, preferences. Input is capped to `observerChunkMaxTokens` as an oldest-first prefix (overflow drains in bounded follow-up batches) to prevent context blowup on long sessions — the coverage cursor never advances past entries the model was not shown. Runs most frequently.
 - **Reflector** — distills new observations into durable reflections: stable facts, patterns, and constraints that survive future compactions. Runs less often.
-- **Dropper** — prunes low-value observations from active memory when the pool exceeds `observationsPoolMaxTokens`, while keeping reflections and other long-term elements safely in the session ledger.
+- **Dropper** — prunes low-value observations from active memory when the pool exceeds `observationsPoolMaxTokens`. It sends bounded reflection evidence for the candidates it is reviewing, while keeping the full reflection history in the session ledger.
 
 ```
 [Conversation turn] ──> (accumulated tokens >= observeAfterTokens)

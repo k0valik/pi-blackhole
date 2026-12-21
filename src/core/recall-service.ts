@@ -48,7 +48,7 @@ import {
   type MemoryDetails,
 } from "../om/ledger/index.js";
 import { supersededIds } from "../om/ledger/types.js";
-import { renderRecallSourceEntries } from "../om/serialize.js";
+import { collectToolCallPaths, renderRecallSourceEntries } from "../om/serialize.js";
 import {
   clipBody,
   findObservationsForEntryIds,
@@ -239,7 +239,9 @@ function formatMemoryBlock(
 
   const evidence =
     result.sourceEntries.length > 0
-      ? `Sources:\n\n${renderRecallSourceEntries(result.sourceEntries)}`
+      ? `Sources:\n\n${renderRecallSourceEntries(result.sourceEntries, {
+          toolCallPaths: collectToolCallPaths(branchEntries),
+        })}`
       : undefined;
   return {
     kind: "memory",

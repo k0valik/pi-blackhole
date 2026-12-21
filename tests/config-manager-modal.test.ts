@@ -386,18 +386,23 @@ describe("modal validate normalizes threshold knobs like the file loader", () =>
     });
   });
 
-  it("warns when an invalid PI_BLACKHOLE_SUBAGENT_MEMORY env value is ignored", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("routes invalid subagent memory env values to the diag log", async () => {
+    const diag = vi
+      .spyOn(await import("../src/pi-base/diag-log.js"), "diagLog")
+      .mockImplementation(() => {});
+    const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     process.env.PI_BLACKHOLE_SUBAGENT_MEMORY = "nope";
     try {
       const out = await validate({ subagentMemory: "inherit" });
       expect(out.subagentMemory).toBe("inherit");
-      expect(warn).toHaveBeenCalledWith(
+      expect(diag).toHaveBeenCalledWith(
         'blackhole: invalid PI_BLACKHOLE_SUBAGENT_MEMORY value "nope"; ignoring',
       );
+      expect(consoleSpy).not.toHaveBeenCalled();
     } finally {
       delete process.env.PI_BLACKHOLE_SUBAGENT_MEMORY;
-      warn.mockRestore();
+      diag.mockRestore();
+      consoleSpy.mockRestore();
     }
   });
 

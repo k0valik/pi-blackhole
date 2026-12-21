@@ -4,7 +4,7 @@
  * When `observeAfterTokens` exceeds `observerChunkMaxTokens`, no single batch
  * can hold a trigger-worth of content: every observation cycle runs capped and
  * drained across batches. That combination is loss-free after the F1 drain, so
- * the loader WARNS (via onWarn, falling back to console.warn) instead of
+ * the loader WARNS (via onWarn, falling back to the file diagnostics log) instead of
  * silently clamping the user's threshold.
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -18,6 +18,10 @@ import { assertSafeTestAgentDir } from "./agent-dir-guard.js";
 const testDir =
   process.env.PI_CODING_AGENT_DIR ?? join(tmpdir(), `pi-blackhole-observer-guard-${Date.now()}`);
 assertSafeTestAgentDir(testDir);
+
+import * as diagLogModule from "../src/pi-base/diag-log.js";
+
+vi.mock("../src/pi-base/diag-log.js", () => ({ diagLog: vi.fn() }));
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
   getAgentDir: () => testDir,
@@ -83,17 +87,23 @@ describe("observer threshold config guard", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("falls back to console.warn when no onWarn is provided", async () => {
+  it("falls back to the diagnostics log when no onWarn is provided", async () => {
     const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
     writeConfig({ observeAfterTokens: 90_000, observerChunkMaxTokens: 10_000 });
-    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const diag = vi.mocked(diagLogModule.diagLog);
 
-    loadUnifiedConfig(testDir);
+    try {
+      loadUnifiedConfig(testDir);
 
-    expect(spy).toHaveBeenCalledTimes(1);
-    const msg = String(spy.mock.calls[0][0]);
-    expect(msg).toContain("observeAfterTokens");
-    expect(msg).toContain("observerChunkMaxTokens");
+      expect(consoleSpy).not.toHaveBeenCalled();
+      expect(diag).toHaveBeenCalledTimes(1);
+      const msg = String(diag.mock.calls[0][0]);
+      expect(msg).toContain("observeAfterTokens");
+      expect(msg).toContain("observerChunkMaxTokens");
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 
   it("does not warn when memory is off — the observer never runs", async () => {
