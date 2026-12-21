@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+---
+
+## [0.6.1] - 2026-12-21
+
+### Changed
+
+- **Background diagnostics use a TUI-safe file sink.** In-process config warnings, session parse warnings, stale-context notices, and debug-log write failures now append timestamped JSONL to `~/.pi/agent/pi-blackhole/diag.log` instead of writing directly to the terminal. The log rotates at 256 KB (one `.1` backup), honors `PI_CODING_AGENT_DIR`, and silently drops entries if writing fails; intentional headless CLI output remains on stdout/stderr.
+
 ### Fixed
 
 - **Dropper requests no longer grow with the entire reflection history.** The prompt shows bounded reflection evidence linked to the candidates in each request. Coverage and ranking continue to use all candidate support links. A provider-reported input overflow now takes the bounded batching path without cooling the model or committing partial pruning.
