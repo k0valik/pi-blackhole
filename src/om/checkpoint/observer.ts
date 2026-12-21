@@ -59,6 +59,7 @@ import {
   normalizeCheckpointDelta,
   normalizeCheckpointState,
   normalizeStringArray,
+  CHECKPOINT_NOTE_CUSTOM_TYPE,
   OM_CHECKPOINT_RECORDED,
   type CheckpointDelta,
   type CheckpointRecord,
@@ -299,6 +300,39 @@ export interface CheckpointObserverPassResult {
   reason?: string;
   record?: CheckpointRecord;
   error?: string;
+}
+
+function sendCheckpointEnvironmentContext(
+  pi: ExtensionAPI,
+  ctx: CheckpointObserverCtx,
+  record: CheckpointRecord,
+  anchor?: string,
+): void {
+  try {
+    if (typeof pi.sendMessage !== "function") return;
+    // Never deliver a checkpoint ping after the agent has settled or when the
+    // host cannot prove a run is currently active.
+    if (typeof ctx.isIdle !== "function" || ctx.isIdle() !== false) return;
+    const location = anchor || record.coversUpToId;
+    const text =
+      `--- harness/environment context (informational; no action needed) ---\n` +
+      `Background checkpoint #${record.sequence} has been saved for the conversation so far ` +
+      `(covering ${record.sourceEntryIds.length} entries through ${location}). ` +
+      `Earlier work is already covered and will be part of any later compaction summary. ` +
+      `If you later call self_compact, focus its handoff on what changed or remains actionable ` +
+      `since this checkpoint rather than repeating already-covered history. ` +
+      `Continue your current task normally; this note is not a request to compact or stop.`;
+    pi.sendMessage(
+      {
+        customType: CHECKPOINT_NOTE_CUSTOM_TYPE,
+        content: text,
+        display: true,
+      },
+      { triggerTurn: false },
+    );
+  } catch {
+    // Passive context is best-effort and must never break a checkpoint commit.
+  }
 }
 
 function branchStillAllowsObserverCommit(snapshot: Entry[], live: Entry[]): boolean {
@@ -808,6 +842,7 @@ export async function runCheckpointObserverPass(
               ...(result.usage ? { usage: result.usage } : {}),
             });
             pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
+            sendCheckpointEnvironmentContext(pi, ctx, record);
             const recordedAt = Date.now();
             const stateMerge = {
               constraintsBefore: previousState.constraints.length,
@@ -947,6 +982,7 @@ export async function ensureCheckpointCoverageBeforeCompaction(
 export interface CheckpointObserverCtx {
   cwd: string;
   hasUI: boolean;
+  isIdle?: () => boolean;
   ui?: { notify: (message: string, type?: "warning" | "info" | "error") => void };
   model: unknown;
   modelRegistry: any;

@@ -36,7 +36,9 @@ validation. Normal module caching reuses imports on later calls.
       │      configured checkpointFractions or observer-budget spacing due
       │         └─> checkpoint observer (structured record_checkpoint)
       │                └─> om.checkpoint.recorded branch custom entry
-      │                       (no live model message; rendered only on compaction/recall)
+      │                       (observer payload never enters live context directly)
+      │                       + visible passive checkpoint environment context
+      │                         only while the run is active; triggerTurn=false
       │
       ├──> main assistant may call self_compact(summary, state?, delta?)
       │      └─> pending intent (idempotent, session-scoped)

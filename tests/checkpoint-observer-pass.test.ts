@@ -78,6 +78,7 @@ function makeEnv(entries: Entry[], resolveModels?: any[]) {
     ui: { notify: vi.fn() },
     model: { provider: "test", id: "session", contextWindow: 200_000 },
     modelRegistry: {},
+    isIdle: () => false,
     sessionManager: {
       getBranch: () => entries,
       getSessionId: () => "session-1",
@@ -114,7 +115,7 @@ describe("runCheckpointObserverPass", () => {
     expect(result).toMatchObject({ ok: false, skipped: true, reason: "no_new_content" });
   });
 
-  it("appends a validated observer checkpoint without injecting a model message", async () => {
+  it("appends a validated observer checkpoint and a visible passive environment context", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
     let seenPriorText: unknown = "unset";
@@ -143,6 +144,45 @@ describe("runCheckpointObserverPass", () => {
       state,
       delta,
     });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.message.customType).toBe("blackhole-checkpoint");
+    expect(messages[0]!.message.display).toBe(true);
+    expect(messages[0]!.message.content).toContain("harness/environment context");
+    expect(messages[0]!.message.content).toContain("no action needed");
+    expect(messages[0]!.message.content).toContain("self_compact");
+    expect(messages[0]!.message.content).not.toContain("STOP");
+    expect(messages[0]!.options).toEqual({ triggerTurn: false });
+  });
+
+  it("does not deliver environment context after the agent has settled", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
+    ctx.isIdle = vi.fn(() => true);
+    const runAgent = vi.fn(async (args: any) => ({
+      state,
+      delta,
+      sourceEntryIds: [args.allowedSourceEntryIds[0]],
+      complete: true,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(appended).toHaveLength(1);
+    expect(messages).toHaveLength(0);
+  });
+
+  it("does not deliver environment context when run activity cannot be confirmed", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
+    ctx.isIdle = undefined;
+    const runAgent = vi.fn(async (args: any) => ({
+      state,
+      delta,
+      sourceEntryIds: [args.allowedSourceEntryIds[0]],
+      complete: true,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
+    expect(appended).toHaveLength(1);
     expect(messages).toHaveLength(0);
   });
 
@@ -406,6 +446,23 @@ describe("runCheckpointObserverPass", () => {
     expect(result).toMatchObject({ ok: false, reason: "observer_input_budget_exhausted" });
     expect(runAgent).not.toHaveBeenCalled();
     expect(appended).toHaveLength(0);
+  });
+
+  it("does not deliver environment context unless the checkpoint append succeeds", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const { pi, runtime, ctx, messages } = makeEnv(entries);
+    pi.appendEntry = vi.fn(() => {
+      throw new Error("append failed");
+    });
+    const runAgent = vi.fn(async (args: any) => ({
+      state,
+      delta,
+      sourceEntryIds: [args.allowedSourceEntryIds[0]],
+      complete: true,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(false);
+    expect(messages).toHaveLength(0);
   });
 
   it("does not append a checkpoint or inject a message when every attempt fails", async () => {
