@@ -7,6 +7,7 @@ import {
   simHashHammingDistance,
   sorensenDiceTokenSimilarity,
   clusterObservations,
+  normalizeContent,
 } from "../src/project-recall/dedup.js";
 import {
   buildExportMarkdown,
@@ -206,5 +207,67 @@ describe("dedup algorithms", () => {
       expect(clusters).toHaveLength(2);
       expect(clusters.find((c) => c.rep.content.includes("export command"))?.occurrences).toBe(2);
     });
+  });
+});
+
+describe("notes written in non-Latin scripts", () => {
+  const note = (id: string, content: string): CorpusObservation => ({
+    id,
+    content,
+    relevance: "critical",
+    timestamp: "2026-09-08T00:00:00.000Z",
+    sessionId: "s1",
+    source: "branch",
+  });
+  const notes = [
+    note("a", "ডেটাবেস হিসেবে পোস্টগ্রেস ব্যবহার করুন"),
+    note("b", "প্রোডাকশনে কখনো সরাসরি পুশ করবেন না"),
+    note("c", "पहले परीक्षण लिखें, फिर कोड"),
+    note("d", "Никогда не удаляйте базу данных"),
+    note("e", "数据库迁移必须先在测试环境运行"),
+  ];
+
+  it("keeps different notes in separate clusters", () => {
+    const clusters = clusterObservations(notes, { fuzzy: true, sorensen: true });
+    expect(clusters.map((c) => c.rep.id).sort()).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("still merges a repeated note", () => {
+    const clusters = clusterObservations([notes[0], { ...notes[0], id: "a2" }]);
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].occurrences).toBe(2);
+  });
+
+  it("keeps vowel signs and accented letters in the normalized text", () => {
+    expect(normalizeContent("की, Café!")).toBe("की café");
+  });
+
+  it("keeps superscripts and emoji variation selectors out of the text", () => {
+    expect(normalizeContent("⚠️ O(n²) 1️⃣")).toBe("o n 1");
+  });
+});
+
+describe("tokenizing non-Latin text", () => {
+  it("returns the words of other scripts and accented text", () => {
+    expect(tokenizeSurfaceContent("Всегда проверяйте миграции в caféMenu")).toEqual([
+      "всегда",
+      "проверяйте",
+      "миграции",
+      "café",
+      "menu",
+    ]);
+  });
+
+  it("drops numbers written in other digits", () => {
+    expect(tokenizeSurfaceContent("১২৩৪ ২০২৬")).toEqual([]);
+  });
+
+  it("scores reordered notes as similar", () => {
+    expect(
+      sorensenDiceTokenSimilarity(
+        "миграции базы проверяйте перед выкладкой",
+        "перед выкладкой проверяйте миграции базы",
+      ),
+    ).toBe(1);
   });
 });

@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **`/blackhole-export` no longer merges unrelated notes written in non-Latin scripts.** The text comparison kept only ASCII letters and digits, so Bengali, Hindi, Russian, Chinese and similar notes were compared as empty strings and all but one of them disappeared from the export; accented words were also cut apart. Letters, combining marks and digits of every script are now kept, and plain ASCII text compares as before.
+
 ---
 
 ## [0.6.1] - 2026-12-21

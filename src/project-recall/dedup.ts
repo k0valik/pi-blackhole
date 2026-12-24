@@ -20,6 +20,13 @@ const SORENSEN_FUZZY_THRESHOLD = 0.7;
 const SORENSEN_MIN_LEVENSHTEIN = 0.45;
 
 /**
+ * Characters replaced by a space before comparing text: everything except
+ * letters, combining marks and decimal digits of any script. Emoji variation
+ * selectors and keycaps are combining marks too, but carry no text.
+ */
+const NON_WORD_CHARS = /[^\p{L}\p{M}\p{Nd}\s]|[\p{Variation_Selector}\p{Me}]/gu;
+
+/**
  * Tokens stripped before similarity scoring — "user"/"agent" appear in the
  * vast majority of observations and would dominate token-set overlap.
  */
@@ -396,16 +403,16 @@ export function tokenizeSurfaceContent(content: string): string[] {
     .replace(/\bwe're\b/gi, "we are")
     .replace(/\bthey're\b/gi, "they are");
   // Split camelCase and PascalCase before stripping non-alpha
-  const splitCamel = expanded.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const splitCamel = expanded.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2");
   const rawTokens = splitCamel
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(NON_WORD_CHARS, " ")
     .split(/\s+/)
     .filter(
       (t) =>
         t.length >= 3 &&
         !STOP_WORDS.has(t) &&
-        !/^\d+$/.test(t) &&
+        !/^\p{Nd}+$/u.test(t) &&
         // Filter commit-like hex sequences (a7a15b5a, 837530d7, etc.)
         !/^[a-f0-9]{7,}$/i.test(t) &&
         // Filter single letters attached to parens/hyphens
@@ -496,7 +503,7 @@ export function normalizeContent(content: string): string {
     .replace(/\bthey're\b/gi, "they are");
   return expanded
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(NON_WORD_CHARS, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, NORM_CAP);
