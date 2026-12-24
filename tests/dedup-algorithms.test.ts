@@ -246,3 +246,28 @@ describe("notes written in non-Latin scripts", () => {
     expect(normalizeContent("⚠️ O(n²) 1️⃣")).toBe("o n 1");
   });
 });
+
+describe("tokenizing non-Latin text", () => {
+  it("returns the words of other scripts and accented text", () => {
+    expect(tokenizeSurfaceContent("Всегда проверяйте миграции в caféMenu")).toEqual([
+      "всегда",
+      "проверяйте",
+      "миграции",
+      "café",
+      "menu",
+    ]);
+  });
+
+  it("drops numbers written in other digits", () => {
+    expect(tokenizeSurfaceContent("১২৩৪ ২০২৬")).toEqual([]);
+  });
+
+  it("scores reordered notes as similar", () => {
+    expect(
+      sorensenDiceTokenSimilarity(
+        "миграции базы проверяйте перед выкладкой",
+        "перед выкладкой проверяйте миграции базы",
+      ),
+    ).toBe(1);
+  });
+});
