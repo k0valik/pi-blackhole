@@ -20,6 +20,13 @@ const SORENSEN_FUZZY_THRESHOLD = 0.7;
 const SORENSEN_MIN_LEVENSHTEIN = 0.45;
 
 /**
+ * Characters replaced by a space before comparing text: everything except
+ * letters, combining marks and decimal digits of any script. Emoji variation
+ * selectors and keycaps are combining marks too, but carry no text.
+ */
+const NON_WORD_CHARS = /[^\p{L}\p{M}\p{Nd}\s]|[\p{Variation_Selector}\p{Me}]/gu;
+
+/**
  * Tokens stripped before similarity scoring — "user"/"agent" appear in the
  * vast majority of observations and would dominate token-set overlap.
  */
@@ -496,7 +503,7 @@ export function normalizeContent(content: string): string {
     .replace(/\bthey're\b/gi, "they are");
   return expanded
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(NON_WORD_CHARS, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, NORM_CAP);
