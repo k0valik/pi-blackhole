@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Recall regex queries can no longer stall the session on pathological backtracking.** Model-supplied regex terms are capped at 512 characters and dry-run against the same blocks, lines, and tool calls the search will inspect under a 75 ms `node:vm` timeout. If any regex term is too long or could not finish in budget, all regex terms are searched as literal text instead of risking a hang.
+
 ---
 
 ## [0.6.1] - 2026-12-21

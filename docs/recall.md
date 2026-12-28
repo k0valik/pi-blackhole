@@ -180,7 +180,7 @@ TF-Norm = (tf * (K + 1)) / (tf + K * (1 - B + B * dl / avgDl))
 Score = sum(IDF * TF-Norm for each term)
 ```
 
-Each term is classified individually: terms with regex operators (`/[|*+?{}()[\]\\^$]/`) stay patterns, while plain terms — including dotted filenames (`observer.ts`) — match literally. A relative floor trims the low-score tail of multi-term OR results; there is no fixed 50-hit ceiling in the recall surface.
+Each term is classified individually: terms with regex operators (`/[|*+?{}()[\]\\^$]/`) stay patterns, while plain terms — including dotted filenames (`observer.ts`) — match literally. Regex terms are capped at 512 characters and dry-run against the search corpus under a 75 ms timeout; if any term is too long or cannot finish in budget, all regex terms are searched as literal text and the response adds a `searched as literal text` note. A relative floor trims the low-score tail of multi-term OR results; there is no fixed 50-hit ceiling in the recall surface.
 
 ### File indicators
 
