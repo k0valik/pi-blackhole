@@ -85,6 +85,11 @@ export const SUBAGENT_ENV_MARKERS: readonly SubagentEnvMarker[] = [
 export const SUBAGENT_SESSION_PATH_MARKERS: readonly { pattern: RegExp; runner: string }[] = [
   // <parentSessionFile>.subagents/<child>.jsonl
   { pattern: /(?:^|[\\/])[^\\/]+\.subagents[\\/][^\\/]+\.jsonl$/i, runner: "pi-submarine" },
+  // <parent-session-basename>/tasks/<child>.jsonl (@gotgenes/pi-subagents).
+  {
+    pattern: /(?:^|[\\/])[^\\/]+[\\/]tasks[\\/][^\\/]+\.jsonl$/i,
+    runner: "@gotgenes/pi-subagents",
+  },
   // Isolated worktree spawned by @bacnh85/pi-subagent.
   { pattern: /(?:^|[\\/])\.pi-worktrees[\\/][^\\/]+[\\/]/i, runner: "@bacnh85/pi-subagent" },
 ];

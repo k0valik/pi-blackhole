@@ -78,8 +78,19 @@ describe("self_compact tool", () => {
     expect(tool.description).toContain("forward-looking handoff");
     expect(tool.promptGuidelines.join(" ")).toContain("future self");
     expect(tool.promptGuidelines.join(" ")).toContain("do not recap");
-    expect(tool.promptGuidelines.join(" ").toLowerCase()).toContain("stop");
-    expect(tool.promptGuidelines.join(" ")).toContain("next output");
+    expect(tool.promptGuidelines.join(" ")).toContain("do not start another tool call");
+    expect(tool.promptGuidelines.join(" ")).toContain("next action");
+  });
+
+  it("scopes the handoff instruction to a real preparation notice instead of stopping normal work", () => {
+    const { tool } = setup([messageEntry("a")]);
+    const guidance = tool.promptGuidelines.join(" ");
+    expect(tool.description).toContain("compaction preparation notice");
+    expect(tool.description.toLowerCase()).toContain("not part of normal task work");
+    expect(guidance).toContain("Only when an actual compaction preparation notice appears");
+    expect(guidance).toContain("not an instruction to stop working");
+    expect(guidance).toContain("after compaction completes, continue the task");
+    expect(guidance).not.toContain("STOP new work");
   });
 
   it("guides self_compact away from process logs and duplicate/open-question drift", () => {

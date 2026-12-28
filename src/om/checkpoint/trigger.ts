@@ -83,8 +83,8 @@ function sendNotice(
   if (map.get(key) === "sent") return;
   map.set(key, "sent");
   const text =
-    "STOP EXPANDING THE TASK — COMPACTION IS NEAR. Do not start new tool calls, exploration, or long reasoning now. " +
-    "YOUR NEXT ACTION MUST BE TO CALL self_compact ALONE with a concise forward-looking handoff for your future self: " +
+    "COMPACTION PREPARATION NOTICE — context is near the compaction threshold; this is not a request to end the user's task. " +
+    "Pause new tool calls, exploration, or long reasoning now and call self_compact alone as your next action with a concise forward-looking handoff for your future self: " +
     "ordered next steps, blockers, active constraints (retire revoked ones with state.supersededConstraints), " +
     "decisions and rationale, rejected approaches, and non-obvious context. Do not recap implementation details, " +
     "diffs, commits, tests, or files that code, git, or recall can rediscover. If you cannot call self_compact " +

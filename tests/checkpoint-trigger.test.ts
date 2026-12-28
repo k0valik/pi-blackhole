@@ -88,7 +88,7 @@ describe("registerCheckpointTrigger", () => {
     expect(pi.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         customType: "blackhole-compaction-notice",
-        content: expect.stringContaining("STOP"),
+        content: expect.stringContaining("COMPACTION PREPARATION NOTICE"),
       }),
       expect.objectContaining({ deliverAs: "steer" }),
     );
@@ -96,6 +96,8 @@ describe("registerCheckpointTrigger", () => {
     expect(notice).toContain("self_compact");
     expect(notice).toContain("forward-looking handoff");
     expect(notice.toLowerCase()).toContain("next action");
+    expect(notice).toContain("not a request to end the user's task");
+    expect(notice).not.toContain("STOP EXPANDING THE TASK");
     expect(observerPass).not.toHaveBeenCalled();
   });
 

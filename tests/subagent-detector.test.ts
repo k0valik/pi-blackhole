@@ -95,6 +95,19 @@ describe("session evidence", () => {
     expect(decision.reason).toBe("path:pi-submarine");
   });
 
+  it("recognizes an @gotgenes/pi-subagents child path even when resumed without ancestry", () => {
+    const decision = detectSubagentSession(
+      probe({
+        sessionFile:
+          "/home/user/.pi/agent/sessions/--project--/2026-05-20T12-00-00Z_/tasks/child.jsonl",
+        sessionStartReason: "resume",
+        rootSessionIds: [],
+      }),
+    );
+    expect(decision.isSubagent).toBe(true);
+    expect(decision.reason).toBe("path:@gotgenes/pi-subagents");
+  });
+
   it("recognizes a pi-subagent-manager thread entry", () => {
     const decision = detectSubagentSession(probe({ entryCustomTypes: ["pi-subagent:thread:v1"] }));
     expect(decision.isSubagent).toBe(true);

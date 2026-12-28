@@ -50,7 +50,7 @@ Signals are evaluated strongest-first:
 1. **User-declared extra markers** — env names listed in `PI_BLACKHOLE_SUBAGENT_MARKERS` (comma-separated), checked with the shared truthy rule.
 2. **Known runner env markers** — the Tier 1 table below.
 3. **Runner-owned custom entry types** in the session branch — `pi-subagent:thread:v1` (`pi-subagent-manager`), `pi-herdsman-agent-definition` (`pi-herdsman`).
-4. **Runner-owned session-file locations** — `<parent>.subagents/<child>.jsonl` (`pi-submarine`), `.pi-worktrees/<name>/` (`@bacnh85/pi-subagent`).
+4. **Runner-owned session-file locations** — `<parent>.subagents/<child>.jsonl` (`pi-submarine`), `<parent-session-basename>/tasks/<child>.jsonl` (`@gotgenes/pi-subagents`), `.pi-worktrees/<name>/` (`@bacnh85/pi-subagent`).
 5. **In-memory fork** — `sessionStartReason === "fork"` with `isPersisted() === false` and an id that is not a known root. Forked subagents (ESSO-style) run on in-memory sessions; a user `/fork` is persisted.
 6. **Generic ancestry mismatch** — every main session registers its id in `PI_BLACKHOLE_ROOT_SESSIONS` (and in module state) at `session_start`; any session with a different id is a child. This is the workhorse: it covers marker-less in-process runners Blackhole has never heard of, as long as the child inherits the parent environment.
 7. **Root-reason tie-breakers** — `new`, `resume` and persisted `fork` all end the ancestry check in favour of "main" (see the ambiguity notes below).
@@ -92,7 +92,7 @@ Deliberately **not** used as identity markers:
 
 ### Ancestry, forks, resumes
 
-The ancestry marker deserves its own explanation because it is the only signal that generalises to unknown in-process runners. A main session writes its id to `PI_BLACKHOLE_ROOT_SESSIONS` and to module state. An in-memory child shares `process.env` and inherits both; a detached child inherits the env var. Either way the child's own session id is different from every registered root id, so the mismatch is the signal. Module state exists as a fallback for hosts that clear or overwrite the env var.
+The ancestry marker deserves its own explanation because it is the only signal that generalises to unknown in-process runners. A main session writes its id to `PI_BLACKHOLE_ROOT_SESSIONS` and to module state. An in-memory child shares `process.env` and inherits both; a detached child inherits the env var. Either way the child's own session id is different from every registered root id, so the mismatch is the signal. Module state exists as a fallback for hosts that clear or overwrite the env var. For example, `@gotgenes/pi-subagents` creates in-process persisted children with `session_start` reason `startup` and inherits the parent env, so ancestry catches them; its `<parent-session-basename>/tasks/<child>.jsonl` path also catches a resumed child whose ancestry was lost.
 
 The registry is pruned on `session_shutdown` (`unregisterRootSession`) except when the reason is `reload` — the same session continues, so its id must stay. Without the teardown, a session id from a previous session in the same host would misclassify a later main session. The shutdown handler runs `observeTailOnShutdown` first (it reads the per-session decision synchronously), then unregisters.
 
