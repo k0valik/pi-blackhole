@@ -198,6 +198,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
       "When a compaction notice arrives, STOP new work and make your next output/action the self_compact call alone: do not start another tool call, exploration, or long reasoning first.",
       "Use self_compact when the context is well past halfway to compaction or a compaction preparation notice asks you to prepare. Write a handoff to your future self: prioritize ordered next steps, blockers, active constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
       "Use state.supersededConstraints for exact prior constraints explicitly revoked or replaced so stale restrictions do not survive.",
+      "Keep completed to durable milestones only (never tool reading/search progress), do not paraphrase already-listed constraints, and reflect any unresolved question that affects continuation in blocked or nextActions.",
       "Do not call self_compact in parallel with other unfinished tool calls.",
     ],
     parameters: SelfCompactSchema,

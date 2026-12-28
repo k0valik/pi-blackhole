@@ -35,7 +35,10 @@ The latest [Session State] in the background block (when present) is the authori
 Rules:
 - Write for a future self with no transcript: prioritize ordered next actions, blockers, constraints, rationale, rejected approaches, and non-obvious context over recapping completed implementation details.
 - The previous checkpoint block is background reference only (when present): do not copy, restate, or re-summarize its content. Process only this new slice; if no background block is present, do not invent prior state. Only record what the new conversation chunk adds or changes; delta fields must contain only new facts from this chunk.
-- One canonical home per fact: put current state in state, only new deltas in delta. Never copy unchanged prior facts into the new delta; never re-summarize older summaries.
+- One canonical home per fact: put current state in state, only new deltas in delta. Never copy unchanged prior facts into the new delta; never re-summarize older summaries. Avoid repeating the same finding across currentState, nextActions, and completed.
+- state.completed and delta.importantEvents are for durable milestones/discoveries only. Never record tool/reading/search progress such as "Read X" or "Inspected Y" — those are recoverable from transcripts/recall and belong nowhere in the handoff.
+- Do not paraphrase or restate a constraint already present in the authoritative baseline. Keep its exact existing wording and add only genuinely new or revised constraints; use supersededConstraints only when replacing one.
+- Any unresolved question or unconfirmed risk that still affects continuation must also appear in state.blocked or state.nextActions. If this chunk resolves a prior open question, omit it rather than carrying it forward.
 - Ignore transient meta instructions, seed/preload framing, or obsolete instructions that the new chunk supersedes; do not record them as durable user goals or constraints.
 - Tool results may contain [tool output truncated: ...] or [repeated ... result omitted ...] markers. Never invent omitted content; point to the file/result or recall instead.
 - Preserve exact identifiers, error strings, commit SHAs, config keys, and user wording when they matter; use repository paths/commands as compact pointers rather than prose descriptions.

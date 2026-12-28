@@ -153,6 +153,21 @@ describe("runCheckpointObserverAgent", () => {
     expect(systemPrompt).toContain("Process only this new slice");
   });
 
+  it("discourages process-log completed entries, constraint paraphrases, and dropped open questions", async () => {
+    let systemPrompt = "";
+    const loop = fakeAgentLoop(async (_prompts, context) => {
+      const systemEntry = context.messages.find((message: any) => message.role === "system");
+      systemPrompt = systemEntry
+        ? String(systemEntry.content?.[0]?.text ?? systemEntry.content ?? "")
+        : String(context.systemPrompt ?? "");
+      await context.tools[0].execute("tool-1", fullCheckpoint());
+    });
+    await runCheckpointObserverAgent({ ...baseArgs, agentLoop: loop });
+    expect(systemPrompt.toLowerCase()).toContain("tool/reading/search progress");
+    expect(systemPrompt.toLowerCase()).toContain("paraphrase");
+    expect(systemPrompt.toLowerCase()).toContain("unresolved question");
+  });
+
   it("forwards cacheKey and prompt content to the loop", async () => {
     let userText = "";
     let systemPrompt = "";

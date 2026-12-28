@@ -82,6 +82,14 @@ describe("self_compact tool", () => {
     expect(tool.promptGuidelines.join(" ")).toContain("next output");
   });
 
+  it("guides self_compact away from process logs and duplicate/open-question drift", () => {
+    const { tool } = setup([messageEntry("a")]);
+    const guidance = tool.promptGuidelines.join(" ").toLowerCase();
+    expect(guidance).toContain("reading/search progress");
+    expect(guidance).toContain("paraphras");
+    expect(guidance).toContain("unresolved question");
+  });
+
   it("rejects below the 50% eligibility gate without changing pending state", async () => {
     const { tool, ctx, runtime } = setup([messageEntry("small", 10)]);
     const result = await call(tool, { summary: "done" }, ctx);

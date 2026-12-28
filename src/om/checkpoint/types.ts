@@ -121,6 +121,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isString = (value: unknown): value is string => typeof value === "string";
 
+function listEntryKey(value: string): string {
+  return (
+    value
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/[.;:,]+$/, "")
+      .toLowerCase() || value.trim().toLowerCase()
+  );
+}
+
 export function normalizeStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -128,8 +138,10 @@ export function normalizeStringArray(value: unknown): string[] {
   for (const item of value) {
     if (typeof item !== "string") continue;
     const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
+    if (!trimmed) continue;
+    const key = listEntryKey(trimmed);
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(trimmed);
   }
   return out;
@@ -312,11 +324,12 @@ export function applyStatePatch(
   if (!patch) return normalizedBase;
   const appendUnique = (existing: string[], incoming: string[] | undefined): string[] => {
     if (!incoming) return existing;
-    const seen = new Set(existing);
+    const seen = new Set(existing.map(listEntryKey));
     const out = [...existing];
     for (const value of normalizeStringArray(incoming)) {
-      if (seen.has(value)) continue;
-      seen.add(value);
+      const key = listEntryKey(value);
+      if (seen.has(key)) continue;
+      seen.add(key);
       out.push(value);
     }
     return out;

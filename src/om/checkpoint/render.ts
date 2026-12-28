@@ -387,6 +387,33 @@ export interface RenderCompactionSummaryInput {
   agentSummaryMaxTokens?: number;
 }
 
+/**
+ * Join model-authored sections with the deterministic appendix under a total
+ * token cap. Preserve the appendix when it leaves meaningful room for the
+ * handoff body so end-truncation cannot silently discard the most trustworthy
+ * repository facts; degenerate budgets fall back to whole-text truncation.
+ */
+function joinBoundedSummarySections(
+  bodySections: readonly string[],
+  appendix: string,
+  maxTokens: number | undefined,
+  marker: string,
+): string {
+  const body = bodySections.filter((section) => section.trim().length > 0).join("\n\n");
+  const full = body && appendix ? `${body}\n\n${appendix}` : appendix || body;
+  if (!maxTokens || maxTokens <= 0 || estimateStringTokens(full) <= maxTokens) return full;
+  if (appendix) {
+    const tail = body ? `\n\n${appendix}` : appendix;
+    const tailTokens = estimateStringTokens(tail);
+    const minBodyTokens = Math.max(80, Math.floor(maxTokens * 0.25));
+    if (tailTokens <= maxTokens - minBodyTokens) {
+      const bodyLimit = Math.max(1, maxTokens - tailTokens - 1);
+      return `${fitTextToTokens(body, bodyLimit, marker)}${tail}`;
+    }
+  }
+  return fitTextToTokens(full, maxTokens, marker);
+}
+
 function renderAgentSummarySection(
   agentSummary: string | undefined,
   maxTokens: number | undefined,
@@ -503,34 +530,32 @@ export function renderCheckpointCompactionSummary(
   const stateBudget = maxSummaryTokens
     ? Math.max(300, Math.floor(maxSummaryTokens * (agentSection ? 0.35 : 0.45)))
     : undefined;
-  const sections = [
+  const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
     agentSection,
     renderCheckpointHistory(records, context, Math.max(120, historyBudget)),
-    buildDeterministicAppendix({
-      cwd: input.cwd,
-      vccSummary: input.vccSummary,
-      gitSnapshot: input.gitSnapshot,
-      gitTags: input.gitTags,
-      entries: input.entries,
-      fileIndex: input.fileIndex,
-      fileMode: files.mode,
-      previousFilePaths,
-      pinnedText: checkpointPinnedText(records),
-      fileMax: files.maxFiles,
-      fileMaxPinned: files.maxPinned,
-      fileMaxAnchors: files.maxAnchors,
-    }),
-  ].filter((section) => section.trim().length > 0);
-  const text = sections.join("\n\n");
-  return maxSummaryTokens
-    ? fitTextToTokens(
-        text,
-        maxSummaryTokens,
-        "[Summary truncated to token budget; inspect recall for full state, history, and repository facts.]",
-      )
-    : text;
+  ];
+  const appendix = buildDeterministicAppendix({
+    cwd: input.cwd,
+    vccSummary: input.vccSummary,
+    gitSnapshot: input.gitSnapshot,
+    gitTags: input.gitTags,
+    entries: input.entries,
+    fileIndex: input.fileIndex,
+    fileMode: files.mode,
+    previousFilePaths,
+    pinnedText: checkpointPinnedText(records),
+    fileMax: files.maxFiles,
+    fileMaxPinned: files.maxPinned,
+    fileMaxAnchors: files.maxAnchors,
+  });
+  return joinBoundedSummarySections(
+    bodySections,
+    appendix,
+    maxSummaryTokens,
+    "[Summary truncated to token budget; inspect recall for full state, history, and repository facts.]",
+  );
 }
 
 export interface RenderAppendCompactionInput extends RenderCompactionSummaryInput {
@@ -655,35 +680,33 @@ function renderAppendOverlayContent(
   const stateBudget = maxOverlayTokens
     ? Math.max(300, Math.floor(maxOverlayTokens * (agentSection ? 0.4 : 0.55)))
     : undefined;
-  const sections = [
+  const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
     agentSection,
-    buildDeterministicAppendix({
-      cwd: input.cwd,
-      vccSummary: input.vccSummary,
-      gitSnapshot: input.gitSnapshot,
-      gitTags: input.gitTags,
-      entries: input.entries,
-      fileIndex: input.fileIndex,
-      // The deterministic file index is rendered once in the bottom overlay,
-      // never frozen into immutable segments or filtered as append increments.
-      fileMode: "replace",
-      previousFilePaths: [],
-      pinnedText: checkpointPinnedText(records),
-      fileMax: files.maxFiles,
-      fileMaxPinned: files.maxPinned,
-      fileMaxAnchors: files.maxAnchors,
-    }),
-  ].filter((section) => section.trim().length > 0);
-  const text = sections.join("\n\n");
-  return maxOverlayTokens
-    ? fitTextToTokens(
-        text,
-        maxOverlayTokens,
-        `[Bottom overlay truncated to token budget; recall ${latest.record.id} for full canonical state and check git/recall for repository facts.]`,
-      )
-    : text;
+  ];
+  const appendix = buildDeterministicAppendix({
+    cwd: input.cwd,
+    vccSummary: input.vccSummary,
+    gitSnapshot: input.gitSnapshot,
+    gitTags: input.gitTags,
+    entries: input.entries,
+    fileIndex: input.fileIndex,
+    // The deterministic file index is rendered once in the bottom overlay,
+    // never frozen into immutable segments or filtered as append increments.
+    fileMode: "replace",
+    previousFilePaths: [],
+    pinnedText: checkpointPinnedText(records),
+    fileMax: files.maxFiles,
+    fileMaxPinned: files.maxPinned,
+    fileMaxAnchors: files.maxAnchors,
+  });
+  return joinBoundedSummarySections(
+    bodySections,
+    appendix,
+    maxOverlayTokens,
+    `[Bottom overlay truncated to token budget; recall ${latest.record.id} for full canonical state and check git/recall for repository facts.]`,
+  );
 }
 
 /**

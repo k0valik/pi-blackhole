@@ -3,13 +3,16 @@ import { buildAppendOnlyDetails } from "../src/core/compaction-chain.js";
 import {
   renderAppendCompactionParts,
   renderCanonicalState,
+  renderCheckpointCompactionSummary,
   renderPriorCheckpointProvenance,
 } from "../src/om/checkpoint/render.js";
 import { makeObserverCheckpoint, type StoredCheckpoint } from "../src/om/checkpoint/store.js";
 import {
+  applyStatePatch,
   emptyCheckpointDelta,
   emptyCheckpointState,
   normalizeCheckpointDelta,
+  normalizeCheckpointState,
   OM_CHECKPOINT_RECORDED,
   type CheckpointRecord,
 } from "../src/om/checkpoint/types.js";
@@ -165,6 +168,71 @@ describe("review-fix regressions", () => {
     expect(parts.segmentSummary).toContain("NEWEST_DECISION_TOKEN");
     expect(parts.segmentSummary).toContain(newest.id);
     expect(parts.segmentSummary).not.toContain("OLDER_DECISION_");
+  });
+
+  it("preserves the deterministic appendix when the overlay must trim oversized state", () => {
+    const record = checkpointRecord(1, {
+      currentState: "STATE_BLOB " + "s".repeat(4000),
+      nextActions: ["KEEP_NEXT_ACTION_TOKEN"],
+    });
+    const gitSnapshot = [
+      "Branch: dev",
+      "HEAD: abc1234",
+      "Working tree: clean",
+      ...Array.from({ length: 6 }, (_, i) => `status line ${i} ${"z".repeat(40)}`),
+    ].join("\n");
+    const parts = renderAppendCompactionParts({
+      entries: [cpEntry(record)],
+      throughCheckpointSequence: 0,
+      maxSegmentTokens: 120,
+      maxOverlayTokens: 400,
+      gitSnapshot,
+    })!;
+    expect(estimateStringTokens(parts.overlaySummary)).toBeLessThanOrEqual(400);
+    expect(parts.overlaySummary).toContain("[Deterministic State]");
+    expect(parts.overlaySummary).toContain("Branch: dev");
+    expect(parts.overlaySummary).toContain("KEEP_NEXT_ACTION_TOKEN");
+    expect(parts.overlaySummary).toContain(record.id);
+  });
+
+  it("preserves the deterministic appendix when the replacement summary is capped", () => {
+    const record = checkpointRecord(1, {
+      objective: "OBJECTIVE_BLOB " + "o".repeat(4000),
+      currentState: "STATE_BLOB " + "s".repeat(4000),
+      nextActions: ["KEEP_NEXT_ACTION_TOKEN"],
+      decisions: ["DECISION_BLOB " + "d".repeat(2000)],
+    });
+    const gitSnapshot = [
+      "Branch: dev",
+      "HEAD: abc1234",
+      "Working tree: clean",
+      ...Array.from({ length: 6 }, (_, i) => `status line ${i} ${"z".repeat(40)}`),
+    ].join("\n");
+    const text = renderCheckpointCompactionSummary({
+      entries: [cpEntry(record)],
+      maxSummaryTokens: 400,
+      gitSnapshot,
+    })!;
+    expect(estimateStringTokens(text)).toBeLessThanOrEqual(400);
+    expect(text).toContain("[Deterministic State]");
+    expect(text).toContain("Branch: dev");
+    expect(text).toContain(record.id);
+  });
+
+  it("collapses case/whitespace-only duplicate state list entries", () => {
+    const base = {
+      ...emptyCheckpointState(),
+      constraints: ["Keep recall parsing."],
+    };
+    const merged = applyStatePatch(base, {
+      constraints: ["keep   RECALL parsing"],
+    });
+    expect(merged.constraints).toEqual(["Keep recall parsing."]);
+    const normalized = normalizeCheckpointState({
+      ...base,
+      completed: ["Read file.", "read file", "READ   FILE"],
+    });
+    expect(normalized.completed).toEqual(["Read file."]);
   });
 
   it("keeps forward-looking state lists when objective/current-state text is oversized", () => {
