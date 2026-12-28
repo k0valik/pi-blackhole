@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { buildAppendOnlyDetails } from "../src/core/compaction-chain.js";
 import { buildGlobalIndexById } from "../src/core/global-indices.js";
 import {
   MAX_COLLAPSED_SKELETONS,
+  MAX_TIMELINE_CHECKPOINTS,
   renderAppendCompactionParts,
   renderCheckpointCompactionSummary,
   renderCompactionIndicator,
@@ -110,6 +112,48 @@ const VCC = `[Session Goal]
 
 The conversation before this point has been compacted.`;
 
+function makeAppendFixture(): { branch: Entry[]; records: CheckpointRecord[] } {
+  const branch: Entry[] = [];
+  const records: CheckpointRecord[] = [];
+  for (let i = 1; i <= 4; i++) {
+    const msg = messageEntry(`m${i}`, `payload ${i}`);
+    branch.push(msg);
+    const record = makeRecord(branch, i, msg.id);
+    records.push(record);
+    branch.push(checkpointEntry(record));
+    if (i <= 3) {
+      const details = buildAppendOnlyDetails({
+        branchEntries: branch as any[],
+        manualRebase: false,
+        freshSummary: `[Checkpoint Delta]\n### Checkpoint ${i}\n- Decisions:\n  - decision ${i}`,
+        overlaySummary: "[Session State]\nSIM",
+        trailingSummary: "TAIL",
+        currentCoverage: {
+          firstCoveredEntryId: msg.id,
+          lastCoveredEntryId: msg.id,
+          firstKeptEntryId: "tail",
+          sourceMessageCount: 1,
+        },
+        checkpointThroughSequence: i,
+        checkpointRecordIds: [record.id],
+        tokensBefore: 100,
+        sections: ["Checkpoint Delta"],
+        previousSummaryUsed: i > 1,
+      }).details;
+      branch.push({
+        type: "compaction",
+        id: `c${i}`,
+        timestamp: "2026-12-19T10:00:00.000Z",
+        summary: `fallback ${i}`,
+        tokensBefore: 100,
+        firstKeptEntryId: "tail",
+        details,
+      } as Entry);
+    }
+  }
+  return { branch, records };
+}
+
 describe("checkpoint summary rendering", () => {
   it("returns undefined when no checkpoint records exist so VCC fallback is used", () => {
     expect(
@@ -131,16 +175,7 @@ describe("checkpoint summary rendering", () => {
       gitSnapshot: "Branch: dev\nHEAD: abc1234\nWorking tree: clean",
     })!;
     expect(text).toContain("Compaction: #1 in session (first)");
-    expect(text).toContain("[Checkpoint Timeline]");
-    expect(text.indexOf("[Checkpoint Timeline]")).toBeLessThan(text.indexOf("[Session State]"));
-    const timeline = text.slice(
-      text.indexOf("[Checkpoint Timeline]"),
-      text.indexOf("[Session State]"),
-    );
-    expect(timeline).toContain(`[record ${first.id}]`);
-    expect(timeline).toContain(`[record ${second.id}]`);
-    expect(timeline).toContain("#1 observer @ a..a");
-    expect(timeline).toContain("#2 observer @ a..b");
+    expect(text).not.toContain("[Checkpoint Timeline]");
     expect(text).toContain("[Session State]");
     expect(text).toContain("Objective: ship feature 2");
     expect(text).toContain("Current state: step 2 complete");
@@ -228,7 +263,7 @@ describe("checkpoint summary rendering", () => {
     expect(text).not.toContain("### Checkpoint 1 (observer)");
   });
 
-  it("keeps a compact checkpoint timeline at the top even when many checkpoints exist", () => {
+  it("puts only non-expanded checkpoints in the top timeline", () => {
     const records: CheckpointRecord[] = [];
     const branch: Entry[] = [];
     for (let i = 1; i <= 12; i++) {
@@ -242,25 +277,63 @@ describe("checkpoint summary rendering", () => {
       text.indexOf("[Checkpoint Timeline]"),
       text.indexOf("[Session State]"),
     );
-    expect(timeline).toContain("Checkpoints #1–#4");
+    expect(timeline).toContain("Checkpoints #1–#3");
     expect(timeline).toContain(records[0]!.id);
-    expect(timeline).toContain(records[3]!.id);
-    expect(timeline).toContain(`#12 observer`);
-    expect(timeline).toContain(`[record ${records[11]!.id}]`);
+    expect(timeline).toContain(records[2]!.id);
+    expect(timeline).toContain("#11 observer");
+    expect(timeline).toContain(`[record ${records[10]!.id}]`);
+    // The newest expanded block is not duplicated in the timeline.
+    expect(timeline).not.toContain(records[11]!.id);
+    expect(timeline).not.toContain("#12 observer");
     const lines = timeline.split("\n").filter((line) => line.startsWith("- "));
     expect(lines).toHaveLength(9);
+    expect(lines.length).toBeLessThanOrEqual(MAX_TIMELINE_CHECKPOINTS + 1);
   });
 
-  it("includes the checkpoint timeline in the append-mode bottom overlay", () => {
+  it("omits the checkpoint timeline in the append overlay when all checkpoints are expanded", () => {
     const a = messageEntry("a");
     const first = makeRecord([a], 1, "a");
     const branch: Entry[] = [a, checkpointEntry(first)];
     const parts = renderAppendCompactionParts({ entries: branch, throughCheckpointSequence: 0 })!;
-    expect(parts.overlaySummary).toContain("[Checkpoint Timeline]");
-    expect(parts.overlaySummary.indexOf("[Checkpoint Timeline]")).toBeLessThan(
-      parts.overlaySummary.indexOf("[Session State]"),
+    expect(parts.overlaySummary).not.toContain("[Checkpoint Timeline]");
+  });
+
+  it("shows only collapsed earlier checkpoints in the append overlay timeline", () => {
+    const { branch, records } = makeAppendFixture();
+    const parts = renderAppendCompactionParts({
+      entries: branch,
+      throughCheckpointSequence: 3,
+      maxOverlayTokens: 100_000,
+    })!;
+    const overlay = parts.overlaySummary;
+    const timeline = overlay.slice(
+      overlay.indexOf("[Checkpoint Timeline]"),
+      overlay.indexOf("[Session State]"),
     );
-    expect(parts.overlaySummary).toContain(`[record ${first.id}]`);
+    expect(timeline).toContain(`[record ${records[0]!.id}]`);
+    expect(timeline).toContain(`[record ${records[1]!.id}]`);
+    expect(timeline).not.toContain(records[2]!.id);
+    expect(timeline).not.toContain(records[3]!.id);
+    const lines = timeline.split("\n").filter((line) => line.startsWith("- "));
+    expect(lines).toHaveLength(2);
+  });
+
+  it("shows all prior checkpoints in the append overlay timeline when rebased", () => {
+    const { branch, records } = makeAppendFixture();
+    const parts = renderAppendCompactionParts({
+      entries: branch,
+      throughCheckpointSequence: 3,
+      maxOverlayTokens: 100_000,
+      rebaseHint: true,
+    })!;
+    const overlay = parts.overlaySummary;
+    const timeline = overlay.slice(
+      overlay.indexOf("[Checkpoint Timeline]"),
+      overlay.indexOf("[Session State]"),
+    );
+    expect(timeline).toContain(`[record ${records[0]!.id}]`);
+    expect(timeline).toContain(`[record ${records[2]!.id}]`);
+    expect(timeline).not.toContain(records[3]!.id);
   });
 
   it("renders deterministic hot/pinned files and skips VCC file duplication when branch tool entries exist", () => {

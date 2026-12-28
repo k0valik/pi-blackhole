@@ -6,7 +6,12 @@
  * collapsed deterministically to recall-pointing skeletons — never re-summarized
  * by an LLM.
  */
-import { collectActiveSegments } from "../../core/compaction-chain.js";
+import {
+  collectActiveSegments,
+  planAppendSegmentProjection,
+  type ActiveSegment,
+} from "../../core/compaction-chain.js";
+import type { PiVccSegment } from "../../details.js";
 import { formatSourceAnchors } from "../../core/source-anchors.js";
 import { estimateStringTokens } from "../tokens.js";
 import { fitTextToTokens } from "./budget.js";
@@ -369,13 +374,18 @@ function renderCollapsedHistory(
   return lines.join("\n");
 }
 
-/** Render the bounded checkpoint history with deterministic collapse. */
-export function renderCheckpointHistory(
+interface RenderedCheckpointHistory {
+  text: string;
+  collapsed: StoredCheckpoint[];
+  expanded: StoredCheckpoint[];
+}
+
+function buildCheckpointHistory(
   records: readonly StoredCheckpoint[],
   context?: CheckpointRenderContext,
   historyBudgetTokens: number = DEFAULT_HISTORY_BUDGET_TOKENS,
-): string {
-  if (records.length === 0) return "";
+): RenderedCheckpointHistory {
+  if (records.length === 0) return { text: "", collapsed: [], expanded: [] };
   const canonicalNote =
     "Latest [Session State] is canonical; newer checkpoints supersede conflicting older deltas.";
   const blocks = records.map((item) => renderHistoryBlock(item, context));
@@ -397,7 +407,16 @@ export function renderCheckpointHistory(
       blocks.join("\n\n"),
     ].join("\n");
   }
-  return text;
+  return { text, collapsed, expanded: records.slice(collapsed.length) };
+}
+
+/** Render the bounded checkpoint history with deterministic collapse. */
+export function renderCheckpointHistory(
+  records: readonly StoredCheckpoint[],
+  context?: CheckpointRenderContext,
+  historyBudgetTokens: number = DEFAULT_HISTORY_BUDGET_TOKENS,
+): string {
+  return buildCheckpointHistory(records, context, historyBudgetTokens).text;
 }
 
 export interface RenderCompactionSummaryInput {
@@ -641,14 +660,15 @@ export function renderCheckpointCompactionSummary(
   const stateBudget = maxSummaryTokens
     ? Math.max(300, Math.floor(maxSummaryTokens * (agentSection ? 0.35 : 0.45)))
     : undefined;
+  const history = buildCheckpointHistory(records, context, Math.max(120, historyBudget));
   const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
-    renderCheckpointTimeline(records, context),
+    renderCheckpointTimeline(history.collapsed, context),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
     renderLatestUserRequestSection(input.entries),
     renderVerificationSection(records),
     agentSection,
-    renderCheckpointHistory(records, context, Math.max(120, historyBudget)),
+    history.text,
     renderWorkingSetSection(
       input,
       maxSummaryTokens ? Math.floor(maxSummaryTokens * 0.12) : undefined,
@@ -684,6 +704,8 @@ export interface RenderAppendCompactionInput extends RenderCompactionSummaryInpu
   maxSegmentTokens?: number;
   /** Cap for the mutable bottom overlay (canonical state + deterministic appendix). */
   maxOverlayTokens?: number;
+  /** Manual/pressure rebase replaces the old chain, so all prior checkpoints are timeline-only. */
+  rebaseHint?: boolean;
 }
 
 export interface RenderedAppendCompactionParts {
@@ -785,10 +807,59 @@ function renderAppendDeltaContent(
   );
 }
 
+function appendTimelineRecords(
+  input: RenderAppendCompactionInput,
+  records: readonly StoredCheckpoint[],
+  newRecords: readonly StoredCheckpoint[],
+  newSegmentSummary: string,
+): readonly StoredCheckpoint[] {
+  const newIds = new Set(newRecords.map((item) => item.record.id));
+  if (input.rebaseHint) {
+    return records.filter((item) => !newIds.has(item.record.id));
+  }
+  const chain = collectActiveSegments(input.entries as any);
+  if (!chain.ok || chain.segments.length === 0) return [];
+  const segment: PiVccSegment = {
+    sequence: (chain.segments.at(-1)?.segment.sequence ?? 0) + 1,
+    summary: newSegmentSummary,
+    coverage: {
+      firstCoveredEntryId: "simulated",
+      lastCoveredEntryId: "simulated",
+      firstKeptEntryId: "",
+      sourceMessageCount: 1,
+    },
+    checkpointThroughSequence:
+      (chain.segments.at(-1)?.segment.checkpointThroughSequence ?? 0) + newRecords.length,
+    checkpointRecordIds: newRecords.map((item) => item.record.id),
+    tokensBefore: 0,
+  };
+  const simulated: ActiveSegment = {
+    entry: { id: "simulated" },
+    details: {
+      compactor: "blackhole",
+      summaryMode: "append",
+      chainStart: false,
+      segment,
+      overlaySummary: "simulated",
+      trailingSummary: "",
+      sections: [],
+      sourceMessageCount: 1,
+      previousSummaryUsed: false,
+    },
+    segment,
+  };
+  const plan = planAppendSegmentProjection([...chain.segments, simulated]);
+  if (plan.collapsed.length === 0) return [];
+  const collapsedHorizon =
+    plan.collapsed[plan.collapsed.length - 1]!.segment.checkpointThroughSequence;
+  return records.filter((item) => item.record.sequence <= collapsedHorizon);
+}
+
 function renderAppendOverlayContent(
   input: RenderAppendCompactionInput,
   records: readonly StoredCheckpoint[],
   maxOverlayTokens: number | undefined,
+  timelineRecords: readonly StoredCheckpoint[],
 ): string {
   const context: CheckpointRenderContext = {
     indexByEntryId: input.indexByEntryId,
@@ -805,7 +876,7 @@ function renderAppendOverlayContent(
     : undefined;
   const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
-    renderCheckpointTimeline(records, context),
+    renderCheckpointTimeline(timelineRecords, context),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
     renderLatestUserRequestSection(input.entries),
     renderVerificationSection(records),
@@ -889,7 +960,13 @@ export function renderAppendCompactionParts(
     input.maxOverlayTokens > 0
       ? Math.floor(input.maxOverlayTokens)
       : undefined;
-  const overlaySummary = renderAppendOverlayContent(input, records, maxOverlayTokens);
+  const timelineRecords = appendTimelineRecords(input, records, newRecords, segmentBase);
+  const overlaySummary = renderAppendOverlayContent(
+    input,
+    records,
+    maxOverlayTokens,
+    timelineRecords,
+  );
   const throughCheckpointSequence =
     newRecords.length > 0 ? newRecords[newRecords.length - 1]!.record.sequence : through;
   return {

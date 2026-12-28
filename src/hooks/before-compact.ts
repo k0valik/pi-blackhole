@@ -1152,6 +1152,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             maxSegmentTokens: appendSegmentBudget,
             maxOverlayTokens: appendOverlayBudget,
             throughCheckpointSequence: appendThroughCheckpointSequence,
+            rebaseHint: isPiVcc || pressureBridged,
             restoreRecentFiles: omRuntime.config.restoreRecentFiles,
             firstKeptEntryId,
             ...(agentSummaryText ? { agentSummary: agentSummaryText } : {}),
