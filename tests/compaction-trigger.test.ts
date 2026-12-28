@@ -8,6 +8,7 @@
  *   - Uses await flushAll() instead of vi.runAllTimersAsync()
  *   - Skipped "does not await observer/reflect promises" test (not applicable)
  */
+import * as diagLogModule from "../src/pi-base/diag-log.js";
 import { join } from "node:path";
 import type { CompactionResult } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -405,8 +406,9 @@ describe("V3 compaction trigger (blackhole)", () => {
       expect(ctx.compact).not.toHaveBeenCalled();
     });
 
-    it("headless stale bails use console.warn and never ui.notify", async () => {
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    it("headless stale bails use the diag log and never ui.notify", async () => {
+      const diagSpy = vi.spyOn(diagLogModule, "diagLog").mockImplementation(() => {});
+      const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const { handler, runtime } = captureHandler({ compactAfterTokens: 3 });
 
       try {
@@ -423,15 +425,17 @@ describe("V3 compaction trigger (blackhole)", () => {
 
         expect(runtime.staleCtxSkippedCompactions).toBe(1);
         expect((ctx.ui as any).notify).not.toHaveBeenCalled();
-        expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(warnSpy.mock.calls[0][0]).toContain("auto-compaction skipped");
+        expect(diagSpy).toHaveBeenCalledTimes(1);
+        expect(diagSpy.mock.calls[0][0]).toContain("auto-compaction skipped");
+        expect(consoleSpy).not.toHaveBeenCalled();
       } finally {
-        warnSpy.mockRestore();
+        diagSpy.mockRestore();
+        consoleSpy.mockRestore();
       }
     });
 
     it("bounds the warned-session set", () => {
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const warnSpy = vi.spyOn(diagLogModule, "diagLog").mockImplementation(() => {});
       const runtime: any = {
         staleCtxSkippedCompactions: 0,
         staleCtxWarnedSessions: new Set<string>(),

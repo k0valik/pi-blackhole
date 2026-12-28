@@ -7,6 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { assertSafeTestAgentDir } from "./agent-dir-guard.js";
+import * as diagLogModule from "../src/pi-base/diag-log.js";
 
 // Honor the vitest agent-dir isolation pin (tests/setup.ts) so the mocked
 // host and the on-disk config resolve to the same place.
@@ -83,24 +84,40 @@ describe("subagentMemory from env", () => {
     expect(loadUnifiedConfig(testDir).subagentMemory).toBe("off");
   });
 
-  it("an invalid env value is ignored", async () => {
+  it("an invalid env value is ignored and routed to the diag log", async () => {
     writeConfig({ subagentMemory: "inherit" });
     process.env[ENV_KEY] = "nope";
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    expect(loadUnifiedConfig(testDir).subagentMemory).toBe("inherit");
-    expect(warn).toHaveBeenCalledWith(
-      'blackhole: invalid PI_BLACKHOLE_SUBAGENT_MEMORY value "nope"; ignoring',
-    );
+    const diag = vi.spyOn(diagLogModule, "diagLog").mockImplementation(() => {});
+    const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
+      expect(loadUnifiedConfig(testDir).subagentMemory).toBe("inherit");
+      expect(diag).toHaveBeenCalledWith(
+        'blackhole: invalid PI_BLACKHOLE_SUBAGENT_MEMORY value "nope"; ignoring',
+      );
+      expect(consoleSpy).not.toHaveBeenCalled();
+    } finally {
+      diag.mockRestore();
+      consoleSpy.mockRestore();
+    }
   });
 
   it("does not warn for an empty env value", async () => {
     writeConfig({ subagentMemory: "inherit" });
     process.env[ENV_KEY] = "   ";
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
-    expect(loadUnifiedConfig(testDir).subagentMemory).toBe("inherit");
-    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("PI_BLACKHOLE_SUBAGENT_MEMORY"));
+    const warn = vi.spyOn(diagLogModule, "diagLog").mockImplementation(() => {});
+    const consoleSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { loadUnifiedConfig } = await import("../src/core/unified-config.js");
+      expect(loadUnifiedConfig(testDir).subagentMemory).toBe("inherit");
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("PI_BLACKHOLE_SUBAGENT_MEMORY"),
+      );
+      expect(consoleSpy).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      consoleSpy.mockRestore();
+    }
   });
 
   it("PI_BLACKHOLE_MEMORY=true does not re-enable memory for subagents", async () => {
