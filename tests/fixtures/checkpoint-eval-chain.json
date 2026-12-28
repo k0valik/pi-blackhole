@@ -137,7 +137,7 @@
             "content": [
               {
                 "type": "text",
-                "text": "Keep the recall parsing compatibility guarantee. Do not delete prompt-budget.ts \u2014 the observer may still need budgeting. Preserve this as a constraint."
+                "text": "Keep the recall parsing compatibility guarantee. Do not delete prompt-budget.ts — the observer may still need budgeting. Preserve this as a constraint."
               }
             ]
           }

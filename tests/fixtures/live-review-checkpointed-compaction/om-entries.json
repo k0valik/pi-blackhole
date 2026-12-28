@@ -72,6 +72,7 @@
         "delta": {
           "decisions": [],
           "rejectedApproaches": [],
+          "failuresAndFixes": [],
           "importantEvents": [
             "All 18 preload batches have been received; no final review instruction has followed yet.",
             "The final batch's src/core/lineage.ts excerpt is cut off mid-function in the supplied text; use the repository if that file matters during review."
@@ -163,6 +164,7 @@
         "delta": {
           "decisions": [],
           "rejectedApproaches": [],
+          "failuresAndFixes": [],
           "importantEvents": [
             "Final harness review instruction is now active for experimental branch feat/checkpointed-compaction. REVIEW_DIFF.patch is the full branch diff against daea673; docs/architecture.md, docs/observational-memory.md, and work_docs/plan-checkpointed-compaction-rework.md are design references. Review has started; only initial diff-heading/plan/integration inspection has occurred, with no findings finalized."
           ],
@@ -307,6 +309,7 @@
             "Rejected assuming append-mode automatic rebase bounds memory: rebase uses the same all-checkpoint summary, whose collapsed-skeleton list and canonical arrays are themselves unbounded.",
             "Rejected reporting cacheRetention config as an idle-TTL bug: blackhole cacheRetention is a worker preference, while idle correctly follows host PI_CACHE_RETENTION."
           ],
+          "failuresAndFixes": [],
           "importantEvents": [
             "Reviewed branch diff and targeted checkpoint, trigger, render, append-context, config, eval, and test excerpts.",
             "No repository files were modified.",
@@ -407,6 +410,7 @@
             "Do not treat legacy observation/reflection supersession or the monotonic five-cycle fixture as checkpoint constraint supersession coverage.",
             "Do not treat legacy observer-shrink tests as checkpoint observer budget enforcement."
           ],
+          "failuresAndFixes": [],
           "importantEvents": [
             "Reviewed continuation excerpts covering stale runtime guards, legacy observer coverage/shrink, supersession, idle behavior, and the five-cycle eval fixture.",
             "No repository files were modified.",

@@ -126,6 +126,8 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
   showWorkerNotifications: "PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS",
   idleCompaction: "PI_BLACKHOLE_IDLE_COMPACTION",
   prefixCompaction: "PI_BLACKHOLE_PREFIX_COMPACTION",
+  checkpointPassiveContext: "PI_BLACKHOLE_CHECKPOINT_PASSIVE_CONTEXT",
+  restoreRecentFiles: "PI_BLACKHOLE_RESTORE_RECENT_FILES",
   // Positive integers
   compactAfterTokens: {
     // Parser (not the plain string form) so an UNSET var never re-injects the

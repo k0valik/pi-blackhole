@@ -1,6 +1,6 @@
 # Configuration Reference — New Config Surface
 
-> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). The legacy Observer → Reflector → Dropper runtime and pending-file writers have been removed; historical ledger rows remain readable and retain a few legacy rendering knobs (`observationsPoolMaxTokens`, `reflectionsPoolMaxTokens`, `fullFoldAlways`, `reflectionTimestamps`, `reflectionSupersedes`). The checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, `agentMaxTurns`, and the active checkpoint keys documented below (`checkpointFractions`, `observerGraceTimeoutMs`, `observerToolResultMaxChars`, `checkpointSummaryMaxTokens`) plus `idleCompaction*`. `compactionSummaryMode` defaults to `"append"`.
+> **Checkpointed-compaction branch note:** The active memory path on this branch is the structured checkpoint observer + `self_compact` + forward-looking compaction assembly (`docs/observational-memory.md`). The legacy Observer → Reflector → Dropper runtime and pending-file writers have been removed; historical ledger rows remain readable and retain a few legacy rendering knobs (`observationsPoolMaxTokens`, `reflectionsPoolMaxTokens`, `fullFoldAlways`, `reflectionTimestamps`, `reflectionSupersedes`). The checkpoint observer uses `observerModel`/`observerFallbackModels`, `cacheRetention`, `providerIdleTimeoutMs`, `workerAttemptTimeoutMs`, `agentMaxTurns`, and the active checkpoint keys documented below (`checkpointFractions`, `observerGraceTimeoutMs`, `observerToolResultMaxChars`, `checkpointSummaryMaxTokens`, `checkpointPassiveContext`, `restoreRecentFiles`) plus `idleCompaction*`. `compactionSummaryMode` defaults to `"append"`.
 
 Pi-blackhole's configuration lives at `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`. This document describes the new unified config keys introduced by the config simplification.
 
@@ -37,6 +37,8 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "observerGraceTimeoutMs": 30000, // wait for an already-started observer checkpoint before compacting; 0 cancels immediately
   "observerToolResultMaxChars": 10000, // observer-only tool-result truncation threshold; keeps leading/trailing ~20%; 0 disables
   "checkpointSummaryMaxTokens": 0, // rendered checkpoint summary cap; 0 derives 12% of threshold clamped to 1500..40000
+  "checkpointPassiveContext": false, // opt-in model-visible blackhole-checkpoint context (TUI notifications stay on)
+  "restoreRecentFiles": false, // opt-in cached excerpts of recent successful read results (no filesystem reads)
   "compactionSummaryMode": "append", // "default" | "append" (default: "append")
   "compactAfterTokens": 0,        // Optional absolute cap for the composed threshold. 0 = not set. Never exactly 81000 (legacy residue — dropped)
   "compactAfterRatio": 0,         // OPT-IN: explicit ratio bound for the active model's context window (0 = not set; overrides preset ratio)
@@ -338,6 +340,26 @@ Exceeded budgets truncate deterministically rather than calling another model; t
 | number | `0` (derive) | `0` or positive integer |
 
 Environment override: `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS`.
+
+### `checkpointPassiveContext`
+
+Opt-in model-visible `blackhole-checkpoint` passive harness/environment context message after a committed observer checkpoint. Default `false`: the checkpoint is still appended and the TUI saved-checkpoint notification (`ctx.ui.notify`) still fires, but no custom message is injected into model context. When enabled, the message is sent with `display: true` and `triggerTurn: false` and is suppressed when the agent is idle/settled or its active run cannot be confirmed.
+
+| Type | Default | Range |
+|------|---------|-------|
+| boolean | `false` | `true` \| `false` |
+
+Environment override: `PI_BLACKHOLE_CHECKPOINT_PASSIVE_CONTEXT`.
+
+### `restoreRecentFiles`
+
+Opt-in cached recent-working-set excerpts in checkpoint compaction summaries. Default `false` (only the deterministic file index paths are rendered). When enabled, the renderer includes bounded excerpts from up to 3 of the latest successful `read` tool results before the kept cut point (1,200 tokens per file, 3,600 total). It never reads the filesystem, excludes failed/refused reads and paths at or after the cut, and fences off older excerpts for a path after a later failure. In append mode, excerpts render only in the mutable bottom overlay, never in immutable delta segments.
+
+| Type | Default | Range |
+|------|---------|-------|
+| boolean | `false` | `true` \| `false` |
+
+Environment override: `PI_BLACKHOLE_RESTORE_RECENT_FILES`.
 
 ### `compactAfterTokens`
 
@@ -738,6 +760,8 @@ Boolean parsing accepts `1`, `true`, `yes`, `on` (and `0`, `false`, `no`, `off`)
 | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS` | `observerGraceTimeoutMs` (ms) | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS=15000` |
 | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` (chars) | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS=10000` |
 | `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS` | `checkpointSummaryMaxTokens` (tokens) | `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS=8000` |
+| `PI_BLACKHOLE_CHECKPOINT_PASSIVE_CONTEXT` | `checkpointPassiveContext` (`true` \| `false`) | `PI_BLACKHOLE_CHECKPOINT_PASSIVE_CONTEXT=true` |
+| `PI_BLACKHOLE_RESTORE_RECENT_FILES` | `restoreRecentFiles` (`true` \| `false`) | `PI_BLACKHOLE_RESTORE_RECENT_FILES=true` |
 | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE` | `showPreCompactionMessage` (`true` \| `false`) | `PI_BLACKHOLE_SHOW_PRE_COMPACTION_MESSAGE=off` |
 | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE` | `compactionSummaryMode` (`default` \| `append`) | `PI_BLACKHOLE_COMPACTION_SUMMARY_MODE=append` |
 
@@ -768,6 +792,8 @@ Boolean fields:
 | `PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS` | `showWorkerNotifications` |
 | `PI_BLACKHOLE_IDLE_COMPACTION` | `idleCompaction` |
 | `PI_BLACKHOLE_PREFIX_COMPACTION` | `prefixCompaction` |
+| `PI_BLACKHOLE_CHECKPOINT_PASSIVE_CONTEXT` | `checkpointPassiveContext` |
+| `PI_BLACKHOLE_RESTORE_RECENT_FILES` | `restoreRecentFiles` |
 
 Enum fields (case-insensitive; invalid values fall back):
 

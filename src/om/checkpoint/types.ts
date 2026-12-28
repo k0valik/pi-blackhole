@@ -32,6 +32,7 @@ export interface CheckpointVerification {
 export interface CheckpointDelta {
   decisions: string[];
   rejectedApproaches: string[];
+  failuresAndFixes: string[];
   importantEvents: string[];
   filesChanged: string[];
   verification: CheckpointVerification;
@@ -82,6 +83,7 @@ export const CHECKPOINT_STATE_LIMITS = {
 export const CHECKPOINT_DELTA_LIMITS = {
   decisions: 12,
   rejectedApproaches: 8,
+  failuresAndFixes: 8,
   importantEvents: 12,
   filesChanged: 24,
   openQuestions: 8,
@@ -96,6 +98,7 @@ function capList(values: string[], max: number, newest: boolean): string[] {
 export interface CheckpointDeltaPatch {
   decisions?: string[];
   rejectedApproaches?: string[];
+  failuresAndFixes?: string[];
   importantEvents?: string[];
   filesChanged?: string[];
   verification?: Partial<CheckpointVerification>;
@@ -163,6 +166,7 @@ export function emptyCheckpointDelta(): CheckpointDelta {
   return {
     decisions: [],
     rejectedApproaches: [],
+    failuresAndFixes: [],
     importantEvents: [],
     filesChanged: [],
     verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },
@@ -222,6 +226,11 @@ export function normalizeCheckpointDelta(value: unknown): CheckpointDelta {
       CHECKPOINT_DELTA_LIMITS.rejectedApproaches,
       false,
     ),
+    failuresAndFixes: capList(
+      normalizeStringArray(value.failuresAndFixes),
+      CHECKPOINT_DELTA_LIMITS.failuresAndFixes,
+      false,
+    ),
     importantEvents: capList(
       normalizeStringArray(value.importantEvents),
       CHECKPOINT_DELTA_LIMITS.importantEvents,
@@ -261,6 +270,7 @@ export function isCheckpointDelta(value: unknown): value is CheckpointDelta {
   for (const key of [
     "decisions",
     "rejectedApproaches",
+    "failuresAndFixes",
     "importantEvents",
     "filesChanged",
     "openQuestions",
@@ -394,6 +404,11 @@ export function applyDeltaPatch(
     delta.rejectedApproaches = capList(
       normalizeStringArray(patch.rejectedApproaches),
       CHECKPOINT_DELTA_LIMITS.rejectedApproaches,
+      false,
+    );
+    delta.failuresAndFixes = capList(
+      normalizeStringArray(patch.failuresAndFixes),
+      CHECKPOINT_DELTA_LIMITS.failuresAndFixes,
       false,
     );
     delta.importantEvents = capList(

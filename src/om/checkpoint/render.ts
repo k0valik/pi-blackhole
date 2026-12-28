@@ -15,6 +15,7 @@ import { buildDeterministicAppendix } from "./deterministic.js";
 import { parseSummaryFilePaths, type DeterministicFileIndex } from "./files.js";
 import { collectCheckpoints, type StoredCheckpoint } from "./store.js";
 import type { CheckpointRecord } from "./types.js";
+import { renderRecentWorkingSetSection, RESTORE_RECENT_FILES_TOTAL_TOKENS } from "./working-set.js";
 
 export const DEFAULT_HISTORY_BUDGET_TOKENS = 6_000;
 export const MAX_COLLAPSED_SKELETONS = 8;
@@ -209,6 +210,7 @@ function renderDeltaLines(record: CheckpointRecord): string[] {
   if (narrative) body.push(`- Narrative: ${narrative}`);
   body.push(...bulletLines("Decisions", delta.decisions));
   body.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
+  body.push(...bulletLines("Failures and fixes", delta.failuresAndFixes));
   const events = narrative
     ? delta.importantEvents.filter((event) => event.trim() !== narrative)
     : delta.importantEvents;
@@ -250,6 +252,7 @@ function renderFullDeltaLines(record: CheckpointRecord): string[] {
   if (narrative) lines.push(`- Narrative: ${narrative}`);
   lines.push(...bulletLines("Decisions", delta.decisions));
   lines.push(...bulletLines("Rejected approaches", delta.rejectedApproaches));
+  lines.push(...bulletLines("Failures and fixes", delta.failuresAndFixes));
   const events = narrative
     ? delta.importantEvents.filter((event) => event.trim() !== narrative)
     : delta.importantEvents;
@@ -316,6 +319,7 @@ function renderCollapsedHistory(
     const highlights = [
       ...record.delta.decisions.slice(0, 3),
       ...record.delta.rejectedApproaches.slice(0, 2),
+      ...record.delta.failuresAndFixes.slice(0, 2),
     ];
     let highlightText = highlights.join("; ");
     if (highlightText.length > MAX_COLLAPSED_HIGHLIGHT_CHARS) {
@@ -385,6 +389,10 @@ export interface RenderCompactionSummaryInput {
   agentSummary?: string;
   /** Dedicated cap for the agent summary section; defaults to 25% of maxSummaryTokens. */
   agentSummaryMaxTokens?: number;
+  /** Opt-in cached excerpts of recent successful read results (never re-reads disk). */
+  restoreRecentFiles?: boolean;
+  /** Branch cut point; reads at/after it are excluded from cached working-set excerpts. */
+  firstKeptEntryId?: string;
 }
 
 /**
@@ -412,6 +420,72 @@ function joinBoundedSummarySections(
     }
   }
   return fitTextToTokens(full, maxTokens, marker);
+}
+
+function messageText(content: unknown): string | undefined {
+  if (typeof content === "string") return content.trim() || undefined;
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const block of content as Array<{ type?: unknown; text?: unknown }>) {
+    if (!block || block.type !== "text" || typeof block.text !== "string") continue;
+    const text = block.text.trim();
+    if (text) parts.push(text);
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+function renderLatestUserRequestSection(entries: readonly Entry[], maxTokens = 1_000): string {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type !== "message") continue;
+    const message = entry.message as { role?: unknown; content?: unknown } | undefined;
+    if (message?.role !== "user") continue;
+    const text = messageText(message.content);
+    if (!text) continue;
+    const body = fitTextToTokens(
+      text,
+      Math.max(80, Math.floor(maxTokens) - 8),
+      "[Latest user request truncated to budget; use recall for the full message.]",
+    );
+    return `[Latest User Request]\n${body}`;
+  }
+  return "";
+}
+
+function renderVerificationSection(records: readonly StoredCheckpoint[]): string {
+  if (records.length === 0) return "";
+  const latestNonEmpty = (pick: (record: CheckpointRecord) => readonly string[]): string[] => {
+    for (let i = records.length - 1; i >= 0; i--) {
+      const values = pick(records[i]!.record);
+      if (values.length > 0) return [...values];
+    }
+    return [];
+  };
+  const passed = latestNonEmpty((record) => record.delta.verification.testsPassed);
+  const failed = latestNonEmpty((record) => record.delta.verification.testsFailed);
+  const notRun = latestNonEmpty((record) => record.delta.verification.testsNotRun);
+  const lines = [
+    ...bulletLines("Tests passed", passed),
+    ...bulletLines("Tests failed", failed),
+    ...bulletLines("Tests not run", notRun),
+  ];
+  return lines.length > 0 ? `[Verification]\n${lines.join("\n")}` : "";
+}
+
+function renderWorkingSetSection(
+  input: RenderCompactionSummaryInput,
+  budgetTokens?: number,
+): string {
+  if (input.restoreRecentFiles !== true) return "";
+  const totalTokens = budgetTokens
+    ? Math.min(RESTORE_RECENT_FILES_TOTAL_TOKENS, Math.max(600, Math.floor(budgetTokens)))
+    : RESTORE_RECENT_FILES_TOTAL_TOKENS;
+  return renderRecentWorkingSetSection(input.entries, {
+    enabled: true,
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.firstKeptEntryId ? { firstKeptEntryId: input.firstKeptEntryId } : {}),
+    totalTokens,
+  });
 }
 
 function renderAgentSummarySection(
@@ -447,6 +521,7 @@ function checkpointPinnedText(records: readonly StoredCheckpoint[]): string {
     ...state.constraints,
     ...delta.decisions,
     ...delta.rejectedApproaches,
+    ...delta.failuresAndFixes,
     ...delta.importantEvents,
     ...delta.filesChanged,
     ...delta.openQuestions,
@@ -533,8 +608,14 @@ export function renderCheckpointCompactionSummary(
   const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
+    renderLatestUserRequestSection(input.entries),
+    renderVerificationSection(records),
     agentSection,
     renderCheckpointHistory(records, context, Math.max(120, historyBudget)),
+    renderWorkingSetSection(
+      input,
+      maxSummaryTokens ? Math.floor(maxSummaryTokens * 0.12) : undefined,
+    ),
   ];
   const appendix = buildDeterministicAppendix({
     cwd: input.cwd,
@@ -683,7 +764,13 @@ function renderAppendOverlayContent(
   const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
+    renderLatestUserRequestSection(input.entries),
+    renderVerificationSection(records),
     agentSection,
+    renderWorkingSetSection(
+      input,
+      maxOverlayTokens ? Math.floor(maxOverlayTokens * 0.15) : undefined,
+    ),
   ];
   const appendix = buildDeterministicAppendix({
     cwd: input.cwd,

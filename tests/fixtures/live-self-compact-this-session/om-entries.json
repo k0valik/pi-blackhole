@@ -70,6 +70,7 @@
         "delta": {
           "decisions": [],
           "rejectedApproaches": [],
+          "failuresAndFixes": [],
           "importantEvents": [
             "Confirmed from session JSONL that self_compact was present in the session system prompt before the compaction notice; earlier claim of missing tool was a model misread.",
             "User asked to validate the self_compact tool directly after we confirmed it was registered all along. The tool is registered unconditionally by registerSelfCompactTool in index.ts; session forensics showed it was in the active system prompt before the handoff, so no code fix is needed. This call is a live test; after it, verify whether the harness accepts the pending intent and compacts at the safe turn boundary."

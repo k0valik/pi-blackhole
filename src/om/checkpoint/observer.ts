@@ -769,6 +769,7 @@ export async function runCheckpointObserverPass(
                 delta: {
                   decisions: result.delta.decisions.length,
                   rejectedApproaches: result.delta.rejectedApproaches.length,
+                  failuresAndFixes: result.delta.failuresAndFixes.length,
                   importantEvents: result.delta.importantEvents.length,
                   filesChanged: result.delta.filesChanged.length,
                   openQuestions: result.delta.openQuestions.length,
@@ -842,7 +843,9 @@ export async function runCheckpointObserverPass(
               ...(result.usage ? { usage: result.usage } : {}),
             });
             pi.appendEntry(OM_CHECKPOINT_RECORDED, record);
-            sendCheckpointEnvironmentContext(pi, ctx, record);
+            if (runtime.config.checkpointPassiveContext === true) {
+              sendCheckpointEnvironmentContext(pi, ctx, record);
+            }
             const recordedAt = Date.now();
             const stateMerge = {
               constraintsBefore: previousState.constraints.length,

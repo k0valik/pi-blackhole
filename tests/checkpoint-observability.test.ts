@@ -63,6 +63,7 @@ const state = {
 const delta = {
   decisions: ["decision"],
   rejectedApproaches: [],
+  failuresAndFixes: [],
   importantEvents: [],
   filesChanged: ["file.ts"],
   verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },

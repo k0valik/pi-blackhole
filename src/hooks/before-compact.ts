@@ -1096,6 +1096,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         fileIndex: checkpointFileIndex,
         files: { mode: "replace" },
         maxSummaryTokens: checkpointSectionBudget,
+        restoreRecentFiles: omRuntime.config.restoreRecentFiles,
+        firstKeptEntryId,
         ...(agentSummaryText ? { agentSummary: agentSummaryText } : {}),
       });
     const withFallback = (summary: string | undefined): string | undefined => {
@@ -1149,6 +1151,8 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             maxSegmentTokens: appendSegmentBudget,
             maxOverlayTokens: appendOverlayBudget,
             throughCheckpointSequence: appendThroughCheckpointSequence,
+            restoreRecentFiles: omRuntime.config.restoreRecentFiles,
+            firstKeptEntryId,
             ...(agentSummaryText ? { agentSummary: agentSummaryText } : {}),
           })
         : undefined;

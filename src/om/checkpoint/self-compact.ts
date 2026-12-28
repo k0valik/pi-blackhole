@@ -75,6 +75,12 @@ export const SelfCompactSchema = Type.Object({
           description: "Rejected approaches and why, so they are not retried.",
         }),
       ),
+      failuresAndFixes: Type.Optional(
+        Type.Array(Type.String(), {
+          description:
+            "Only non-obvious errors/failures and the fix or prevention rule that changes future behavior.",
+        }),
+      ),
       importantEvents: OptionalStringArray,
       filesChanged: Type.Optional(
         Type.Array(Type.String(), {
@@ -121,6 +127,9 @@ function normalizeDeltaPatch(value: SelfCompactParams["delta"]): CheckpointDelta
   if (value.decisions !== undefined) patch.decisions = normalizeStringArray(value.decisions);
   if (value.rejectedApproaches !== undefined) {
     patch.rejectedApproaches = normalizeStringArray(value.rejectedApproaches);
+  }
+  if (value.failuresAndFixes !== undefined) {
+    patch.failuresAndFixes = normalizeStringArray(value.failuresAndFixes);
   }
   if (value.importantEvents !== undefined) {
     patch.importantEvents = normalizeStringArray(value.importantEvents);
@@ -199,6 +208,7 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
       "Use self_compact when the context is well past halfway to compaction or a compaction preparation notice asks you to prepare. Write a handoff to your future self: prioritize ordered next steps, blockers, active constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
       "Use state.supersededConstraints for exact prior constraints explicitly revoked or replaced so stale restrictions do not survive.",
       "Keep completed to durable milestones only (never tool reading/search progress), do not paraphrase already-listed constraints, and reflect any unresolved question that affects continuation in blocked or nextActions.",
+      "Record only non-obvious failures and fixes that change future behavior; omit routine tool/command mistakes.",
       "Do not call self_compact in parallel with other unfinished tool calls.",
     ],
     parameters: SelfCompactSchema,

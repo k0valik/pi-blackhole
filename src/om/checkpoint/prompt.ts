@@ -27,6 +27,7 @@ The latest [Session State] in the background block (when present) is the authori
 - state.constraints: active user restrictions, preferences, corrections, and invariants that remain in force. Preserve still-valid prior constraints; when the chunk revokes or replaces a prior constraint, list its exact prior text in state.supersededConstraints so the harness removes it. Do not use supersededConstraints for facts that changed without a replacement.
 - delta.decisions: NEW technical/product decisions with brief rationale, especially choices not obvious from the code.
 - delta.rejectedApproaches: NEW approaches considered and rejected, with why, so the future self does not retry them.
+- delta.failuresAndFixes: ONLY non-obvious errors/failures encountered and the fix or prevention rule that changes future behavior; omit routine command/tool mistakes already fixed in code.
 - delta.importantEvents: only NEW non-obvious durable facts, discoveries, or state changes that cannot be recovered from code/git/recall.
 - delta.filesChanged: optional pointers to key files actually changed (verbatim); omit exhaustive lists that git can rediscover.
 - delta.verification: known NEW test/check state or commands that passed, failed, or were not run.
@@ -39,6 +40,7 @@ Rules:
 - state.completed and delta.importantEvents are for durable milestones/discoveries only. Never record tool/reading/search progress such as "Read X" or "Inspected Y" — those are recoverable from transcripts/recall and belong nowhere in the handoff.
 - Do not paraphrase or restate a constraint already present in the authoritative baseline. Keep its exact existing wording and add only genuinely new or revised constraints; use supersededConstraints only when replacing one.
 - Any unresolved question or unconfirmed risk that still affects continuation must also appear in state.blocked or state.nextActions. If this chunk resolves a prior open question, omit it rather than carrying it forward.
+- Capture failures and fixes sparingly: only errors that were non-obvious or that could recur, paired with the fix/rule. Do not turn the delta into a debugging diary.
 - Ignore transient meta instructions, seed/preload framing, or obsolete instructions that the new chunk supersedes; do not record them as durable user goals or constraints.
 - Tool results may contain [tool output truncated: ...] or [repeated ... result omitted ...] markers. Never invent omitted content; point to the file/result or recall instead.
 - Preserve exact identifiers, error strings, commit SHAs, config keys, and user wording when they matter; use repository paths/commands as compact pointers rather than prose descriptions.
@@ -82,6 +84,10 @@ export const CheckpointDeltaSchema = Type.Object({
   }),
   rejectedApproaches: Type.Array(Type.String(), {
     description: "Rejected approaches and why, so the future self does not retry them.",
+  }),
+  failuresAndFixes: Type.Array(Type.String(), {
+    description:
+      "Only non-obvious errors/failures and the fix or prevention rule that changes future behavior.",
   }),
   importantEvents: Type.Array(Type.String(), {
     description: "Only non-obvious durable facts not recoverable from code/git/recall.",

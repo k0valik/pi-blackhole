@@ -2,7 +2,7 @@
 
 docs/CONFIG.md is the authoritative source for configuration. Always check it first before relying on summaries from this file.
 
-**Active checkpointed branch config defaults:** `compactionSummaryMode: "append"`, `checkpointFractions: [0.35, 0.55]`, `observerGraceTimeoutMs: 30000`, `observerToolResultMaxChars: 10000`, `checkpointSummaryMaxTokens: 0` (derive 12% of effective threshold clamped to 1,500..40,000), `self_compact` eligible at 50%, preparation notice at 75%, hard-threshold backstop at 100% even with `midRunCompaction: "off"`. Committed observer checkpoints while the agent is active append a visible passive `blackhole-checkpoint` harness/environment context message (`display: true`, `triggerTurn: false`); it is never delivered after settle and never triggers a turn.
+**Active checkpointed branch config defaults:** `compactionSummaryMode: "append"`, `checkpointFractions: [0.35, 0.55]`, `observerGraceTimeoutMs: 30000`, `observerToolResultMaxChars: 10000`, `checkpointSummaryMaxTokens: 0` (derive 12% of effective threshold clamped to 1,500..40,000), `checkpointPassiveContext: false`, `restoreRecentFiles: false`, `self_compact` eligible at 50%, preparation notice at 75%, hard-threshold backstop at 100% even with `midRunCompaction: "off"`. TUI saved-checkpoint notifications fire; the model-visible `blackhole-checkpoint` passive context is opt-in via `checkpointPassiveContext` (`display: true`, `triggerTurn: false`; never delivered after settle and never triggers a turn). Compacted summaries render `[Latest User Request]` and `[Verification]` deterministically; opt-in `restoreRecentFiles` adds bounded cached excerpts from recent successful reads without filesystem access.
 
 pi-blackhole is a Pi extension that replaces Pi's costly LLM-based compaction with a fast, deterministic algorithm — and adds a durable memory layer that survives across compactions. On the active `feat/checkpointed-compaction` branch, a budgeted checkpoint observer maintains a rolling canonical session-state snapshot plus bounded deltas in branch entries, the main agent can submit a handoff with `self_compact`, and `/blackhole` compacts with existing checkpoints or deterministic VCC fallback. The dormant legacy observer/reflector/dropper runtime and pending writers were removed; historical ledger/pending files remain readable for compatibility.
 
@@ -286,6 +286,8 @@ Based on interview answers, build the config object. Write it to:
   "observerGraceTimeoutMs": 30000,    // wait for active observer before compacting; 0 cancels immediately
   "observerToolResultMaxChars": 10000, // observer tool results above this keep leading/trailing ~20% (0 disables)
   "checkpointSummaryMaxTokens": 0,    // rendered summary cap; 0 derives 12% of threshold clamped 1500..40000
+  "checkpointPassiveContext": false,  // opt-in model-visible blackhole-checkpoint context (TUI notifications stay on)
+  "restoreRecentFiles": false,        // opt-in cached excerpts from recent successful reads (no filesystem reads)
   "retainedToolOutputMaxTokens": 20000, // 0 = disabled
   "recallResponseMaxChars": 48000,      // recall response cap in chars (~12k tokens); 0 = unbounded
   "compactAfterPreset": "default", // auto-compaction threshold curve: fires at floor(window × ratio), 0.90 @ 32k → 0.40 @ 1M. No numeric threshold key is needed out of the box
@@ -482,6 +484,7 @@ These affect behavior but aren't user-configurable. Useful for diagnosis:
 | Retained tail budget | 25% of threshold | `core/tail-retention.ts` | Provider-visible raw tail cap after deterministic projection |
 | Tool-call argument trim | 2,000 tokens | `core/tail-retention.ts` | Arguments above this are middle-truncated in the retained tail |
 | Observer tool-result digest | 10,000 chars (configurable) | `om/checkpoint/observer.ts` | Default large-tool-result threshold; `observerToolResultMaxChars` |
+| Recent working-set excerpts | off by default; 3 files / 1,200 tokens each / 3,600 total | `om/checkpoint/working-set.ts` | Opt-in cached read-result excerpts; never reads the filesystem |
 
 ### `_notes` and `_comment` fields
 

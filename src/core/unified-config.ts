@@ -171,6 +171,13 @@ export interface UnifiedConfig {
    *  threshold-relative budget (12% of effective threshold, clamped to
    *  1,500..40,000). Default 0. */
   checkpointSummaryMaxTokens: number;
+  /** Opt-in model-visible `blackhole-checkpoint` passive context after a
+   *  committed observer checkpoint. Default false: TUI notifications still
+   *  fire, but no custom message is injected into model context. */
+  checkpointPassiveContext: boolean;
+  /** Opt-in cached excerpts of recent successful `read` results in the
+   *  checkpoint overlay/replacement summary. Default false (paths only). */
+  restoreRecentFiles: boolean;
 
   /** How much recent transcript to keep visible after compaction.
    *  "pi-default" — use Pi's firstKeptEntryId (respects Pi's keepRecentTokens)
@@ -331,6 +338,8 @@ export const DEFAULTS: UnifiedConfig = {
   observerGraceTimeoutMs: 30_000,
   observerToolResultMaxChars: 10_000,
   checkpointSummaryMaxTokens: 0,
+  checkpointPassiveContext: false,
+  restoreRecentFiles: false,
 
   // The legacy fixed default (81000) is gone: the composed threshold uses the
   // built-in "default" preset curve when no numeric knob is configured
@@ -683,6 +692,9 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
   if (typeof raw.statusBar === "boolean") c.statusBar = raw.statusBar;
   if (typeof raw.showWorkerNotifications === "boolean")
     c.showWorkerNotifications = raw.showWorkerNotifications;
+  if (typeof raw.checkpointPassiveContext === "boolean")
+    c.checkpointPassiveContext = raw.checkpointPassiveContext;
+  if (typeof raw.restoreRecentFiles === "boolean") c.restoreRecentFiles = raw.restoreRecentFiles;
 
   // Numeric fields — use nonNegativeInt for keys where 0 is meaningful
   // (retainedToolOutputMaxTokens 0 = disabled)

@@ -100,6 +100,7 @@ const state = {
 const delta = {
   decisions: ["decision"],
   rejectedApproaches: [],
+  failuresAndFixes: [],
   importantEvents: [],
   filesChanged: ["file.ts"],
   verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },
@@ -115,7 +116,7 @@ describe("runCheckpointObserverPass", () => {
     expect(result).toMatchObject({ ok: false, skipped: true, reason: "no_new_content" });
   });
 
-  it("appends a validated observer checkpoint and a visible passive environment context", async () => {
+  it("appends a validated observer checkpoint without injecting passive context by default", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
     let seenPriorText: unknown = "unset";
@@ -144,6 +145,21 @@ describe("runCheckpointObserverPass", () => {
       state,
       delta,
     });
+    expect(messages).toHaveLength(0);
+  });
+
+  it("injects the passive environment context only when explicitly opted in", async () => {
+    const entries = [messageEntry("a"), messageEntry("b")];
+    const { pi, runtime, ctx, messages } = makeEnv(entries);
+    runtime.config.checkpointPassiveContext = true;
+    const runAgent = vi.fn(async (args: any) => ({
+      state,
+      delta,
+      sourceEntryIds: [args.allowedSourceEntryIds[0]],
+      complete: true,
+    }));
+    const result = await runCheckpointObserverPass(pi, runtime, ctx, undefined, { runAgent });
+    expect(result.ok).toBe(true);
     expect(messages).toHaveLength(1);
     expect(messages[0]!.message.customType).toBe("blackhole-checkpoint");
     expect(messages[0]!.message.display).toBe(true);
@@ -157,6 +173,7 @@ describe("runCheckpointObserverPass", () => {
   it("does not deliver environment context after the agent has settled", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
+    runtime.config.checkpointPassiveContext = true;
     ctx.isIdle = vi.fn(() => true);
     const runAgent = vi.fn(async (args: any) => ({
       state,
@@ -173,6 +190,7 @@ describe("runCheckpointObserverPass", () => {
   it("does not deliver environment context when run activity cannot be confirmed", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, appended, messages } = makeEnv(entries);
+    runtime.config.checkpointPassiveContext = true;
     ctx.isIdle = undefined;
     const runAgent = vi.fn(async (args: any) => ({
       state,
@@ -451,6 +469,7 @@ describe("runCheckpointObserverPass", () => {
   it("does not deliver environment context unless the checkpoint append succeeds", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const { pi, runtime, ctx, messages } = makeEnv(entries);
+    runtime.config.checkpointPassiveContext = true;
     pi.appendEntry = vi.fn(() => {
       throw new Error("append failed");
     });
