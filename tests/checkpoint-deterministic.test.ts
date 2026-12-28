@@ -57,21 +57,21 @@ describe("checkpoint deterministic appendix", () => {
       gitSnapshot,
     });
     expect(text).toContain(
-      "Recent commits:\nabc12345 feat: deterministic section\naaaa111 chore: older",
+      "Recent commits:\nabc12345 feat: deterministic section (#42)\naaaa111 chore: older",
     );
     expect(text).toContain("[Commits]\n- def5678: feat: only in session (#43)");
     expect(text).not.toContain("- abc1234: feat: deterministic section (#42)");
   });
 
   it("omits the VCC commits section when all commits are covered by Git", () => {
-    const vcc = "[Commits]\n- abc1234: feat: deterministic section";
+    const vcc = "[Commits]\n- abc1234: feat: deterministic section (#42)";
     const gitSnapshot =
       "Branch: dev\nHEAD: 9999999\nRecent commits:\nabc1234 feat: deterministic section";
     const text = buildDeterministicAppendix({
       vccSummary: vcc,
       gitSnapshot,
     });
-    expect(text).toContain("Recent commits:\nabc1234 feat: deterministic section");
+    expect(text).toContain("Recent commits:\nabc1234 feat: deterministic section (#42)");
     expect(text).not.toContain("[Commits]");
   });
 
@@ -84,7 +84,17 @@ describe("checkpoint deterministic appendix", () => {
       vccSummary: vcc,
       gitSnapshot,
     });
+    expect(text).toContain("Recent commits:\nabc1234 feat: deterministic section (#77)");
     expect(text).toContain("[Commits]\n- feat: unrelated");
     expect(text).not.toContain("- feat: deterministic section (#77)");
+  });
+
+  it("does not duplicate an anchor already present on the Git commit line", () => {
+    const vcc = "[Commits]\n- abc1234: feat: deterministic section (#42)";
+    const gitSnapshot = "Branch: dev\nRecent commits:\nabc1234 feat: deterministic section (#42)";
+    const text = buildDeterministicAppendix({ vccSummary: vcc, gitSnapshot });
+    expect(text).toContain("abc1234 feat: deterministic section (#42)");
+    expect(text).not.toContain("(#42) (#42)");
+    expect(text).not.toContain("[Commits]");
   });
 });

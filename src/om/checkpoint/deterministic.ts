@@ -66,70 +66,101 @@ export function loadGitSnapshot(cwd: string): string | undefined {
     : text;
 }
 
-function sectionFromVcc(
-  summary: string,
-  header: string,
-  transform?: (content: string) => string,
-): string {
+function sectionFromVcc(summary: string, header: string): string {
   const content = extractSection(summary, header);
-  const filtered = content && transform ? transform(content) : content;
-  return filtered ? `[${header}]\n${capSection(filtered, header)}` : "";
+  return content ? `[${header}]\n${capSection(content, header)}` : "";
 }
 
-function stripCommitSourceAnchor(subject: string): string {
-  return subject.replace(/\s+\(#\d+\)\s*$/, "").trim();
+interface ParsedVccCommit {
+  hash?: string;
+  subject: string;
+  anchor?: string;
 }
 
-function gitRecentCommitIndex(gitState: string | undefined): {
-  hashes: string[];
-  subjects: Set<string>;
-} {
-  const hashes: string[] = [];
-  const subjects = new Set<string>();
-  if (!gitState) return { hashes, subjects };
-  const lines = gitState.split("\n");
-  const headerIndex = lines.findIndex((line) => line.trim() === "Recent commits:");
-  if (headerIndex < 0) return { hashes, subjects };
-  for (const raw of lines.slice(headerIndex + 1)) {
-    const line = raw.trim();
-    const match = /^([0-9a-f]{7,40})\s+(.+)$/i.exec(line);
-    if (!match) continue;
-    hashes.push(match[1]!.toLowerCase());
-    subjects.add(match[2]!.trim());
-  }
-  return { hashes, subjects };
+function splitTrailingRecallAnchor(text: string): { subject: string; anchor?: string } {
+  const match = /\s+\(#(\d+)\)\s*$/.exec(text);
+  if (!match) return { subject: text.trim() };
+  const subject = text.slice(0, match.index).trim();
+  if (!subject) return { subject: text.trim() };
+  return { subject, anchor: `#${match[1]}` };
 }
 
-function vccCommitIdentity(line: string): { hash?: string; subject?: string } | undefined {
+function vccCommitIdentity(line: string): ParsedVccCommit | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   const stripped = trimmed.replace(/^[-*]\s+/, "").trim();
   if (!stripped) return undefined;
   const hashMatch = /^([0-9a-f]{7,40})(?::\s*|\s+)(.+)$/i.exec(stripped);
-  if (hashMatch) {
-    return {
-      hash: hashMatch[1]!.toLowerCase(),
-      subject: stripCommitSourceAnchor(hashMatch[2]!),
-    };
-  }
-  return { subject: stripCommitSourceAnchor(stripped) };
+  const payload = hashMatch ? hashMatch[2]! : stripped;
+  const parsed = splitTrailingRecallAnchor(payload);
+  return {
+    ...(hashMatch ? { hash: hashMatch[1]!.toLowerCase() } : {}),
+    subject: parsed.subject,
+    ...(parsed.anchor ? { anchor: parsed.anchor } : {}),
+  };
 }
 
-function filterDuplicateCommits(content: string, gitState: string | undefined): string {
-  const recent = gitRecentCommitIndex(gitState);
-  if (recent.hashes.length === 0 && recent.subjects.size === 0) return content;
-  const kept = content.split("\n").filter((line) => {
-    const identity = vccCommitIdentity(line);
-    if (!identity) return true;
-    if (identity.hash) {
-      const candidate = identity.hash;
-      return !recent.hashes.some(
-        (hash) => hash.startsWith(candidate) || candidate.startsWith(hash),
-      );
+interface RecentCommitEntry {
+  hash: string;
+  subject: string;
+  lineIndex: number;
+  line: string;
+}
+
+function recentCommitEntries(lines: string[], headerIndex: number): RecentCommitEntry[] {
+  const entries: RecentCommitEntry[] = [];
+  for (let lineIndex = headerIndex + 1; lineIndex < lines.length; lineIndex++) {
+    const line = lines[lineIndex]!;
+    const match = /^([0-9a-f]{7,40})\s+(.+)$/i.exec(line.trim());
+    if (!match) continue;
+    entries.push({
+      hash: match[1]!.toLowerCase(),
+      subject: match[2]!.trim(),
+      lineIndex,
+      line,
+    });
+  }
+  return entries;
+}
+
+function mergeCommitsIntoGitState(
+  gitState: string,
+  vccContent: string,
+): { gitState: string; remaining: string } {
+  const lines = gitState.split("\n");
+  const headerIndex = lines.findIndex((line) => line.trim() === "Recent commits:");
+  if (headerIndex < 0) return { gitState, remaining: vccContent };
+  const recent = recentCommitEntries(lines, headerIndex);
+  if (recent.length === 0) return { gitState, remaining: vccContent };
+
+  const anchorsByLine = new Map<number, string[]>();
+  const kept: string[] = [];
+  for (const line of vccContent.split("\n")) {
+    const parsed = vccCommitIdentity(line);
+    if (!parsed) {
+      kept.push(line);
+      continue;
     }
-    return !identity.subject || !recent.subjects.has(identity.subject);
-  });
-  return kept.join("\n").trim();
+    const match = recent.find((entry) =>
+      parsed.hash
+        ? entry.hash.startsWith(parsed.hash) || parsed.hash.startsWith(entry.hash)
+        : entry.subject === parsed.subject,
+    );
+    if (!match) {
+      kept.push(line);
+      continue;
+    }
+    if (parsed.anchor && !match.line.includes(`(${parsed.anchor})`)) {
+      const anchors = anchorsByLine.get(match.lineIndex) ?? [];
+      if (!anchors.includes(parsed.anchor)) anchors.push(parsed.anchor);
+      anchorsByLine.set(match.lineIndex, anchors);
+    }
+  }
+  for (const [lineIndex, anchors] of anchorsByLine) {
+    if (anchors.length === 0) continue;
+    lines[lineIndex] = `${lines[lineIndex]} ${anchors.map((anchor) => `(${anchor})`).join(" ")}`;
+  }
+  return { gitState: lines.join("\n"), remaining: kept.join("\n").trim() };
 }
 
 /**
@@ -143,6 +174,7 @@ export interface DeterministicAppendixOptions {
   gitSnapshot?: string;
   gitTags?: ReadonlyMap<string, string>;
   entries?: Entry[];
+  indexByEntryId?: ReadonlyMap<string, number>;
   fileIndex?: DeterministicFileIndex;
   fileMode?: "replace" | "append";
   previousFilePaths?: readonly string[];
@@ -156,7 +188,20 @@ export function buildDeterministicAppendix(input: DeterministicAppendixOptions):
   const parts: string[] = [];
   parts.push(`Timestamp: ${nowTimestamp()}`);
   if (input.cwd) parts.push(`Working directory: ${capSection(input.cwd, "Working directory")}`);
-  const gitState = input.gitSnapshot ?? (input.cwd ? loadGitSnapshot(input.cwd) : undefined);
+  let gitState = input.gitSnapshot ?? (input.cwd ? loadGitSnapshot(input.cwd) : undefined);
+  let remainingVccCommits = "";
+  if (input.vccSummary) {
+    const rawCommits = extractSection(input.vccSummary, "Commits");
+    if (rawCommits) {
+      if (gitState) {
+        const merged = mergeCommitsIntoGitState(gitState, rawCommits);
+        gitState = merged.gitState;
+        remainingVccCommits = merged.remaining;
+      } else {
+        remainingVccCommits = rawCommits;
+      }
+    }
+  }
   if (gitState) parts.push(`Git:\n${capSection(gitState, "Git")}`);
 
   const hasFileInput = input.fileIndex !== undefined || (input.entries?.length ?? 0) > 0;
@@ -166,6 +211,7 @@ export function buildDeterministicAppendix(input: DeterministicAppendixOptions):
         index: input.fileIndex,
         cwd: input.cwd,
         gitTags: input.gitTags ?? (input.cwd ? loadGitFileTags(input.cwd) : undefined),
+        indexByEntryId: input.indexByEntryId,
         maxFiles: input.fileMax,
         maxPinned: input.fileMaxPinned,
         maxAnchors: input.fileMaxAnchors,
@@ -182,11 +228,8 @@ export function buildDeterministicAppendix(input: DeterministicAppendixOptions):
     const files = sectionFromVcc(input.vccSummary, "Files And Changes");
     if (files) parts.push(files);
   }
-  if (input.vccSummary) {
-    const commits = sectionFromVcc(input.vccSummary, "Commits", (content) =>
-      filterDuplicateCommits(content, gitState),
-    );
-    if (commits) parts.push(commits);
+  if (remainingVccCommits) {
+    parts.push(`[Commits]\n${capSection(remainingVccCommits, "Commits")}`);
   }
   return parts.length > 0 ? `[Deterministic State]\n${parts.join("\n\n")}` : "";
 }

@@ -29,9 +29,11 @@ export interface MemoryRenderContext extends SourceAnchorContext {
 const OM_INSTRUCTIONS_FULL = `Bracketed ids in reflections and observations connect to their source session entries. These are condensed memories from earlier in this session.
 When entries conflict, the most recent observation reflects the latest known state.
 Use \`recall\` with an id to retrieve original context, or \`#N:path\` drill-down to explore file content from referenced entries.
+\`#N\` anchors beside files and commits point to the entries that touched or committed them; recall those refs or search around them to see what prompted the change and what happened before and after.
 When exact source context is needed for precision or traceability, use the \`recall\` tool with the relevant observation or reflection id. This is especially useful when a reflection materially affects a decision or is too compressed to continue confidently.`;
 
 const OM_INSTRUCTIONS_BASIC = `Use \`recall\` with an id to retrieve original context, or \`#N:path\` drill-down to explore file content from referenced entries.
+\`#N\` anchors beside files and commits point to the entries that touched or committed them; recall those refs or search around them to see what prompted the change and what happened before and after.
 When entries conflict, the most recent entry reflects the latest known state.`;
 
 export const OM_FOOTER_FULL = `----\n${OM_INSTRUCTIONS_FULL}\n----`;

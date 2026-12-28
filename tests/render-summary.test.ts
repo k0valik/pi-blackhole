@@ -105,6 +105,8 @@ describe("renderSummary", () => {
     const { renderSummary } = await import("../src/om/ledger/render-summary.js");
     const result = renderSummary([], []);
     expect(result).toContain("Use `recall` with an id");
+    expect(result).toContain("`#N` anchors beside files and commits");
+    expect(result).toContain("search around them");
     expect(result).toContain("most recent entry");
     expect(result).not.toContain("## Reflections");
     expect(result).not.toContain("## Observations");
@@ -143,6 +145,7 @@ describe("renderSummary", () => {
     const ref = makeReflection("ref00000000aa");
     const result = renderSummary([ref], []);
     expect(result).toContain("Bracketed ids in reflections and observations");
+    expect(result).toContain("`#N` anchors beside files and commits");
     expect(result).toContain("## Reflections");
     expect(result).toContain("most recent observation");
   });

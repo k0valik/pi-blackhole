@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildGlobalIndexById } from "../src/core/global-indices.js";
 import type { Entry } from "../src/om/ledger/types.js";
 import {
   collectCheckpointFileIndex,
@@ -231,11 +232,23 @@ describe("checkpoint deterministic file index", () => {
     expect(section).not.toContain("/repo/src/a.ts");
   });
 
+  it("renders the latest four source anchors for each touched file", () => {
+    const entries = [...editFile("src/a.ts", 5)];
+    const indexByEntryId = buildGlobalIndexById(entries);
+    const index = collectCheckpointFileIndex({ entries, cwd: "/repo", indexByEntryId });
+    const selection = selectDeterministicFiles(index, { maxFiles: 20 });
+    const section = formatDeterministicFilesSection(selection);
+    expect(section).toContain("- src/a.ts #2 / #4 / #6 / #8");
+  });
+
   it("parses new rendered file sections and legacy VCC Files And Changes sections", () => {
     const entries = [...readFile("src/a.ts"), ...editFile("src/b.ts")];
-    const index = collectCheckpointFileIndex({ entries, cwd: "/repo" });
+    const indexByEntryId = buildGlobalIndexById(entries);
+    const index = collectCheckpointFileIndex({ entries, cwd: "/repo", indexByEntryId });
     const selection = selectDeterministicFiles(index, { maxFiles: 20 });
     const rendered = formatDeterministicFilesSection(selection);
+    expect(rendered).toContain("- src/a.ts #0");
+    expect(rendered).toContain("- src/b.ts #2");
     expect(new Set(parseSummaryFilePaths(rendered))).toEqual(new Set(["src/a.ts", "src/b.ts"]));
 
     const legacy = [

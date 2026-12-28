@@ -1050,6 +1050,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           entries: checkpointEntries,
           cwd: checkpointCwd,
           gitTags,
+          indexByEntryId: globalIndexById,
         })
       : undefined;
     const checkpointSummaryMaxTokens = checkpointSummaryBudgetTokens({

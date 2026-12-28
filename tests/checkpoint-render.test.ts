@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { buildGlobalIndexById } from "../src/core/global-indices.js";
 import {
   MAX_COLLAPSED_SKELETONS,
+  renderAppendCompactionParts,
   renderCheckpointCompactionSummary,
   renderCompactionIndicator,
   renderCanonicalState,
@@ -129,6 +131,16 @@ describe("checkpoint summary rendering", () => {
       gitSnapshot: "Branch: dev\nHEAD: abc1234\nWorking tree: clean",
     })!;
     expect(text).toContain("Compaction: #1 in session (first)");
+    expect(text).toContain("[Checkpoint Timeline]");
+    expect(text.indexOf("[Checkpoint Timeline]")).toBeLessThan(text.indexOf("[Session State]"));
+    const timeline = text.slice(
+      text.indexOf("[Checkpoint Timeline]"),
+      text.indexOf("[Session State]"),
+    );
+    expect(timeline).toContain(`[record ${first.id}]`);
+    expect(timeline).toContain(`[record ${second.id}]`);
+    expect(timeline).toContain("#1 observer @ a..a");
+    expect(timeline).toContain("#2 observer @ a..b");
     expect(text).toContain("[Session State]");
     expect(text).toContain("Objective: ship feature 2");
     expect(text).toContain("Current state: step 2 complete");
@@ -141,8 +153,12 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("supersede conflicting older deltas");
     expect(text).toContain("Checkpoint 1 (observer)");
     expect(text).toContain("Checkpoint 2 (observer)");
-    expect(text).not.toContain(`[record ${first.id}]`);
-    expect(text).not.toContain(`[record ${second.id}]`);
+    const history = text.slice(
+      text.indexOf("[Checkpoint History]"),
+      text.indexOf("[Deterministic State]"),
+    );
+    expect(history).not.toContain(`[record ${first.id}]`);
+    expect(history).not.toContain(`[record ${second.id}]`);
     expect(text).toContain("Decisions");
     expect(text).toContain("decision 1 with rationale");
     // File pointers are owned by the deterministic appendix, not repeated in
@@ -212,6 +228,41 @@ describe("checkpoint summary rendering", () => {
     expect(text).not.toContain("### Checkpoint 1 (observer)");
   });
 
+  it("keeps a compact checkpoint timeline at the top even when many checkpoints exist", () => {
+    const records: CheckpointRecord[] = [];
+    const branch: Entry[] = [];
+    for (let i = 1; i <= 12; i++) {
+      const msg = messageEntry(`m${i}`, `payload ${i}`);
+      branch.push(msg);
+      records.push(makeRecord([...branch], i, msg.id));
+      branch.push(checkpointEntry(records[records.length - 1]!));
+    }
+    const text = renderCheckpointCompactionSummary({ entries: branch, historyBudgetTokens: 300 })!;
+    const timeline = text.slice(
+      text.indexOf("[Checkpoint Timeline]"),
+      text.indexOf("[Session State]"),
+    );
+    expect(timeline).toContain("Checkpoints #1–#4");
+    expect(timeline).toContain(records[0]!.id);
+    expect(timeline).toContain(records[3]!.id);
+    expect(timeline).toContain(`#12 observer`);
+    expect(timeline).toContain(`[record ${records[11]!.id}]`);
+    const lines = timeline.split("\n").filter((line) => line.startsWith("- "));
+    expect(lines).toHaveLength(9);
+  });
+
+  it("includes the checkpoint timeline in the append-mode bottom overlay", () => {
+    const a = messageEntry("a");
+    const first = makeRecord([a], 1, "a");
+    const branch: Entry[] = [a, checkpointEntry(first)];
+    const parts = renderAppendCompactionParts({ entries: branch, throughCheckpointSequence: 0 })!;
+    expect(parts.overlaySummary).toContain("[Checkpoint Timeline]");
+    expect(parts.overlaySummary.indexOf("[Checkpoint Timeline]")).toBeLessThan(
+      parts.overlaySummary.indexOf("[Session State]"),
+    );
+    expect(parts.overlaySummary).toContain(`[record ${first.id}]`);
+  });
+
   it("renders deterministic hot/pinned files and skips VCC file duplication when branch tool entries exist", () => {
     const a = messageEntry("a");
     const b = messageEntry("b");
@@ -261,6 +312,45 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("docs/plan.md [anchor]");
     expect(text).not.toContain("[Files And Changes]");
     expect(text).toContain("[Commits]");
+  });
+
+  it("renders file anchors using the session-global entry index", () => {
+    const a = messageEntry("a");
+    const toolEntries = toolPair("edit", "src/hot.ts");
+    const entries: Entry[] = [a, ...toolEntries];
+    const record = makeObserverCheckpoint({
+      entries,
+      coverage: {
+        coversFromId: a.id,
+        coversUpToId: toolEntries.at(-1)!.id,
+        sourceEntryIds: entries.map((entry) => entry.id),
+      },
+      state: {
+        objective: "edit src/hot.ts",
+        currentState: "edit done",
+        completed: [],
+        inProgress: [],
+        blocked: [],
+        nextActions: ["verify edit"],
+        constraints: [],
+      },
+      delta: normalizeCheckpointDelta({
+        decisions: [],
+        rejectedApproaches: [],
+        importantEvents: [],
+        filesChanged: ["src/hot.ts"],
+        verification: { testsPassed: [], testsFailed: [], testsNotRun: [] },
+        openQuestions: [],
+      }),
+    });
+    const indexByEntryId = buildGlobalIndexById(entries);
+    const text = renderCheckpointCompactionSummary({
+      entries: [...entries, checkpointEntry(record)],
+      indexByEntryId,
+      cwd: "/repo",
+      gitTags: new Map(),
+    })!;
+    expect(text).toContain("src/hot.ts [pinned] #1");
   });
 
   it("renders observer background state with all previous checkpoint deltas and clear separation", () => {

@@ -19,6 +19,7 @@ import { renderRecentWorkingSetSection, RESTORE_RECENT_FILES_TOTAL_TOKENS } from
 
 export const DEFAULT_HISTORY_BUDGET_TOKENS = 6_000;
 export const MAX_COLLAPSED_SKELETONS = 8;
+export const MAX_TIMELINE_CHECKPOINTS = 8;
 const MAX_COLLAPSED_HIGHLIGHT_CHARS = 600;
 
 export interface CheckpointRenderContext {
@@ -245,6 +246,41 @@ function listCheckpointRecordIds(ids: readonly string[]): string {
   return [...ids.slice(0, half), "…", ...ids.slice(-half)].join(", ");
 }
 
+function timelineCoverage(record: CheckpointRecord, context?: CheckpointRenderContext): string {
+  return anchorFor(record, context) || `${record.coversFromId}..${record.coversUpToId}`;
+}
+
+/** Compact top-of-summary checkpoint timeline for recall orientation. */
+function renderCheckpointTimeline(
+  records: readonly StoredCheckpoint[],
+  context?: CheckpointRenderContext,
+): string {
+  if (records.length === 0) return "";
+  const lines = ["[Checkpoint Timeline]"];
+  const overflowCount = Math.max(0, records.length - MAX_TIMELINE_CHECKPOINTS);
+  if (overflowCount > 0) {
+    const older = records.slice(0, overflowCount);
+    const first = older[0]!.record;
+    const last = older[older.length - 1]!.record;
+    const firstRange = anchorFor(first, context);
+    const lastRange = anchorFor(last, context);
+    const coverage =
+      firstRange && lastRange
+        ? `${firstRange} .. ${lastRange}`
+        : `${first.coversFromId}..${last.coversUpToId}`;
+    lines.push(
+      `- Checkpoints #${first.sequence}–#${last.sequence} (${older.length} earlier) @ ${coverage}; ` +
+        `records: ${listCheckpointRecordIds(older.map((item) => item.record.id))}`,
+    );
+  }
+  for (const item of records.slice(overflowCount)) {
+    const record = item.record;
+    lines.push(
+      `- #${record.sequence} ${record.source} @ ${timelineCoverage(record, context)} [record ${record.id}]`,
+    );
+  }
+  return lines.join("\n");
+}
 function renderFullDeltaLines(record: CheckpointRecord): string[] {
   const delta = record.delta;
   const lines: string[] = [];
@@ -607,6 +643,7 @@ export function renderCheckpointCompactionSummary(
     : undefined;
   const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
+    renderCheckpointTimeline(records, context),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
     renderLatestUserRequestSection(input.entries),
     renderVerificationSection(records),
@@ -623,6 +660,7 @@ export function renderCheckpointCompactionSummary(
     gitSnapshot: input.gitSnapshot,
     gitTags: input.gitTags,
     entries: input.entries,
+    indexByEntryId: input.indexByEntryId,
     fileIndex: input.fileIndex,
     fileMode: files.mode,
     previousFilePaths,
@@ -752,6 +790,10 @@ function renderAppendOverlayContent(
   records: readonly StoredCheckpoint[],
   maxOverlayTokens: number | undefined,
 ): string {
+  const context: CheckpointRenderContext = {
+    indexByEntryId: input.indexByEntryId,
+    lineageEntryIds: input.lineageEntryIds,
+  };
   const latest = records.at(-1)!;
   const files = input.files ?? {};
   const agentBudget =
@@ -763,6 +805,7 @@ function renderAppendOverlayContent(
     : undefined;
   const bodySections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
+    renderCheckpointTimeline(records, context),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
     renderLatestUserRequestSection(input.entries),
     renderVerificationSection(records),
@@ -778,6 +821,7 @@ function renderAppendOverlayContent(
     gitSnapshot: input.gitSnapshot,
     gitTags: input.gitTags,
     entries: input.entries,
+    indexByEntryId: input.indexByEntryId,
     fileIndex: input.fileIndex,
     // The deterministic file index is rendered once in the bottom overlay,
     // never frozen into immutable segments or filtered as append increments.

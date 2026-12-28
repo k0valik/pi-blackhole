@@ -36,7 +36,11 @@ export interface FilesTouchedEntry {
   /** Monotonic touch order (first/last event), independent of wall-clock timestamps. */
   firstSeen: number;
   lastSeen: number;
+  /** Latest session-global entry indices that touched this file, oldest first. */
+  sourceIndices: number[];
 }
+
+const MAX_SOURCE_INDICES_PER_FILE = 4;
 
 function emptyTouchCounts(): FileTouchCounts {
   return { read: 0, write: 0, edit: 0, move: 0, delete: 0 };
@@ -57,6 +61,7 @@ type TrackedTouchRecord = {
   operation: FileTouchOperation;
   timestamp: number;
   order: number;
+  sourceIndex?: number;
 };
 
 type ParsedRootPrefixedPath = {
@@ -1291,13 +1296,19 @@ const NOOP_EDIT_RE =
  *
  * `cwd` enables merging of relative and absolute references to the same file.
  */
-export function collectFilesTouched(messages: Message[], cwd?: string | null): FilesTouchedEntry[] {
-  const toolCalls = new Map<string, FileTrackingAction[]>();
+export function collectFilesTouched(
+  messages: Message[],
+  cwd?: string | null,
+  sourceIndices?: readonly (number | undefined)[],
+): FilesTouchedEntry[] {
+  const toolCalls = new Map<string, { actions: FileTrackingAction[]; sourceIndex?: number }>();
 
-  for (const msg of messages) {
-    if (msg.role !== "assistant" || !Array.isArray(msg.content)) {
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+    const msg = messages[messageIndex];
+    if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) {
       continue;
     }
+    const messageSourceIndex = sourceIndices?.[messageIndex];
 
     for (const block of msg.content) {
       if (typeof block !== "object" || (block as { type?: unknown }).type !== "toolCall") {
@@ -1320,7 +1331,10 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
 
       const actions = getTrackedToolActions(toolName, argObject);
       if (actions.length > 0) {
-        toolCalls.set(toolCallId, actions);
+        toolCalls.set(toolCallId, {
+          actions,
+          ...(messageSourceIndex !== undefined ? { sourceIndex: messageSourceIndex } : {}),
+        });
       }
     }
   }
@@ -1333,6 +1347,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
     actions: FileTrackingAction[] | undefined,
     timestamp: number,
     skipEdit = false,
+    sourceIndex?: number,
   ): void => {
     if (!actions || actions.length === 0) return;
     for (const action of actions) {
@@ -1340,7 +1355,13 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
         eventOrder += 1;
         moves.push({ from: action.from, to: action.to, order: eventOrder });
         eventOrder += 1;
-        touches.push({ path: action.to, operation: "move", timestamp, order: eventOrder });
+        touches.push({
+          path: action.to,
+          operation: "move",
+          timestamp,
+          order: eventOrder,
+          ...(sourceIndex !== undefined ? { sourceIndex } : {}),
+        });
         continue;
       }
       if (skipEdit && action.operation === "edit") continue;
@@ -1350,11 +1371,15 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
         operation: action.operation,
         timestamp,
         order: eventOrder,
+        ...(sourceIndex !== undefined ? { sourceIndex } : {}),
       });
     }
   };
 
-  for (const msg of messages) {
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+    const msg = messages[messageIndex];
+    if (!msg) continue;
+    const messageSourceIndex = sourceIndices?.[messageIndex];
     // bashExecution is a pi session role not present in pi-ai's Message union —
     // widen the role check so TS doesn't narrow it away.
     const role = (msg as { role?: string }).role;
@@ -1363,7 +1388,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       const command = typeof bashMsg.command === "string" ? bashMsg.command : "";
       const actions = parseBashActions(command);
       const timestamp = typeof bashMsg.timestamp === "number" ? bashMsg.timestamp : 0;
-      pushActions(actions, timestamp);
+      pushActions(actions, timestamp, false, messageSourceIndex);
       continue;
     }
 
@@ -1385,7 +1410,12 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
         if (call?.status === "error" || typeof call?.name !== "string") continue;
         const args = call.arguments;
         if (!args || typeof args !== "object" || Array.isArray(args)) continue;
-        pushActions(getTrackedToolActions(call.name, args as Record<string, unknown>), timestamp);
+        pushActions(
+          getTrackedToolActions(call.name, args as Record<string, unknown>),
+          timestamp,
+          false,
+          messageSourceIndex,
+        );
       }
     }
 
@@ -1398,7 +1428,9 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       continue;
     }
 
-    let actions = toolCalls.get(toolCallId);
+    const toolCall = toolCalls.get(toolCallId);
+    let actions = toolCall?.actions;
+    let touchSourceIndex = toolCall?.sourceIndex ?? messageSourceIndex;
     let isNoOpEdit = false;
 
     // Only materialize tool-result content for mutating results that need
@@ -1416,12 +1448,13 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       const toolResultText = extractTextFromContent(msg.content);
       actions = extractTouchActionsFromResultText(toolResultMsg.toolName, toolResultText);
       isNoOpEdit = isNoOpEdit || NOOP_EDIT_RE.test(toolResultText);
+      touchSourceIndex = messageSourceIndex;
     }
     if (!actions || actions.length === 0) {
       continue;
     }
 
-    pushActions(actions, timestamp, isNoOpEdit);
+    pushActions(actions, timestamp, isNoOpEdit, touchSourceIndex);
   }
 
   const currentRoot = getCurrentRootInfo(cwd);
@@ -1450,9 +1483,18 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       firstSeen: number;
       lastSeen: number;
       lastOperation: FileTouchOperation;
+      sourceIndices: number[];
     }
   >();
   let order = 0;
+  const addSourceIndex = (existing: { sourceIndices: number[] }, sourceIndex?: number): void => {
+    if (sourceIndex === undefined) return;
+    if (existing.sourceIndices[existing.sourceIndices.length - 1] === sourceIndex) return;
+    existing.sourceIndices.push(sourceIndex);
+    if (existing.sourceIndices.length > MAX_SOURCE_INDICES_PER_FILE) {
+      existing.sourceIndices.shift();
+    }
+  };
   for (const touch of touches) {
     const normalizedPath = normalizeTrackedPath(
       touch.path,
@@ -1474,11 +1516,14 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       existing.lastTimestamp = Math.max(existing.lastTimestamp, touch.timestamp);
       existing.lastSeen = order;
       existing.lastOperation = touch.operation;
+      addSourceIndex(existing, touch.sourceIndex);
       continue;
     }
 
     const counts = emptyTouchCounts();
     counts[touch.operation] = 1;
+    const sourceIndicesForFile: number[] = [];
+    addSourceIndex({ sourceIndices: sourceIndicesForFile }, touch.sourceIndex);
     merged.set(canonicalPath, {
       operations: new Set([touch.operation]),
       counts,
@@ -1487,6 +1532,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
       firstSeen: order,
       lastSeen: order,
       lastOperation: touch.operation,
+      sourceIndices: sourceIndicesForFile,
     });
   }
 
@@ -1502,6 +1548,7 @@ export function collectFilesTouched(messages: Message[], cwd?: string | null): F
         lastTimestamp: value.lastTimestamp,
         firstSeen: value.firstSeen,
         lastSeen: value.lastSeen,
+        sourceIndices: value.sourceIndices,
       };
     })
     .sort(

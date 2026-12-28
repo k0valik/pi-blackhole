@@ -48,6 +48,8 @@ export interface BuildDeterministicFileIndexInput {
   entries: Entry[];
   cwd?: string;
   gitTags?: ReadonlyMap<string, string>;
+  /** Session-global `#N` index per session entry id. */
+  indexByEntryId?: ReadonlyMap<string, number>;
 }
 
 export interface SelectDeterministicFileOptions {
@@ -109,13 +111,18 @@ function canonicalPath(value: string, cwd?: string): string {
   return normalizeKey(absolute);
 }
 
-function entriesToMessages(entries: Entry[]): Message[] {
+function entriesToMessages(
+  entries: Entry[],
+  indexByEntryId?: ReadonlyMap<string, number>,
+): { messages: Message[]; sourceIndices: Array<number | undefined> } {
   const messages: Message[] = [];
+  const sourceIndices: Array<number | undefined> = [];
   for (const entry of entries) {
     if (entry?.type !== "message" || !entry.message) continue;
     messages.push(entry.message as Message);
+    sourceIndices.push(indexByEntryId?.get(entry.id));
   }
-  return messages;
+  return { messages, sourceIndices };
 }
 
 function gitTagMap(
@@ -133,8 +140,8 @@ export function collectCheckpointFileIndex(
   input: BuildDeterministicFileIndexInput,
 ): DeterministicFileIndex {
   const cwd = input.cwd;
-  const messages = entriesToMessages(input.entries);
-  const touched = collectFilesTouched(messages, cwd);
+  const { messages, sourceIndices } = entriesToMessages(input.entries, input.indexByEntryId);
+  const touched = collectFilesTouched(messages, cwd, sourceIndices);
   const tags = gitTagMap(input.gitTags, cwd);
   const byPath = new Map<string, DeterministicFileActivity>();
   let maxSeenOrder = 0;
@@ -173,6 +180,7 @@ export function collectCheckpointFileIndex(
       lastTimestamp: 0,
       firstSeen: Number.POSITIVE_INFINITY,
       lastSeen: -1,
+      sourceIndices: [],
       dirtyTag,
       pinned: false,
       anchor: false,
@@ -387,7 +395,12 @@ export function formatDeterministicFilesSection(
       ...(file.anchor && !file.pinned ? ["anchor"] : []),
     ];
     const tagSuffix = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
-    lines.push(`- ${dirty}${file.displayPath}${tagSuffix}`);
+    const anchors = [...new Set(file.sourceIndices)]
+      .sort((a, b) => a - b)
+      .slice(-4)
+      .map((index) => `#${index}`);
+    const anchorSuffix = anchors.length > 0 ? ` ${anchors.join(" / ")}` : "";
+    lines.push(`- ${dirty}${file.displayPath}${tagSuffix}${anchorSuffix}`);
   }
   if (selection.omittedCount > 0) {
     lines.push(
@@ -408,6 +421,7 @@ export function renderDeterministicFiles(
       entries: input.entries ?? [],
       cwd: input.cwd,
       gitTags: input.gitTags,
+      indexByEntryId: input.indexByEntryId,
     });
   const selection = selectDeterministicFiles(index, {
     maxFiles: input.maxFiles,
@@ -450,6 +464,7 @@ function parseFilesSection(summary: string): string[] {
     if (!body.startsWith("- ")) continue;
     body = body.slice(2).trim();
     if (body.startsWith("* ")) body = body.slice(2).trim();
+    body = body.replace(/\s+#\d+(?:\s*\/\s*#\d+)*$/, "").trim();
     body = body.replace(/\s+\[(?:pinned|anchor)(?:,\s*(?:pinned|anchor))*\]$/, "").trim();
     addParsedPath(out, seen, body);
   }
