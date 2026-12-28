@@ -11,6 +11,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { RenderedEntry } from "./render-entries";
 import { textOf, extractToolCallArgsText, isContentBearing, clip } from "./content";
 import { estimateWordCount, hasCJK, isWordSegment, wordSegments } from "./segment.js";
+import { completesWithin, REGEX_MATCH_BUDGET_MS, REGEX_TERM_MAX_CHARS } from "./regex-budget.js";
 import type { RecallSource } from "./recall-refs.js";
 
 // Mirrors @earendil-works/pi-coding-agent's BashExecutionMessage (not re-exported from index)
@@ -569,6 +570,8 @@ export interface SearchResult {
   scanned: number;
   /** Distinct terms searched (empty for an empty query). */
   terms: string[];
+  /** Regex terms were too slow or too long and were searched as literal text. */
+  literalFallback?: boolean;
 }
 
 export interface SearchTuning {
@@ -576,7 +579,54 @@ export interface SearchTuning {
   cap?: number;
   /** Hits at these indices are returned but excluded from the relative-score floor. */
   floorExcludeIndices?: ReadonlySet<number>;
+  /** Search regex terms as literal text (an earlier search of the same query fell back). */
+  literalTerms?: boolean;
 }
+
+/** A term with neither a quantifier nor a group cannot backtrack enough to need the budget. */
+const REGEX_CAN_BACKTRACK = /[*+?{(]/;
+
+/**
+ * Dry-run every match the search below performs with its regex terms, on the
+ * same strings, within `REGEX_MATCH_BUDGET_MS`. False means at least one of them
+ * could stall the session thread.
+ */
+const regexTermsFitBudget = (
+  terms: string[],
+  regexTerms: string[],
+  docs: string[],
+  blocks: RecallBlock[][],
+  entries: RenderedEntry[],
+  messages: Message[],
+): boolean => {
+  if (regexTerms.some((term) => term.length > REGEX_TERM_MAX_CHARS)) return false;
+  if (!regexTerms.some((term) => REGEX_CAN_BACKTRACK.test(term))) return true;
+  return completesWithin(() => {
+    const patterns = regexTerms.map(compileTerm);
+    const anyTerm = snippetRegex(terms);
+    const testLines = (text: string): void => {
+      for (const line of text.split("\n")) anyTerm.test(line);
+    };
+    for (let i = 0; i < docs.length; i++) {
+      for (const pattern of patterns) {
+        termFreq(docs[i], pattern);
+        for (const block of blocks[i]) pattern.test(block.text);
+      }
+      for (const block of blocks[i]) testLines(block.text);
+      testLines(entries[i].summary);
+      const content = messages[i]?.content;
+      if (!Array.isArray(content)) continue;
+      for (const part of content) {
+        if (
+          part?.type === "toolCall" &&
+          isContentBearing(part.arguments as Record<string, unknown>)
+        ) {
+          testLines(extractToolCallText(part.arguments as Record<string, unknown>));
+        }
+      }
+    }
+  }, REGEX_MATCH_BUDGET_MS);
+};
 
 const BM25_RELATIVE_FLOOR = 0.2;
 const SEARCH_RESULT_CAP = 50;
@@ -625,8 +675,6 @@ export const searchEntriesDetailed = (
   const terms = filterStopwords(rawTerms);
   // Duplicate terms would inflate matchCount past the coverage denominator.
   const distinctTerms = [...new Map(terms.map((term) => [termIdentity(term), term])).values()];
-  const compiled = compileTerms(distinctTerms);
-  const snipRe = snippetRegex(distinctTerms);
 
   // Build all docs for BM25 context, and cache the recallable blocks per entry
   // so block-level coverage and priority drive the rerank.
@@ -641,6 +689,19 @@ export const searchEntriesDetailed = (
     const filePart = e.files?.join(" ") ?? "";
     docs.push(`${e.role} ${text} ${filePart}`);
   }
+
+  // A regex term that cannot finish within the match budget is searched as
+  // literal text instead of risking a session-wide stall.
+  const regexTerms = distinctTerms.filter((term) => REGEX_TERM_HINT.test(term));
+  const literalFallback =
+    regexTerms.length > 0 &&
+    (tuning?.literalTerms === true ||
+      !regexTermsFitBudget(distinctTerms, regexTerms, docs, blocksCache, entries, messages));
+  const searchTerms = literalFallback
+    ? distinctTerms.map((term) => (REGEX_TERM_HINT.test(term) ? escapeRegex(term) : term))
+    : distinctTerms;
+  const compiled = compileTerms(searchTerms);
+  const snipRe = snippetRegex(searchTerms);
 
   const ctx = buildBM25Context(docs, compiled);
   const effectiveTermCount = new Set(compiled.map((c) => termIdentity(c.term))).size;
@@ -690,7 +751,7 @@ export const searchEntriesDetailed = (
     const score = bm25Score(hay, compiled, ctx);
     const snippetText = bestBlock?.text ?? e.summary;
     const snip = lineSnippet(snippetText, snipRe);
-    const fileMatches = computeFileMatches(messages[i], distinctTerms);
+    const fileMatches = computeFileMatches(messages[i], searchTerms);
     const extra = fileMatches.length > 0 ? { fileMatches } : {};
     scored.push({
       hit: {
@@ -734,6 +795,7 @@ export const searchEntriesDetailed = (
       scanned,
     ),
     terms: distinctTerms,
+    ...(literalFallback ? { literalFallback } : {}),
   };
 };
 

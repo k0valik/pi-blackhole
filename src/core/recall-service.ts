@@ -630,6 +630,9 @@ function isRecallNoise(message: Message | undefined): boolean {
   return hasRecallCall && !hasText && !hasOtherCall;
 }
 
+const LITERAL_FALLBACK_NOTE =
+  "The pattern is too long, or too slow to match on this session; searched as literal text.";
+
 function searchPage(
   hits: SearchHit[],
   page: number,
@@ -790,6 +793,7 @@ async function globalSearch(
   fallback = false,
   drilldowns: ResolvedDrilldownBlock[] = [],
   scopeNotes: string[] = [],
+  literalTerms = false,
 ): Promise<string> {
   void byIndex;
   const result = searchEntriesDetailed(
@@ -799,6 +803,7 @@ async function globalSearch(
     {
       cap: Number.POSITIVE_INFINITY,
       ...(contextIndices ? { floorExcludeIndices: contextIndices } : {}),
+      literalTerms,
     },
     source === "file" ? "file" : undefined,
   );
@@ -819,14 +824,15 @@ async function globalSearch(
     return `Page ${page} is outside the available range 1-${totalPages} (${plural(hits.length, "match", "matches")}). Use a page between 1 and ${totalPages}.`;
   }
   if (hits.length === 0) {
+    const literalNote = result.literalFallback ? ` ${LITERAL_FALLBACK_NOTE}` : "";
     if (scope) {
       return source === "file"
-        ? `No matches within refs or in write/edit content for "${query}".`
-        : `No matches within refs or globally for "${query}".`;
+        ? `No matches within refs or in write/edit content for "${query}".${literalNote}`
+        : `No matches within refs or globally for "${query}".${literalNote}`;
     }
     return source === "file"
-      ? `No matches for "${query}" in write/edit content.`
-      : `No matches for "${query}" in session history.`;
+      ? `No matches for "${query}" in write/edit content.${literalNote}`
+      : `No matches for "${query}" in session history.${literalNote}`;
   }
   const pageHits = hits.slice((page - 1) * SEARCH_PAGE_SIZE, page * SEARCH_PAGE_SIZE);
   const header = [
@@ -846,6 +852,7 @@ async function globalSearch(
       contextHits.map((hit) => hit.index),
       "matches",
     ),
+    result.literalFallback ? LITERAL_FALLBACK_NOTE : "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -910,6 +917,7 @@ async function scopedSearch(
       true,
       drilldowns,
       [...refs.rangeNotes, contextOmittedNote(refs.contextOmitted, "refs")].filter(Boolean),
+      scopedResult.literalFallback === true,
     );
   }
 
@@ -957,6 +965,7 @@ async function scopedSearch(
       scopeNotes,
     ),
     contextOmittedNote(matchContextOmitted, "matches"),
+    scopedResult.literalFallback ? LITERAL_FALLBACK_NOTE : "",
   ]
     .filter(Boolean)
     .join("\n\n");
