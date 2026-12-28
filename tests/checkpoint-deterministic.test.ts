@@ -36,4 +36,55 @@ describe("checkpoint deterministic appendix", () => {
     expect(text).toContain("[Commits truncated]");
     expect(text.length).toBeLessThan(20_000);
   });
+
+  it("dedupes VCC commits already listed in Git recent commits", () => {
+    const vcc = [
+      "[Commits]",
+      "- abc1234: feat: deterministic section (#42)",
+      "- def5678: feat: only in session (#43)",
+    ].join("\n");
+    const gitSnapshot = [
+      "Branch: dev",
+      "HEAD: 9999999",
+      "Working tree: clean",
+      "Recent commits:",
+      "abc12345 feat: deterministic section",
+      "aaaa111 chore: older",
+    ].join("\n");
+    const text = buildDeterministicAppendix({
+      cwd: "/tmp/demo",
+      vccSummary: vcc,
+      gitSnapshot,
+    });
+    expect(text).toContain(
+      "Recent commits:\nabc12345 feat: deterministic section\naaaa111 chore: older",
+    );
+    expect(text).toContain("[Commits]\n- def5678: feat: only in session (#43)");
+    expect(text).not.toContain("- abc1234: feat: deterministic section (#42)");
+  });
+
+  it("omits the VCC commits section when all commits are covered by Git", () => {
+    const vcc = "[Commits]\n- abc1234: feat: deterministic section";
+    const gitSnapshot =
+      "Branch: dev\nHEAD: 9999999\nRecent commits:\nabc1234 feat: deterministic section";
+    const text = buildDeterministicAppendix({
+      vccSummary: vcc,
+      gitSnapshot,
+    });
+    expect(text).toContain("Recent commits:\nabc1234 feat: deterministic section");
+    expect(text).not.toContain("[Commits]");
+  });
+
+  it("dedupes hashless VCC commit lines by subject", () => {
+    const vcc = ["[Commits]", "- feat: deterministic section (#77)", "- feat: unrelated"].join(
+      "\n",
+    );
+    const gitSnapshot = "Branch: dev\nRecent commits:\nabc1234 feat: deterministic section";
+    const text = buildDeterministicAppendix({
+      vccSummary: vcc,
+      gitSnapshot,
+    });
+    expect(text).toContain("[Commits]\n- feat: unrelated");
+    expect(text).not.toContain("- feat: deterministic section (#77)");
+  });
 });

@@ -95,7 +95,7 @@ function renderCanonicalStateText(
       : emptyText;
   }
   lines.push(
-    "Handoff: Continue from Next actions; inspect code/git or use recall for details not repeated here.",
+    "Handoff: Continue from Next actions; use recall with the checkpoint record id for full persisted state/delta, or inspect code/git for details not repeated here.",
   );
   lines.push(...body);
   const text = lines.join("\n");
@@ -232,7 +232,7 @@ function renderHistoryBlock(
 ): string {
   const anchor = anchorFor(item.record, context);
   const anchorSuffix = anchor ? ` @ ${anchor}` : "";
-  const head = `### Checkpoint ${item.record.sequence} (${item.record.source})${anchorSuffix} [record ${item.record.id}]`;
+  const head = `### Checkpoint ${item.record.sequence} (${item.record.source})${anchorSuffix}`;
   const lines = renderDeltaLines(item.record);
   return [head, ...(lines.length > 0 ? lines : ["- (no delta recorded)"])].join("\n");
 }

@@ -133,6 +133,7 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("Objective: ship feature 2");
     expect(text).toContain("Current state: step 2 complete");
     expect(text).toContain("Handoff: Continue from Next actions");
+    expect(text).toContain("use recall with the checkpoint record id");
     expect(text).toContain("Constraints:\n- preserve recall parsing");
     // latest state is canonical; older blocked state is not promoted
     expect(text).not.toContain("waiting on review");
@@ -140,6 +141,8 @@ describe("checkpoint summary rendering", () => {
     expect(text).toContain("supersede conflicting older deltas");
     expect(text).toContain("Checkpoint 1 (observer)");
     expect(text).toContain("Checkpoint 2 (observer)");
+    expect(text).not.toContain(`[record ${first.id}]`);
+    expect(text).not.toContain(`[record ${second.id}]`);
     expect(text).toContain("Decisions");
     expect(text).toContain("decision 1 with rationale");
     // File pointers are owned by the deterministic appendix, not repeated in
@@ -203,6 +206,7 @@ describe("checkpoint summary rendering", () => {
     })!;
     expect(text).toContain("[Checkpoint History — collapsed]");
     expect(text).toContain("use `recall`");
+    expect(text).toContain(records[0]!.id);
     expect(text).toContain("Checkpoint 8 (observer)");
     // old checkpoints are represented by collapsed skeletons, not full blocks
     expect(text).not.toContain("### Checkpoint 1 (observer)");

@@ -66,9 +66,70 @@ export function loadGitSnapshot(cwd: string): string | undefined {
     : text;
 }
 
-function sectionFromVcc(summary: string, header: string): string {
+function sectionFromVcc(
+  summary: string,
+  header: string,
+  transform?: (content: string) => string,
+): string {
   const content = extractSection(summary, header);
-  return content ? `[${header}]\n${capSection(content, header)}` : "";
+  const filtered = content && transform ? transform(content) : content;
+  return filtered ? `[${header}]\n${capSection(filtered, header)}` : "";
+}
+
+function stripCommitSourceAnchor(subject: string): string {
+  return subject.replace(/\s+\(#\d+\)\s*$/, "").trim();
+}
+
+function gitRecentCommitIndex(gitState: string | undefined): {
+  hashes: string[];
+  subjects: Set<string>;
+} {
+  const hashes: string[] = [];
+  const subjects = new Set<string>();
+  if (!gitState) return { hashes, subjects };
+  const lines = gitState.split("\n");
+  const headerIndex = lines.findIndex((line) => line.trim() === "Recent commits:");
+  if (headerIndex < 0) return { hashes, subjects };
+  for (const raw of lines.slice(headerIndex + 1)) {
+    const line = raw.trim();
+    const match = /^([0-9a-f]{7,40})\s+(.+)$/i.exec(line);
+    if (!match) continue;
+    hashes.push(match[1]!.toLowerCase());
+    subjects.add(match[2]!.trim());
+  }
+  return { hashes, subjects };
+}
+
+function vccCommitIdentity(line: string): { hash?: string; subject?: string } | undefined {
+  const trimmed = line.trim();
+  if (!trimmed) return undefined;
+  const stripped = trimmed.replace(/^[-*]\s+/, "").trim();
+  if (!stripped) return undefined;
+  const hashMatch = /^([0-9a-f]{7,40})(?::\s*|\s+)(.+)$/i.exec(stripped);
+  if (hashMatch) {
+    return {
+      hash: hashMatch[1]!.toLowerCase(),
+      subject: stripCommitSourceAnchor(hashMatch[2]!),
+    };
+  }
+  return { subject: stripCommitSourceAnchor(stripped) };
+}
+
+function filterDuplicateCommits(content: string, gitState: string | undefined): string {
+  const recent = gitRecentCommitIndex(gitState);
+  if (recent.hashes.length === 0 && recent.subjects.size === 0) return content;
+  const kept = content.split("\n").filter((line) => {
+    const identity = vccCommitIdentity(line);
+    if (!identity) return true;
+    if (identity.hash) {
+      const candidate = identity.hash;
+      return !recent.hashes.some(
+        (hash) => hash.startsWith(candidate) || candidate.startsWith(hash),
+      );
+    }
+    return !identity.subject || !recent.subjects.has(identity.subject);
+  });
+  return kept.join("\n").trim();
 }
 
 /**
@@ -122,7 +183,9 @@ export function buildDeterministicAppendix(input: DeterministicAppendixOptions):
     if (files) parts.push(files);
   }
   if (input.vccSummary) {
-    const commits = sectionFromVcc(input.vccSummary, "Commits");
+    const commits = sectionFromVcc(input.vccSummary, "Commits", (content) =>
+      filterDuplicateCommits(content, gitState),
+    );
     if (commits) parts.push(commits);
   }
   return parts.length > 0 ? `[Deterministic State]\n${parts.join("\n\n")}` : "";

@@ -166,7 +166,7 @@ describe("review-fix regressions", () => {
     })!;
     expect(estimateStringTokens(parts.segmentSummary)).toBeLessThanOrEqual(120);
     expect(parts.segmentSummary).toContain("NEWEST_DECISION_TOKEN");
-    expect(parts.segmentSummary).toContain(newest.id);
+    expect(parts.segmentSummary).toContain("### Checkpoint 2 (observer)");
     expect(parts.segmentSummary).not.toContain("OLDER_DECISION_");
   });
 
