@@ -69,9 +69,9 @@ validation. Normal module caching reuses imports on later calls.
 
 - **`session_start` / `session_shutdown`** — Runtime generation lifecycle, subagent detection, checkpoint/idle timer reset.
 - **`agent_start` / `turn_end`** — Checkpoint scheduling, preparation notice (`steer`), and mid-run/hard-threshold compaction evaluation; `self_compact` intents execute at `turn_end`; observer and compaction writers serialize through observer grace.
-- **`agent_end`** — Settled auto-compaction backstop and one-shot continuation if a `self_compact` run settled immediately after compaction.
+- **`agent_end`** — Settled auto-compaction backstop. **`agent_before_settle`** — final actionable boundary that injects one `blackhole-compaction-continue` continuation when a `self_compact` compaction was followed only by a text acknowledgment or no post-compaction work (no user/queued message or tool calls).
 - **`/blackhole` command handler** — Manual compaction: waits for an active observer, runs a due observer checkpoint, compacts immediately with existing checkpoints/VCC fallback, then sends the follow-up prompt or post-compaction continuation steer after `onComplete`.
-- **`agent_settled`** — Arms the opt-in idle/cache-aware compaction timer after a fully settled run.
+- **`agent_settled`** — Clears leftover `self_compact` continuation markers (including aborted runs) and arms the opt-in idle/cache-aware compaction timer after a fully settled run.
 - **`session_before_compact`** — Builds the replacement summary (checkpoint assembly or VCC fallback) and records compaction stats.
 - **`session_compact` / `session_compact_failed`** — Display-only copy of dropped output, stats, failure attribution, and in-flight cleanup.
 - **`context`** — Append-mode projection of immutable compaction segments plus mutable trailing state.

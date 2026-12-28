@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  AgentBeforeSettleEvent,
+  AgentSettledEvent,
   TurnEndEvent,
   ExtensionHandler,
   TurnEndEventResult,
@@ -9,13 +11,70 @@ import { registerCompactionTrigger } from "../src/om/compaction-trigger.js";
 import { OM_CHECKPOINT_RECORDED } from "../src/om/checkpoint/types.js";
 import type { Entry } from "../src/om/ledger/types.js";
 
-function messageEntry(id: string): Entry {
+function messageEntry(id: string, role: "user" | "assistant" = "user", text = `work ${id}`): Entry {
   return {
     type: "message",
     id,
     timestamp: "2026-12-19T10:00:00.000Z",
-    message: { role: "user", content: [{ type: "text", text: `work ${id}` }] },
+    message: { role, content: [{ type: "text", text }] },
   };
+}
+
+function toolCallEntry(id: string): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a.ts" } }],
+    },
+  } as Entry;
+}
+
+function toolResultEntry(id: string): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: { role: "toolResult", toolCallId: "call-1", toolName: "read", content: [] },
+  } as Entry;
+}
+
+function compactionEntry(id: string): Entry {
+  return {
+    type: "compaction",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    summary: "compacted",
+    firstKeptEntryId: "a",
+  } as Entry;
+}
+
+function beforeSettleEvent(
+  overrides: Partial<AgentBeforeSettleEvent> = {},
+): AgentBeforeSettleEvent {
+  return {
+    type: "agent_before_settle",
+    entries: [],
+    continue: false,
+    outcome: "completed",
+    context: {
+      contextEntries: [],
+      contextMessages: [],
+      llmMessages: [],
+      pendingMessages: [],
+      canContinue: false,
+    },
+    ...overrides,
+  };
+}
+
+function appendingCompaction(entries: Entry[]) {
+  let next = 0;
+  return vi.fn(async () => {
+    entries.push(compactionEntry(`compact-${++next}`));
+  });
 }
 
 function turnEndEvent(): TurnEndEvent {
@@ -87,7 +146,7 @@ describe("compaction trigger — self_compact execution", () => {
     expect(inlineCompact).toHaveBeenCalledOnce();
     expect(inlineCompact).toHaveBeenCalledWith(ctx.sessionManager);
     expect(runtime.pendingSelfCompact).toBeUndefined();
-    expect(runtime.selfCompactContinuationSessionId).toBe("session-1");
+    expect(runtime.selfCompactContinuation).toMatchObject({ sessionId: "session-1" });
     expect(runtime.compactInFlight).toBe(false);
   });
 
@@ -133,14 +192,12 @@ describe("compaction trigger — self_compact execution", () => {
 function captureTrigger(entries: Entry[], inlineCompact: ReturnType<typeof vi.fn>) {
   const handlers = new Map<string, any>();
   const appended: Array<{ type: string; data: any }> = [];
-  const sent: Array<{ message: any; options: any }> = [];
   const pi: any = {
     on: (event: string, handler: any) => {
       handlers.set(event, handler);
       return () => {};
     },
     appendEntry: (type: string, data: unknown) => appended.push({ type, data }),
-    sendMessage: (message: any, options: any) => sent.push({ message, options }),
     sendUserMessage: vi.fn(),
   };
   const runtime = new Runtime();
@@ -165,7 +222,7 @@ function captureTrigger(entries: Entry[], inlineCompact: ReturnType<typeof vi.fn
       buildSessionContext: () => ({ messages: [] }),
     },
   };
-  return { handlers, appended, sent, runtime, ctx };
+  return { handlers, appended, runtime, ctx };
 }
 
 function pending(summary = "handoff"): NonNullable<Runtime["pendingSelfCompact"]> {
@@ -252,38 +309,127 @@ describe("compaction trigger — self_compact lifecycle hardening", () => {
     runtime.pendingSelfCompact = pending();
     await handlers.get("turn_end")(turnEndEvent(), ctx);
     expect(runtime.pendingSelfCompact).toBeUndefined();
-    expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
+    expect(runtime.selfCompactContinuation).toBeUndefined();
   });
 
-  it("clears the one-shot continuation marker when the original run keeps going", async () => {
+  it("does not inject continuation when the model does tool work after compaction", async () => {
     const entries = [messageEntry("a")];
-    const inlineCompact = vi.fn(async () => {});
-    const { handlers, sent, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
     runtime.pendingSelfCompact = pending();
     await handlers.get("turn_end")(turnEndEvent(), ctx);
-    expect(runtime.selfCompactContinuationSessionId).toBe("session-1");
-
-    // Next turn_end proves the run continued; agent_end must not inject a restart.
+    entries.push(toolCallEntry("assistant-tool"), toolResultEntry("result-tool"));
     await handlers.get("turn_end")(turnEndEvent(), ctx);
-    expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
-    handlers.get("agent_end")({ type: "agent_end", messages: [] }, ctx);
-    expect(sent.some((item) => item.message.customType === "blackhole-compaction-continue")).toBe(
-      false,
-    );
+    const result = handlers.get("agent_before_settle")(beforeSettleEvent(), ctx);
+    expect(result).toBeUndefined();
+    expect(runtime.selfCompactContinuation).toBeUndefined();
   });
 
-  it("injects one synthetic continuation when the run settles right after self_compact", async () => {
+  it("does not inject continuation when a user message follows compaction", async () => {
     const entries = [messageEntry("a")];
-    const inlineCompact = vi.fn(async () => {});
-    const { handlers, sent, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
     runtime.pendingSelfCompact = pending();
     await handlers.get("turn_end")(turnEndEvent(), ctx);
-    handlers.get("agent_end")({ type: "agent_end", messages: [] }, ctx);
-    const continuation = sent.find(
-      (item) => item.message.customType === "blackhole-compaction-continue",
+    entries.push(messageEntry("user-after", "user", "next instruction"));
+    const result = handlers.get("agent_before_settle")(beforeSettleEvent(), ctx);
+    expect(result).toBeUndefined();
+    expect(runtime.selfCompactContinuation).toBeUndefined();
+  });
+
+  it("does not inject continuation when other pending messages already exist", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    const event = beforeSettleEvent({
+      context: {
+        contextEntries: [],
+        contextMessages: [],
+        llmMessages: [],
+        pendingMessages: [{ role: "user", content: "queued", timestamp: Date.now() }],
+        canContinue: false,
+      },
+    });
+    const result = handlers.get("agent_before_settle")(event, ctx);
+    expect(result).toBeUndefined();
+    expect(runtime.selfCompactContinuation).toBeUndefined();
+  });
+
+  it("injects one continuation when the post-compaction turn is only a text acknowledgment", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.selfCompactContinuation).toMatchObject({ sessionId: "session-1" });
+
+    // This is the observed failure: a text-only assistant reply after compaction
+    // ends its turn, then the run settles. The marker must survive that turn_end.
+    entries.push(
+      messageEntry(
+        "assistant-ack",
+        "assistant",
+        "self_compact completed; I will continue shortly.",
+      ),
     );
-    expect(continuation?.options).toMatchObject({ triggerTurn: true, deliverAs: "followUp" });
-    expect(runtime.selfCompactContinuationSessionId).toBeUndefined();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.selfCompactContinuation).toBeDefined();
+
+    const result = handlers.get("agent_before_settle")(beforeSettleEvent(), ctx);
+    expect(result?.continue).toBe(true);
+    const continuation = result?.entries?.find(
+      (entry: any) => entry.type === "custom_message",
+    ) as any;
+    expect(continuation?.customType).toBe("blackhole-compaction-continue");
+    expect(continuation?.display).toBe(false);
+    expect(continuation?.content).toContain("Compaction is complete");
+    expect(runtime.selfCompactContinuation).toBeUndefined();
+
+    const second = handlers.get("agent_before_settle")(beforeSettleEvent(), ctx);
+    expect(second).toBeUndefined();
+  });
+
+  it("injects continuation when no post-compaction assistant turn occurred", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    const result = handlers.get("agent_before_settle")(beforeSettleEvent(), ctx);
+    expect(result?.continue).toBe(true);
+    expect(
+      result?.entries?.some((entry: any) => entry.customType === "blackhole-compaction-continue"),
+    ).toBe(true);
+  });
+
+  it("skips continuation when the boundary outcome is not completed", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    const result = handlers.get("agent_before_settle")(
+      beforeSettleEvent({ outcome: "aborted" }),
+      ctx,
+    );
+    expect(result).toBeUndefined();
+    expect(runtime.selfCompactContinuation).toBeUndefined();
+  });
+
+  it("clears a leftover continuation marker on agent_settled", async () => {
+    const entries = [messageEntry("a")];
+    const inlineCompact = appendingCompaction(entries);
+    const { handlers, runtime, ctx } = captureTrigger(entries, inlineCompact);
+    runtime.pendingSelfCompact = pending();
+    await handlers.get("turn_end")(turnEndEvent(), ctx);
+    expect(runtime.selfCompactContinuation).toBeDefined();
+    handlers.get("agent_settled")(
+      { type: "agent_settled", aborted: true } as AgentSettledEvent,
+      ctx,
+    );
+    expect(runtime.selfCompactContinuation).toBeUndefined();
   });
 
   it("hard-threshold backstop compacts under midRunCompaction off without self_compact", async () => {

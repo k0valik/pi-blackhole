@@ -214,8 +214,12 @@ export class Runtime {
   pendingSelfCompact?: PendingSelfCompact;
   /** In-flight checkpoint observer run, serialized against compaction writers. */
   activeCheckpointObserver?: ActiveCheckpointObserverRun;
-  /** Session whose run just completed a self_compact and may need one synthetic continuation. */
-  selfCompactContinuationSessionId?: string;
+  /** A self_compact compaction whose run may need one automatic continuation at settle. */
+  selfCompactContinuation?: {
+    sessionId: string;
+    compactionEntryId?: string;
+    branchLengthAfterCompaction: number;
+  };
   /** Most recent resolved observer budget, reused by checkpoint scheduling. */
   lastObserverBudget?: {
     window: number;
@@ -377,7 +381,7 @@ export class Runtime {
     if (this.sessionIdentity !== sessionIdentity) {
       this.resetNoticeGate();
       this.pendingSelfCompact = undefined;
-      this.selfCompactContinuationSessionId = undefined;
+      this.selfCompactContinuation = undefined;
       this.lastObserverBudget = undefined;
       this.prefixCapture = undefined;
       this.prefixPendingCapture = undefined;
@@ -572,7 +576,7 @@ export class Runtime {
     this.activeCheckpointObserver = undefined;
     activeObserver?.resolveDone();
     this.pendingSelfCompact = undefined;
-    this.selfCompactContinuationSessionId = undefined;
+    this.selfCompactContinuation = undefined;
   }
 
   beginCheckpointObserver(sessionId: string): ActiveCheckpointObserverRun | undefined {

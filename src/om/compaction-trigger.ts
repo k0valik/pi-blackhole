@@ -1,4 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  BoundaryResult,
+  ExtensionAPI,
+  SessionBoundaryDraft,
+} from "@earendil-works/pi-coding-agent";
 import type { Entry } from "./ledger/index.js";
 import { autoCompactThreshold } from "./model-budget.js";
 import { contextAccountingDebug, measureContextUsage } from "./context-accounting.js";
@@ -196,6 +200,27 @@ export function registerCompactionTrigger(
     }
   });
 
+  // Final actionable boundary: if a self_compact compaction was followed only
+  // by a text acknowledgment (or no turn at all), request one continuation so
+  // the model actually resumes work instead of settling on the compaction.
+  pi.on("agent_before_settle", (event: any, ctx: any) => {
+    try {
+      return handleAgentBeforeSettle(event, ctx, runtime);
+    } catch (error) {
+      if (isStaleExtensionContextError(error)) return;
+      throw error;
+    }
+  });
+
+  // Aborted runs skip agent_before_settle; clear any leftover marker at final
+  // settle so it cannot leak into the next run.
+  pi.on("agent_settled", (_event: any, ctx: any) => {
+    const marker = runtime.selfCompactContinuation;
+    if (marker && marker.sessionId === ctx?.sessionManager?.getSessionId?.()) {
+      runtime.selfCompactContinuation = undefined;
+    }
+  });
+
   // Mid-run trigger: turn_end fires after every assistant-message + tool-execution
   // cycle while the agent is still working. agent_end only fires when the run
   // exits, so during long tool loops the threshold would otherwise never be
@@ -225,20 +250,7 @@ async function handleTurnEnd(
   // non-aborting inline path regardless of the midRunCompaction setting. Never
   // mutate session history inside the tool handler.
   const pendingSelfCompact = runtime.pendingSelfCompact;
-  const continuationSessionId = runtime.selfCompactContinuationSessionId;
-  const sessionId =
-    pendingSelfCompact || continuationSessionId ? ctx?.sessionManager?.getSessionId?.() : undefined;
-
-  // A later turn_end proves the original run continued after self_compact;
-  // clear the one-shot settled-continuation marker before agent_end fires.
-  if (
-    continuationSessionId &&
-    continuationSessionId === sessionId &&
-    !(pendingSelfCompact && pendingSelfCompact.sessionId === sessionId)
-  ) {
-    runtime.selfCompactContinuationSessionId = undefined;
-  }
-
+  const sessionId = pendingSelfCompact ? ctx?.sessionManager?.getSessionId?.() : undefined;
   if (pendingSelfCompact && pendingSelfCompact.sessionId === sessionId) {
     const hasUI = ctx.hasUI;
     const ui = ctx.ui;
@@ -343,6 +355,10 @@ async function handleTurnEnd(
         ui,
         "Observational memory: self_compact accepted; compacting at turn boundary",
       );
+      const branchBeforeCompact = ctx.sessionManager.getBranch() as Entry[];
+      const previousCompactionId = [...branchBeforeCompact]
+        .reverse()
+        .find((entry) => entry.type === "compaction")?.id;
       runtime.agentSuppliedHandoffForNextCompact = true;
       try {
         await inlineCompact(ctx.sessionManager);
@@ -350,7 +366,17 @@ async function handleTurnEnd(
         runtime.agentSuppliedHandoffForNextCompact = false;
       }
       resetMidRunRetry(runtime);
-      if (sessionId) runtime.selfCompactContinuationSessionId = sessionId;
+      const branchAfterCompact = ctx.sessionManager.getBranch() as Entry[];
+      const newCompaction = [...branchAfterCompact]
+        .reverse()
+        .find((entry) => entry.type === "compaction" && entry.id !== previousCompactionId);
+      if (sessionId) {
+        runtime.selfCompactContinuation = {
+          sessionId,
+          ...(newCompaction?.id ? { compactionEntryId: newCompaction.id } : {}),
+          branchLengthAfterCompaction: branchAfterCompact.length,
+        };
+      }
       if (runtime.pendingSelfCompact?.id === pendingSelfCompact.id) {
         runtime.pendingSelfCompact = undefined;
       }
@@ -603,6 +629,100 @@ function pendingBranchMatches(pending: PendingSelfCompact, entries: Entry[]): bo
   return pending.branchEntryIds.every((id, index) => entries[index]?.id === id);
 }
 
+const SELF_COMPACT_CONTINUE_MESSAGE =
+  "Compaction is complete and your context has been refreshed. Resume the work now: review the " +
+  "updated session state and next actions, then take the next concrete action (tool call or edit) " +
+  "without waiting for a new user message. Do not reply with only a status acknowledgment; if the " +
+  "task is genuinely complete, state that briefly.";
+
+function isPostCompactionSubstantiveWork(entry: Entry): boolean {
+  if (entry?.type !== "message") return false;
+  const message = entry.message as
+    | { role?: unknown; content?: unknown; toolCalls?: unknown }
+    | undefined;
+  if (!message || typeof message !== "object") return false;
+  if (message.role === "toolResult") return true;
+  if (message.role !== "assistant") return false;
+  if (Array.isArray(message.toolCalls) && message.toolCalls.length > 0) return true;
+  return (
+    Array.isArray(message.content) &&
+    (message.content as Array<{ type?: unknown }>).some(
+      (block) => block && typeof block === "object" && block.type === "toolCall",
+    )
+  );
+}
+
+function isPostCompactionUserMessage(entry: Entry): boolean {
+  if (entry?.type !== "message") return false;
+  const message = entry.message as { role?: unknown } | undefined;
+  return message?.role === "user";
+}
+
+function entriesAfterSelfCompactCompaction(
+  marker: NonNullable<Runtime["selfCompactContinuation"]>,
+  branch: Entry[],
+): Entry[] | undefined {
+  if (marker.compactionEntryId) {
+    const index = branch.findIndex((entry) => entry?.id === marker.compactionEntryId);
+    if (index < 0) return undefined;
+    return branch.slice(index + 1);
+  }
+  if (branch.length < marker.branchLengthAfterCompaction) return undefined;
+  return branch.slice(marker.branchLengthAfterCompaction);
+}
+
+function handleAgentBeforeSettle(
+  event: any,
+  ctx: any,
+  runtime: Runtime,
+): BoundaryResult | undefined {
+  const marker = runtime.selfCompactContinuation;
+  if (!marker) return undefined;
+  const sessionId = ctx?.sessionManager?.getSessionId?.();
+  if (marker.sessionId !== sessionId) return undefined;
+  runtime.selfCompactContinuation = undefined;
+  if (event?.outcome && event.outcome !== "completed") return undefined;
+  if (ctx?.signal?.aborted === true) return undefined;
+  const pending = event?.context?.pendingMessages;
+  if (Array.isArray(pending) && pending.length > 0) return undefined;
+  if (typeof ctx?.sessionManager?.getBranch !== "function") return undefined;
+  let branch: Entry[];
+  try {
+    branch = ctx.sessionManager.getBranch() as Entry[];
+  } catch {
+    return undefined;
+  }
+  const after = entriesAfterSelfCompactCompaction(marker, branch);
+  if (!after) return undefined;
+  if (after.some(isPostCompactionUserMessage)) return undefined;
+  if (after.some(isPostCompactionSubstantiveWork)) return undefined;
+  const existingEntries: SessionBoundaryDraft[] = Array.isArray(event?.entries)
+    ? event.entries
+    : [];
+  debugLog(
+    "self_compact.synthetic_continuation",
+    {
+      sessionId,
+      method: "agent_before_settle",
+      compactionEntryId: marker.compactionEntryId,
+      entriesAfterCompaction: after.length,
+    },
+    runtime.config.debugLog === true,
+  );
+  return {
+    entries: [
+      ...existingEntries,
+      {
+        type: "custom_message",
+        customType: "blackhole-compaction-continue",
+        content: SELF_COMPACT_CONTINUE_MESSAGE,
+        display: false,
+      },
+    ],
+    continue: true,
+  };
+}
+
 function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime): void {
   runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
   // Reset the info gate — allow one notification during agent_end.
@@ -621,32 +741,6 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
   // Effective auto-compaction threshold for this evaluation (issue #60) — see
   // handleTurnEnd for the derivation rationale. Logged as the resolved number.
   const threshold = autoCompactThreshold(runtime.config, ctx.model);
-
-  // Synthetic continuation after a self_compact run that settled on its own:
-  // one extra turn so the agent resumes the work rather than mistaking the
-  // compaction boundary for a finished task.
-  try {
-    if (
-      runtime.selfCompactContinuationSessionId &&
-      runtime.selfCompactContinuationSessionId === ctx.sessionManager.getSessionId() &&
-      typeof pi.sendMessage === "function"
-    ) {
-      runtime.selfCompactContinuationSessionId = undefined;
-      pi.sendMessage(
-        {
-          customType: "blackhole-compaction-continue",
-          content:
-            "Compaction is complete. Continue the work started: review the updated session state and " +
-            "next actions, then proceed without waiting for a new user message.",
-          display: false,
-        },
-        { triggerTurn: true, deliverAs: "followUp" },
-      );
-      dbg("self_compact.synthetic_continuation");
-    }
-  } catch {
-    // Best-effort continuation.
-  }
 
   dbg("compaction_trigger.agent_end", {
     passive: runtime.config.passive,
