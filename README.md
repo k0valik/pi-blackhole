@@ -36,11 +36,11 @@ Then `/reload` or restart Pi. The config file at `~/.pi/agent/pi-blackhole/pi-bl
 
 ## ✨ What's new
 
-> **Latest release: [0.6.1](CHANGELOG.md#061---2026-12-21)**
+> **Latest release: [0.6.2](CHANGELOG.md#062---2026-12-28)**
 >
-> - **Dropper reflection context is bounded** — large reflection histories no longer inflate every pruning request; provider input overflows retry in bounded batches without cooling the model or committing partial pruning.
-> - **Images survive worker and recall serialization as compact references** — observer, recall, and VCC normalization keep source paths and MIME types without replaying base64 bytes, including attribution of `read` tool-result images across chunks.
-> - **Background diagnostics no longer write directly to the terminal** — in-process warnings and logging failures go to a rotated JSONL file instead of interfering with the TUI; intentional CLI output stays on stdout/stderr.
+> - **Recall regex queries can no longer hang the session** — pathological patterns fall back to literal matching under a 75 ms/512-character budget and say so in the response.
+> - **Inline compaction finds the live host on wrapped or managed Pi installs** — host detection now uses package manifests and loaded bundle stack frames, so `AgentSession` resolves even when `process.argv[1]` is not Pi's CLI.
+> - **`/blackhole-export` keeps non-Latin and long notes separate** — Unicode-aware normalization, NFC identity keys, fallback keys for symbol-only notes, and truncation guards stop unrelated notes from merging or disappearing.
 >
 > See [`CHANGELOG.md`](CHANGELOG.md) for detailed fixes and contribution history.
 
