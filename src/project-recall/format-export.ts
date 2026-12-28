@@ -20,6 +20,7 @@ import {
   clusterObservations,
   clusterReflections,
   computeSimHash64,
+  exactContentKey,
   normalizeContent,
   simHashHammingDistance,
   stemToken,
@@ -245,6 +246,15 @@ function flatten(content: string): string {
   return content.replace(/\s+/g, " ").trim();
 }
 
+/** Cap a rendered topic label without splitting a surrogate pair. */
+function capLabel(label: string, max = 40): string {
+  if (label.length <= max) return label;
+  let end = max;
+  const last = label.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return label.slice(0, end);
+}
+
 export interface ExportStats {
   sessionsConsidered: number;
   filesWithMarkers: number;
@@ -340,20 +350,28 @@ function suppressCoveredByReflections(
   if (obsClusters.length === 0 || reflClusters.length === 0) {
     return { kept: obsClusters, suppressed: 0 };
   }
-  const reflKeys = new Set(reflClusters.map((c) => normalizeContent(c.rep.content)));
+  const reflKeys = new Set(reflClusters.map((c) => exactContentKey(c.rep.content)));
   const reflSigs = reflClusters.map((c) => {
     const norm = normalizeContent(c.rep.content);
+    const exactKey = exactContentKey(c.rep.content);
     const tokens = tokenizeContent(norm);
-    return { set: new Set(tokens), hash: computeSimHash64(tokens), length: norm.length };
+    return {
+      norm,
+      exactKey,
+      set: new Set(tokens),
+      hash: computeSimHash64(tokens),
+      length: norm.length,
+    };
   });
   const kept: Array<MemoryCluster<CorpusObservation>> = [];
   let suppressed = 0;
   for (const cluster of obsClusters) {
-    const norm = normalizeContent(cluster.rep.content);
-    if (reflKeys.has(norm)) {
+    const exactKey = exactContentKey(cluster.rep.content);
+    if (reflKeys.has(exactKey)) {
       suppressed++;
       continue;
     }
+    const norm = normalizeContent(cluster.rep.content);
     const tokens = tokenizeContent(norm);
     if (tokens.length < 4) {
       kept.push(cluster);
@@ -364,6 +382,9 @@ function suppressCoveredByReflections(
     let covered = false;
     for (const sig of reflSigs) {
       if (sig.set.size < 4) continue;
+      // Same bounded prefix from different full notes means the difference is
+      // past NORM_CAP; do not treat that truncation collision as a restatement.
+      if (norm === sig.norm && exactKey !== sig.exactKey) continue;
       if (
         Math.abs(norm.length - sig.length) >
         (1 - SUPPRESS_SORENSEN_THRESHOLD) * Math.max(norm.length, sig.length, 1)
@@ -698,7 +719,7 @@ function computeTopicLabel(
         .split(" ")
         .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
         .join(" ");
-      if (label.length > 40) return label.slice(0, 40);
+      if (label.length > 40) return capLabel(label);
       return label;
     }
   }
@@ -761,7 +782,7 @@ function computeTopicLabel(
     .map((s) => displayToken(s.token))
     .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
     .join(" ");
-  return label.length > 40 ? label.slice(0, 40) : label;
+  return capLabel(label);
 }
 
 /**
