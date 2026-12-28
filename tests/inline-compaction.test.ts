@@ -919,6 +919,43 @@ describe("Blackhole inline compaction adapter", () => {
     expect(parseHostFramePaths(`Error\n    at run (${windowsPath}:12:34)`)).toEqual([windowsPath]);
   });
 
+  it("discovers a loaded bundled host from a stack frame without the package-name path segment", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "blackhole-managed-host-"));
+    // Managed/distribution layouts can place the package under a generic path;
+    // the package manifest identifies it, not the directory name. The entrypoint
+    // is an unrelated wrapper, so only the live bundle chunk points at the host.
+    const packageRoot = join(fixtureRoot, "install", "releases", "1.11.0", "lib", "pi");
+    const chunks = join(packageRoot, "dist", "bundle", "chunks");
+    const runtimeChunk = join(chunks, "runtime.js");
+    const wrapper = join(fixtureRoot, "bin", "pi-wrapper.js");
+    try {
+      await mkdir(chunks, { recursive: true });
+      await mkdir(join(fixtureRoot, "bin"), { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), HOST_MANIFEST);
+      await writeFile(runtimeChunk, `${hostSessionSource("managed-summary")}\n`);
+      await writeFile(wrapper, "export function main() {}\n");
+      const bundled = (await import(pathToFileURL(runtimeChunk).href)) as {
+        AgentSession: FixtureSessionClass;
+      };
+      const originalBind = bundled.AgentSession.prototype._bindExtensionCore;
+
+      const status = await installHostInlineCompactionAdapter({
+        entrypoint: wrapper,
+        stack: `Error\n    at loadExtension (${runtimeChunk}:694:15006)`,
+      });
+
+      expect(status).toEqual({ supported: true });
+      expect(bundled.AgentSession.prototype._bindExtensionCore).not.toBe(originalBind);
+      const session = new bundled.AgentSession();
+      session._bindExtensionCore({});
+      await expect(compactInlineAtTurnBoundary(session.sessionManager)).resolves.toMatchObject({
+        summary: "managed-summary",
+      });
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
   it.each(["direct import", "createRequire bootstrap"])(
     "patches the bundled CLI AgentSession identity through %s",
     async (launcher) => {
