@@ -7,6 +7,7 @@ import {
   simHashHammingDistance,
   sorensenDiceTokenSimilarity,
   clusterObservations,
+  exactContentKey,
   normalizeContent,
 } from "../src/project-recall/dedup.js";
 import {
@@ -238,6 +239,42 @@ describe("notes written in non-Latin scripts", () => {
     expect(clusters[0].occurrences).toBe(2);
   });
 
+  it("merges NFC and NFD spellings of the same note", () => {
+    const nfc = "Йога утром";
+    const nfd = nfc.normalize("NFD");
+    expect(nfc).not.toBe(nfd);
+    const clusters = clusterObservations([note("nfc", nfc), note("nfd", nfd)], {
+      fuzzy: true,
+      sorensen: true,
+    });
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].occurrences).toBe(2);
+  });
+
+  it("keeps distinct symbol-only notes separate", () => {
+    const clusters = clusterObservations([note("s1", "🔥"), note("s2", "✅")], {
+      fuzzy: true,
+      sorensen: true,
+    });
+    expect(clusters.map((c) => c.rep.id).sort()).toEqual(["s1", "s2"]);
+    expect(clusters.every((c) => c.hiddenVariants === 0)).toBe(true);
+  });
+
+  it("keeps long notes that differ past the bounded fuzzy cap separate", () => {
+    const prefix = "確認事項".repeat(200);
+    const clusters = clusterObservations(
+      [note("l1", `${prefix} Redis`), note("l2", `${prefix} Postgres`)],
+      { fuzzy: true, sorensen: true },
+    );
+    expect(clusters.map((c) => c.rep.id).sort()).toEqual(["l1", "l2"]);
+  });
+
+  it("uses the full normalized content for exact identity beyond the fuzzy cap", () => {
+    const prefix = "a".repeat(600);
+    expect(exactContentKey(`${prefix} x`)).not.toBe(exactContentKey(`${prefix} y`));
+    expect(normalizeContent(`${prefix} x`)).toBe(normalizeContent(`${prefix} y`));
+  });
+
   it("keeps vowel signs and accented letters in the normalized text", () => {
     expect(normalizeContent("की, Café!")).toBe("की café");
   });
@@ -245,9 +282,18 @@ describe("notes written in non-Latin scripts", () => {
   it("keeps superscripts and emoji variation selectors out of the text", () => {
     expect(normalizeContent("⚠️ O(n²) 1️⃣")).toBe("o n 1");
   });
+
+  it("keeps script-specific variation selectors in the normalized text", () => {
+    expect(normalizeContent("ᠭᠠ\u180B")).toBe("ᠭᠠ\u180B");
+  });
 });
 
 describe("tokenizing non-Latin text", () => {
+  it("tokenizes NFC and NFD spellings identically", () => {
+    const nfc = "Йога утром";
+    expect(tokenizeSurfaceContent(nfc.normalize("NFD"))).toEqual(tokenizeSurfaceContent(nfc));
+  });
+
   it("returns the words of other scripts and accented text", () => {
     expect(tokenizeSurfaceContent("Всегда проверяйте миграции в caféMenu")).toEqual([
       "всегда",

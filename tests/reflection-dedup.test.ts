@@ -140,6 +140,16 @@ describe("reflection-wins cross-section suppression", () => {
     expect(markdown).toContain("## Reflections");
   });
 
+  it("keeps a long observation whose full text differs past the fuzzy cap from a reflection", () => {
+    const prefix = "確認事項".repeat(200);
+    const { markdown } = buildExportMarkdown(
+      corpus([obs("aaaa00000001", `${prefix} Redis`)], [refl(`${prefix} Postgres`)]),
+      { now: NOW, title: "proj" },
+    );
+    expect(markdown).toContain("Redis");
+    expect(markdown).toContain("Postgres");
+  });
+
   it("keeps an observation that merely shares topic vocabulary with a reflection", () => {
     const distinct =
       "completed: deleted feat/compaction-output-cap branch (34c6c66) as dead weight since its feature work was already recovered through lockstep PR";
