@@ -19,8 +19,9 @@ import { estimateStringTokens } from "./tokens.js";
 import { projectUserDecision } from "../extract/user-decisions.js";
 import type { NormalizedBlock } from "../types.js";
 import {
+  contentTextWithImages,
   formatImageReference,
-  imageBlockPath,
+  isReadToolName,
   pathFromToolCallArguments,
 } from "../core/image-reference.js";
 import { isSystemMessageEntry } from "./ledger/progress.js";
@@ -46,10 +47,6 @@ function formatRecallTimestamp(...values: Array<number | string | undefined>): s
     if (!Number.isNaN(d.getTime())) return fmtLocal(d);
   }
   return "Unknown time";
-}
-
-function isReadToolName(name: unknown): name is string {
-  return typeof name === "string" && name.trim().toLowerCase() === "read";
 }
 
 function textAndPlaceholders(
@@ -87,11 +84,7 @@ function textAndPlaceholders(
       continue;
     }
     if (block.type === "image") {
-      const withPath =
-        options.imagePathHint && imageBlockPath(block) === undefined
-          ? { ...block, path: options.imagePathHint }
-          : block;
-      parts.push(formatImageReference(withPath));
+      parts.push(formatImageReference(block, options.imagePathHint));
       continue;
     }
     parts.push("[non-text content omitted]");
@@ -107,33 +100,6 @@ function textOnly(content: unknown): string {
     .filter((b): b is TextContent => b?.type === "text" && typeof b.text === "string")
     .map((b) => b.text)
     .join("\n");
-}
-
-function contentTextWithImages(content: unknown): string {
-  if (content == null) return "";
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const block of content as Array<Record<string, unknown>>) {
-    if (block?.type === "text" && typeof block.text === "string") {
-      parts.push(block.text);
-    } else if (block?.type === "image") {
-      parts.push(formatImageReference(block));
-    }
-  }
-  return parts.join("\n");
-}
-
-function toolResultImageReferences(content: unknown, pathHint?: string): string[] {
-  if (!Array.isArray(content)) return [];
-  const lines: string[] = [];
-  for (const block of content as Array<Record<string, unknown>>) {
-    if (block?.type !== "image") continue;
-    const withPath =
-      pathHint && imageBlockPath(block) === undefined ? { ...block, path: pathHint } : block;
-    lines.push(formatImageReference(withPath));
-  }
-  return lines;
 }
 
 export const DEFAULT_OBSERVER_TOOL_RESULT_MAX_CHARS = 10_000;
@@ -182,7 +148,7 @@ function registerToolCallPaths(content: unknown, state: SerializeState): void {
 }
 
 /** Collect tool-call id -> path mappings from branch entries for worker serialization. */
-export function collectToolCallPaths(entries: RenderableEntry[]): Map<string, string> {
+export function collectToolCallPaths(entries: readonly RenderableEntry[]): Map<string, string> {
   const paths = new Map<string, string>();
   const state: SerializeState = { seenToolResults: new Map(), toolCallPaths: paths };
   for (const entry of entries) {
@@ -259,12 +225,15 @@ function serializeMessage(
   const rawText = textOnly(msg.content);
   const toolResult = msg as ToolResultMessage & { details?: unknown };
   const name = toolResult.toolName;
-  const text = digestToolResultText(rawText, name, options, state);
-  const imageRefs = toolResultImageReferences(
-    msg.content,
+  const imagePathHint =
     isReadToolName(name) && typeof toolResult.toolCallId === "string"
       ? state.toolCallPaths.get(toolResult.toolCallId)
-      : undefined,
+      : undefined;
+  const text = digestToolResultText(
+    contentTextWithImages(msg.content, imagePathHint),
+    name,
+    options,
+    state,
   );
   const projection: NormalizedBlock = {
     kind: "tool_result",
@@ -278,9 +247,7 @@ function serializeMessage(
     ...decision.lines.map((line) => `[Recognized decision projection: ${line}]`),
     ...(decision.status ? [`[Decision capture: ${decision.status}]`] : []),
   ];
-  return `[Tool result for ${name} @ ${time}]: ${[text, ...imageRefs, ...additions]
-    .filter(Boolean)
-    .join("\n")}`;
+  return `[Tool result for ${name} @ ${time}]: ${[text, ...additions].filter(Boolean).join("\n")}`;
 }
 
 export function serializeConversation(
@@ -436,10 +403,11 @@ function renderRecallMessage(entry: RenderableEntry, state: SerializeState): str
     isReadToolName(toolResult.toolName) && typeof toolResult.toolCallId === "string"
       ? state.toolCallPaths.get(toolResult.toolCallId)
       : undefined;
-  if (imagePathHint) {
-    return `[Tool result: ${toolResult.toolName} @ ${time}]: ${textAndPlaceholders(msg.content, { imagePathHint })}`;
-  }
-  return `[Tool result: ${toolResult.toolName} @ ${time}]: ${textAndPlaceholders(msg.content)}`;
+  const rendered = textAndPlaceholders(
+    msg.content,
+    imagePathHint !== undefined ? { imagePathHint } : undefined,
+  );
+  return `[Tool result: ${toolResult.toolName} @ ${time}]: ${rendered}`;
 }
 
 function renderRecallEntry(entry: RenderableEntry, state: SerializeState): string | null {
@@ -452,12 +420,18 @@ function renderRecallEntry(entry: RenderableEntry, state: SerializeState): strin
   return null;
 }
 
-export function renderRecallSourceEntry(entry: RenderableEntry): string | null {
-  return renderRecallEntry(entry, newSerializeState());
+export function renderRecallSourceEntry(
+  entry: RenderableEntry,
+  options: SerializeConversationOptions = {},
+): string | null {
+  return renderRecallEntry(entry, newSerializeState(options));
 }
 
-export function renderRecallSourceEntries(entries: RenderableEntry[]): string {
-  const state = newSerializeState();
+export function renderRecallSourceEntries(
+  entries: RenderableEntry[],
+  options: SerializeConversationOptions = {},
+): string {
+  const state = newSerializeState(options);
   return entries
     .map((entry) => renderRecallEntry(entry, state))
     .filter((block): block is string => block !== null && block.trim().length > 0)
