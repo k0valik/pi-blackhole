@@ -40,6 +40,10 @@ import {
 
 const noticeSentByRuntime = new WeakMap<Runtime, Map<string, string>>();
 
+function noticeAlreadySent(runtime: Runtime, key: string): boolean {
+  return noticeSentByRuntime.get(runtime)?.get(key) === "sent";
+}
+
 function currentSessionIdentity(ctx: CheckpointObserverCtx): string | undefined {
   try {
     return ctx.sessionManager.getSessionId();
@@ -175,10 +179,27 @@ export function registerCheckpointTrigger(pi: ExtensionAPI, runtime: Runtime): v
         checkpoints: collectCheckpoints(entries).length,
         cycle,
       };
+      const noticeKey = `notice:${cycleKey}`;
       if (due.tokens >= Math.floor(due.threshold * COMPACTION_NOTICE_FRACTION)) {
-        sendNotice(pi, runtime, ctx, `notice:${cycleKey}`, mainContext);
+        sendNotice(pi, runtime, ctx, noticeKey, mainContext);
       }
       if (!due.due) return;
+      if (noticeAlreadySent(runtime, noticeKey)) {
+        debugLog(
+          "checkpoint.trigger_skip",
+          {
+            trigger,
+            sessionId,
+            cycle,
+            reason: "notice_sent",
+            fraction: due.fraction,
+            dueReason: due.reason,
+            mainContext,
+          },
+          runtime.config.debugLog === true,
+        );
+        return;
+      }
       if (runtime.isConsolidationRetryGated()) {
         debugLog(
           "checkpoint.trigger_skip",

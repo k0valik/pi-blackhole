@@ -1,12 +1,14 @@
 /**
- * Opt-in idle/cache-aware compaction.
+ * Opt-in after-expiry idle compaction.
  *
  * When a run settles with context near the effective threshold, arm a timer for
- * the active model's prompt-cache TTL (or an explicit configured delay). If the
- * session stays idle that long, compact deterministically using existing
- * checkpoints/VCC fallback: the next real request then starts from the smaller
- * compacted context instead of paying a cold full-context prefill after the
- * cache entry has expired. No extra model call is made by this trigger.
+ * the estimated prompt-cache expiry of the active session model. The deadline
+ * is derived from the last cache use on the active branch (a successful
+ * assistant request or a pi `cache_warm` usage entry) plus the declared model
+ * TTL (or the configured `idleCompactionCacheTtlMs` heuristic). Idle compaction
+ * fires AFTER expiry, deterministically using existing checkpoints/VCC
+ * fallback: no extra model call, no warm-up, and no prefix replay (after expiry
+ * there is no warm prefix to reuse).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesSkippedProvider } from "../../core/provider-skip.js";
@@ -27,6 +29,8 @@ export const DEFAULT_IDLE_COMPACTION_MIN_FRACTION = 0.85;
 export interface IdleCompactionConfig {
   idleCompaction: boolean;
   idleCompactionMinFraction: number;
+  idleCompactionCacheTtlMs?: number;
+  /** @deprecated Legacy alias for idleCompactionCacheTtlMs. */
   idleCompactionAfterMs?: number;
 }
 
@@ -34,7 +38,8 @@ export type IdleCompactionDecisionReason =
   | "disabled"
   | "below_fraction"
   | "unknown_cache_ttl"
-  | "not_idle_long_enough";
+  | "not_idle_long_enough"
+  | "no_cache_use";
 
 export interface IdleCompactionDecision {
   eligible: boolean;
@@ -54,6 +59,8 @@ export interface IdleCompactionEvaluationInput {
   lastActivityAt?: number;
   now?: number;
   env?: { PI_CACHE_RETENTION?: string };
+  /** Effective config retention (overrides env when set). */
+  retention?: string;
 }
 
 function normalizedMinFraction(value: number): number {
@@ -62,18 +69,26 @@ function normalizedMinFraction(value: number): number {
     : DEFAULT_IDLE_COMPACTION_MIN_FRACTION;
 }
 
+function effectiveTier(
+  env?: { PI_CACHE_RETENTION?: string },
+  retention?: string,
+): "none" | "short" | "long" {
+  const raw = (retention ?? env?.PI_CACHE_RETENTION ?? "").trim().toLowerCase();
+  return raw === "long" ? "long" : raw === "none" ? "none" : "short";
+}
+
 /**
  * Prompt-cache TTL for the active session model, in ms. Mirrors pi's own
- * retention resolution: an explicit `PI_CACHE_RETENTION=long` uses the long
- * tier; `none` disables caching; otherwise short is the default. Unknown or
- * invalid model metadata returns undefined so callers leave the feature off.
+ * retention resolution: explicit `long` uses the long tier, `none` disables
+ * caching, otherwise short is the default. Unknown/invalid metadata returns
+ * undefined so callers fall back to the configured heuristic or stay off.
  */
 export function resolveSessionCacheTtlMs(
   model: unknown,
   env: { PI_CACHE_RETENTION?: string } = process.env,
+  retention?: string,
 ): number | undefined {
-  const tierRaw = env?.PI_CACHE_RETENTION?.trim().toLowerCase();
-  const tier = tierRaw === "long" ? "long" : tierRaw === "none" ? "none" : "short";
+  const tier = effectiveTier(env, retention);
   if (tier === "none") return undefined;
   const promptCache = (model as { promptCache?: { short?: unknown; long?: unknown } } | undefined)
     ?.promptCache;
@@ -84,21 +99,29 @@ export function resolveSessionCacheTtlMs(
 }
 
 export function resolveIdleCompactionDelayMs(
-  config: Pick<IdleCompactionConfig, "idleCompactionAfterMs">,
+  config: Pick<IdleCompactionConfig, "idleCompactionCacheTtlMs" | "idleCompactionAfterMs">,
   model: unknown,
   env?: { PI_CACHE_RETENTION?: string },
+  retention?: string,
 ):
   | { requiredIdleMs: number; source: "configured" }
   | { requiredIdleMs: number; source: "cache-ttl"; cacheTtlMs: number }
   | { reason: "unknown_cache_ttl" } {
-  const configured = config.idleCompactionAfterMs;
+  const declared = resolveSessionCacheTtlMs(model, env, retention);
+  if (declared !== undefined) {
+    return { requiredIdleMs: declared, source: "cache-ttl", cacheTtlMs: declared };
+  }
+  const configured =
+    typeof config.idleCompactionCacheTtlMs === "number" &&
+    Number.isFinite(config.idleCompactionCacheTtlMs) &&
+    config.idleCompactionCacheTtlMs > 0
+      ? config.idleCompactionCacheTtlMs
+      : config.idleCompactionAfterMs;
   if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) {
     const bounded = Math.min(Math.floor(configured), MAX_TIMER_DELAY_MS);
     return { requiredIdleMs: bounded, source: "configured" };
   }
-  const cacheTtlMs = resolveSessionCacheTtlMs(model, env);
-  if (cacheTtlMs === undefined) return { reason: "unknown_cache_ttl" };
-  return { requiredIdleMs: cacheTtlMs, source: "cache-ttl", cacheTtlMs };
+  return { reason: "unknown_cache_ttl" };
 }
 
 export function evaluateIdleCompaction(
@@ -113,7 +136,7 @@ export function evaluateIdleCompaction(
   if (fractionOfThreshold < minFraction) {
     return { eligible: false, reason: "below_fraction", minFraction, fractionOfThreshold };
   }
-  const delay = resolveIdleCompactionDelayMs(input.config, input.model, input.env);
+  const delay = resolveIdleCompactionDelayMs(input.config, input.model, input.env, input.retention);
   if ("reason" in delay) {
     return { eligible: false, reason: delay.reason, minFraction, fractionOfThreshold };
   }
@@ -127,10 +150,77 @@ export function evaluateIdleCompaction(
     minFraction,
     fractionOfThreshold,
   };
+  if (input.lastActivityAt === undefined) {
+    return { eligible: false, reason: "no_cache_use", ...base };
+  }
   if (idleMs < delay.requiredIdleMs) {
     return { eligible: false, reason: "not_idle_long_enough", ...base };
   }
   return { eligible: true, ...base };
+}
+
+function parseTimeMs(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function matchesActiveModel(provider: unknown, modelId: unknown, activeModel: unknown): boolean {
+  const active = activeModel as { provider?: unknown; id?: unknown } | undefined;
+  if (!active?.provider && !active?.id) return true;
+  if (provider === undefined && modelId === undefined) return true;
+  if (active.provider !== undefined && provider !== undefined && active.provider !== provider) {
+    return false;
+  }
+  if (active.id !== undefined && modelId !== undefined && active.id !== modelId) return false;
+  return true;
+}
+
+/**
+ * Most recent cache use on the active branch after the latest compaction and
+ * model/thinking boundary. Counts successful/aborted assistant replies (request
+ * start time) and pi `cache_warm` usage entries for the active model; failed
+ * error replies do not count. Entries before the latest compaction belong to
+ * the old prefix and are ignored.
+ */
+export function findLastCacheUse(
+  entries: readonly Entry[],
+  model?: unknown,
+): { lastUseAt?: number; source?: "assistant" | "cache_warm" } {
+  let boundary = -1;
+  for (let i = 0; i < entries.length; i++) {
+    const type = (entries[i] as { type?: string }).type;
+    if (type === "compaction" || type === "model_change" || type === "thinking_level_change") {
+      boundary = i;
+    }
+  }
+  let best: { lastUseAt?: number; source?: "assistant" | "cache_warm" } = {};
+  for (let i = boundary + 1; i < entries.length; i++) {
+    const entry = entries[i] as any;
+    if (entry?.type === "message" && entry.message?.role === "assistant") {
+      if (entry.message.stopReason === "error") continue;
+      if (!matchesActiveModel(entry.message.provider, entry.message.model, model)) continue;
+      const at = Math.max(
+        parseTimeMs(entry.timestamp) ?? 0,
+        parseTimeMs(entry.message.timestamp) ?? 0,
+      );
+      if (at > 0 && (best.lastUseAt === undefined || at > best.lastUseAt)) {
+        best = { lastUseAt: at, source: "assistant" };
+      }
+      continue;
+    }
+    if (entry?.type === "usage" && entry.kind === "cache_warm") {
+      if (!matchesActiveModel(entry.provider, entry.model, model)) continue;
+      const at = parseTimeMs(entry.timestamp);
+      if (at !== undefined && (best.lastUseAt === undefined || at > best.lastUseAt)) {
+        best = { lastUseAt: at, source: "cache_warm" };
+      }
+    }
+  }
+  return best;
 }
 
 export interface IdleCompactionCtx {
@@ -139,6 +229,8 @@ export interface IdleCompactionCtx {
   ui?: { notify: (message: string, type?: "info" | "warning" | "error") => void };
   model?: unknown;
   isIdle?: () => boolean;
+  isBusy?: () => boolean;
+  hasPendingMessages?: () => boolean;
   compact: (options?: {
     onComplete?: (result?: unknown) => void;
     onError?: (error: { message: string }) => void;
@@ -171,17 +263,37 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerSessionId: string | undefined;
   let timerGeneration: RuntimeGeneration | undefined;
-  let lastActivityAt: number | undefined;
+  let timerCacheUseAt: number | undefined;
 
   const clearTimer = (): void => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     timerSessionId = undefined;
     timerGeneration = undefined;
+    timerCacheUseAt = undefined;
   };
 
-  const dbg = (event: string, data?: Record<string, unknown>): void => {
+  const dbg = (event: string, data?: Record<string, unknown>) => {
     debugLog(event, data, runtime.config.debugLog === true);
+  };
+
+  const scheduleFire = (
+    ctx: IdleCompactionCtx,
+    sessionId: string,
+    generation: RuntimeGeneration,
+    cacheUseAt: number,
+    deadline: number,
+  ): void => {
+    const delayMs = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, deadline - Date.now()));
+    timerSessionId = sessionId;
+    timerGeneration = generation;
+    timerCacheUseAt = cacheUseAt;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void fire(ctx);
+    }, delayMs);
+    timer.unref?.();
+    dbg("idle_compaction.armed", { sessionId, delayMs, cacheUseAt, deadline });
   };
 
   const armAfterSettled = (ctx: IdleCompactionCtx): void => {
@@ -209,44 +321,55 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         dbg("idle_compaction.skip", { reason: "not_idle" });
         return;
       }
+      if (ctx.hasPendingMessages?.() === true) {
+        dbg("idle_compaction.skip", { reason: "pending_messages" });
+        return;
+      }
       const entries = ctx.sessionManager.getBranch() as Entry[];
       const sessionId = sessionIdOf(ctx);
       if (!sessionId) return;
+      const baseline = findLastCacheUse(entries, ctx.model);
+      if (baseline.lastUseAt === undefined) {
+        dbg("idle_compaction.skip", { reason: "no_cache_use" });
+        return;
+      }
       const now = Date.now();
-      lastActivityAt = now;
       const measurement = measureContextUsage(entries, runtime.config, ctx.model as any);
-      const decision = evaluateIdleCompaction({
-        config: runtime.config,
-        measurement,
-        model: ctx.model,
-        lastActivityAt: now,
-        now,
-      });
-      const delayMs = decision.requiredIdleMs;
-      if (delayMs === undefined || !Number.isFinite(delayMs) || delayMs <= 0) {
-        dbg("idle_compaction.not_armed", {
-          reason: decision.reason,
-          fractionOfThreshold: Number(decision.fractionOfThreshold.toFixed(3)),
-          minFraction: decision.minFraction,
+      const minFraction = normalizedMinFraction(runtime.config.idleCompactionMinFraction);
+      const fraction = measurement.threshold > 0 ? measurement.tokens / measurement.threshold : 0;
+      if (fraction < minFraction) {
+        dbg("idle_compaction.skip", {
+          reason: "below_fraction",
+          fractionOfThreshold: Number(fraction.toFixed(3)),
+          minFraction,
         });
         return;
       }
+      const delay = resolveIdleCompactionDelayMs(
+        runtime.config,
+        ctx.model,
+        undefined,
+        runtime.config.cacheRetention,
+      );
+      if ("reason" in delay) {
+        dbg("idle_compaction.skip", { reason: delay.reason, fractionOfThreshold: fraction });
+        return;
+      }
+      const deadline = baseline.lastUseAt + delay.requiredIdleMs;
       const generation = runtime.captureGeneration(sessionId);
-      timerSessionId = sessionId;
-      timerGeneration = generation;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void fire(ctx);
-      }, delayMs);
-      timer.unref?.();
-      dbg("idle_compaction.armed", {
+      dbg("idle_compaction.plan", {
         sessionId,
-        delayMs,
-        source: decision.source,
-        cacheTtlMs: decision.cacheTtlMs,
-        fractionOfThreshold: Number(decision.fractionOfThreshold.toFixed(3)),
-        minFraction: decision.minFraction,
+        requiredIdleMs: delay.requiredIdleMs,
+        source: delay.source,
+        cacheTtlMs: "cacheTtlMs" in delay ? delay.cacheTtlMs : undefined,
+        lastUseAt: baseline.lastUseAt,
+        lastUseSource: baseline.source,
+        deadline,
+        now,
+        fractionOfThreshold: Number(fraction.toFixed(3)),
+        minFraction,
       });
+      scheduleFire(ctx, sessionId, generation, baseline.lastUseAt, deadline);
     } catch {
       clearTimer();
     }
@@ -255,9 +378,10 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
   const fire = async (ctx: IdleCompactionCtx): Promise<void> => {
     const expectedSessionId = timerSessionId;
     const expectedGeneration = timerGeneration;
-    const expectedActivityAt = lastActivityAt;
+    const expectedCacheUseAt = timerCacheUseAt;
     timerSessionId = undefined;
     timerGeneration = undefined;
+    timerCacheUseAt = undefined;
     try {
       if (
         runtime.config.compaction === "off" ||
@@ -289,8 +413,12 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         dbg("idle_compaction.skip", { reason: "stale_generation" });
         return;
       }
-      if (ctx.isIdle?.() === false) {
+      if (ctx.isIdle?.() === false || ctx.isBusy?.() === true) {
         dbg("idle_compaction.skip", { reason: "not_idle" });
+        return;
+      }
+      if (ctx.hasPendingMessages?.() === true) {
+        dbg("idle_compaction.skip", { reason: "pending_messages" });
         return;
       }
       if (runtime.compactInFlight) {
@@ -302,13 +430,30 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         return;
       }
       const entries = ctx.sessionManager.getBranch() as Entry[];
+      const baseline = findLastCacheUse(entries, ctx.model);
+      if (baseline.lastUseAt === undefined) {
+        dbg("idle_compaction.skip", { reason: "no_cache_use" });
+        return;
+      }
+      if (expectedCacheUseAt !== undefined && baseline.lastUseAt > expectedCacheUseAt) {
+        // A cache refresh (cache_warm) or newer real request moved the deadline.
+        dbg("idle_compaction.rearm", {
+          sessionId,
+          previousCacheUseAt: expectedCacheUseAt,
+          nextCacheUseAt: baseline.lastUseAt,
+          source: baseline.source,
+        });
+        armAfterSettled(ctx);
+        return;
+      }
       const measurement = measureContextUsage(entries, runtime.config, ctx.model as any);
       const decision = evaluateIdleCompaction({
         config: runtime.config,
         measurement,
         model: ctx.model,
-        lastActivityAt: expectedActivityAt,
+        lastActivityAt: baseline.lastUseAt,
         now: Date.now(),
+        retention: runtime.config.cacheRetention,
       });
       dbg("idle_compaction.evaluate", {
         eligible: decision.eligible,
@@ -320,12 +465,20 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         source: decision.source,
         cacheTtlMs: decision.cacheTtlMs,
       });
-      if (!decision.eligible) return;
+      if (!decision.eligible) {
+        if (decision.reason === "not_idle_long_enough" && decision.requiredIdleMs !== undefined) {
+          const remaining = Math.max(0, decision.requiredIdleMs - (decision.idleMs ?? 0));
+          const generation = runtime.captureGeneration(sessionId);
+          scheduleFire(ctx, sessionId, generation, baseline.lastUseAt, Date.now() + remaining);
+        }
+        return;
+      }
       if (!isCompactionEligible(ctx.sessionManager, entries, undefined, ctx.model as any)) {
         dbg("idle_compaction.skip", { reason: "not_eligible" });
         return;
       }
       runtime.compactInFlight = true;
+      runtime.idleCompactionActive = true;
       if (runtime.activeCheckpointObserver?.sessionId === sessionId) {
         const outcome = await runtime.waitForActiveCheckpointObserver(
           sessionId,
@@ -334,6 +487,7 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         dbg("idle_compaction.observer_grace", { sessionId, outcome });
         if (expectedGeneration && !runtime.isGenerationActive(expectedGeneration)) {
           runtime.compactInFlight = false;
+          runtime.idleCompactionActive = false;
           dbg("idle_compaction.skip", { reason: "stale_generation" });
           return;
         }
@@ -349,6 +503,8 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
       ctx.compact({
         onComplete: () => {
           runtime.compactInFlight = false;
+          runtime.idleCompactionActive = false;
+          runtime.suppressCacheWarmingUntilNextTurn = true;
           resetMidRunRetry(runtime);
           dbg("idle_compaction.complete", { sessionId });
           runtime.tryEmitInfo(
@@ -359,6 +515,7 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         },
         onError: (error) => {
           runtime.compactInFlight = false;
+          runtime.idleCompactionActive = false;
           const message = error?.message ?? String(error);
           const delay = recordMidRunFailure(runtime);
           dbg("idle_compaction.error", {
@@ -375,23 +532,32 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
       });
     } catch (error) {
       runtime.compactInFlight = false;
+      runtime.idleCompactionActive = false;
       dbg("idle_compaction.error", {
         message: error instanceof Error ? error.message : String(error),
       });
     }
   };
 
+  // Suppress pi's own idle cache warming of the fresh compacted prefix after
+  // idle compaction, until the next real turn.
+  pi.on("cache_warming_decision", () => {
+    if (runtime.suppressCacheWarmingUntilNextTurn) return { action: "stop" } as any;
+    return undefined;
+  });
+
   pi.on("session_start", () => {
     clearTimer();
-    lastActivityAt = undefined;
+    runtime.idleCompactionActive = false;
+    runtime.suppressCacheWarmingUntilNextTurn = false;
   });
   pi.on("session_shutdown", () => {
     clearTimer();
-    lastActivityAt = undefined;
+    runtime.idleCompactionActive = false;
   });
   pi.on("agent_start", () => {
     clearTimer();
-    lastActivityAt = undefined;
+    runtime.suppressCacheWarmingUntilNextTurn = false;
   });
   pi.on("agent_settled", (event, ctx) => {
     if ((event as { aborted?: unknown } | undefined)?.aborted === true) {

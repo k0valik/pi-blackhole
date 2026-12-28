@@ -199,6 +199,17 @@ export class Runtime {
   sizeSkippedInCycle: Set<string> = new Set();
   compactInFlight = false;
   compactHookInFlight = false;
+  /** Idle-triggered compaction is running (prefix replay must be skipped). */
+  idleCompactionActive = false;
+  /** Stop pi's idle prompt-cache warming of the fresh compacted prefix until
+   *  the next real turn. Cleared on agent_start/session_start. */
+  suppressCacheWarmingUntilNextTurn = false;
+  /** Prefix-compaction capture state (opaque here; owned by prefix-compaction). */
+  prefixPendingCapture?: unknown;
+  prefixCapture?: unknown;
+  prefixReplayInFlight = false;
+  /** A self_compact handoff was just appended; skip the extra prefix replay. */
+  agentSuppliedHandoffForNextCompact = false;
   /** Pending `self_compact` intent (idempotent, session-scoped). */
   pendingSelfCompact?: PendingSelfCompact;
   /** In-flight checkpoint observer run, serialized against compaction writers. */
@@ -368,6 +379,11 @@ export class Runtime {
       this.pendingSelfCompact = undefined;
       this.selfCompactContinuationSessionId = undefined;
       this.lastObserverBudget = undefined;
+      this.prefixCapture = undefined;
+      this.prefixPendingCapture = undefined;
+      this.agentSuppliedHandoffForNextCompact = false;
+      this.idleCompactionActive = false;
+      this.suppressCacheWarmingUntilNextTurn = false;
     }
     if (this.sessionIdentity !== undefined && this.sessionIdentity !== sessionIdentity) {
       this.lifecycleController.abort();

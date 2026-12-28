@@ -125,6 +125,7 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
   statusBar: "PI_BLACKHOLE_STATUSBAR",
   showWorkerNotifications: "PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS",
   idleCompaction: "PI_BLACKHOLE_IDLE_COMPACTION",
+  prefixCompaction: "PI_BLACKHOLE_PREFIX_COMPACTION",
   // Positive integers
   compactAfterTokens: {
     // Parser (not the plain string form) so an UNSET var never re-injects the
@@ -161,6 +162,13 @@ export const DECLARATIVE_ENV_OVERRIDES: Record<string, EnvOverride> = {
     parse: (raw: string) => {
       const n = Number.parseFloat(raw);
       return Number.isFinite(n) && n > 0 && n <= 1 ? n : undefined;
+    },
+  },
+  idleCompactionCacheTtlMs: {
+    var: "PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS",
+    parse: (raw: string) => {
+      const n = Number(raw);
+      return Number.isInteger(n) && n > 0 && n <= MAX_TIMER_DELAY_MS ? n : undefined;
     },
   },
   idleCompactionAfterMs: {

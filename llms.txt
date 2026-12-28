@@ -2,7 +2,7 @@
 
 docs/CONFIG.md is the authoritative source for configuration. Always check it first before relying on summaries from this file.
 
-**Active checkpointed branch config defaults:** `compactionSummaryMode: "append"`, `checkpointFractions: [0.35, 0.55]`, `observerGraceTimeoutMs: 30000`, `observerToolResultMaxChars: 10000`, `checkpointSummaryMaxTokens: 0` (derive 12% of effective threshold clamped to 1,500..40,000), `self_compact` eligible at 50%, preparation notice at 68%, hard-threshold backstop at 100% even with `midRunCompaction: "off"`. Committed observer checkpoints while the agent is active append a visible passive `blackhole-checkpoint` harness/environment context message (`display: true`, `triggerTurn: false`); it is never delivered after settle and never triggers a turn.
+**Active checkpointed branch config defaults:** `compactionSummaryMode: "append"`, `checkpointFractions: [0.35, 0.55]`, `observerGraceTimeoutMs: 30000`, `observerToolResultMaxChars: 10000`, `checkpointSummaryMaxTokens: 0` (derive 12% of effective threshold clamped to 1,500..40,000), `self_compact` eligible at 50%, preparation notice at 75%, hard-threshold backstop at 100% even with `midRunCompaction: "off"`. Committed observer checkpoints while the agent is active append a visible passive `blackhole-checkpoint` harness/environment context message (`display: true`, `triggerTurn: false`); it is never delivered after settle and never triggers a turn.
 
 pi-blackhole is a Pi extension that replaces Pi's costly LLM-based compaction with a fast, deterministic algorithm — and adds a durable memory layer that survives across compactions. On the active `feat/checkpointed-compaction` branch, a budgeted checkpoint observer maintains a rolling canonical session-state snapshot plus bounded deltas in branch entries, the main agent can submit a handoff with `self_compact`, and `/blackhole` compacts with existing checkpoints or deterministic VCC fallback. The dormant legacy observer/reflector/dropper runtime and pending writers were removed; historical ledger/pending files remain readable for compatibility.
 
@@ -276,9 +276,12 @@ Based on interview answers, build the config object. Write it to:
   "tailBehavior": "minimal",      // "minimal" (default) | "pi-default" | "unobserved"
   "contextPressureFallback": "off", // "off" (default) | "vcc"
   "showPreCompactionMessage": true, // copy latest eligible assistant output only if dropped (16 KiB cap); never enters context or memory
-  "idleCompaction": false,          // opt-in idle/cache-aware compaction after a settled run near the threshold; no extra LLM call
+  "idleCompaction": false,          // opt-in after-expiry idle compaction after a settled run near the threshold; deterministic, no extra LLM call/warm-up
   "idleCompactionMinFraction": 0.85, // fraction of effective threshold required before idle timer arms
-  "idleCompactionAfterMs": 0,       // explicit idle delay in ms; 0/unset derives from model prompt-cache TTL (unknown TTL = off)
+  "idleCompactionCacheTtlMs": 0,    // assumed prompt-cache TTL in ms when model.promptCache is absent; deadline = lastCacheUse + TTL (unknown = off)
+  "idleCompactionAfterMs": 0,       // deprecated alias for idleCompactionCacheTtlMs
+  "prefixCompaction": false,        // opt-in prefix-cache compaction replay summary merged as [Agent Summary]
+  // "prefixCompactionModel": { "provider": "...", "id": "...", "thinking": "..." }, // optional secondary replay target (cold canonical replay)
   "checkpointFractions": [0.35, 0.55], // observer checkpoint fractions of effective threshold
   "observerGraceTimeoutMs": 30000,    // wait for active observer before compacting; 0 cancels immediately
   "observerToolResultMaxChars": 10000, // observer tool results above this keep leading/trailing ~20% (0 disables)
@@ -475,7 +478,7 @@ These affect behavior but aren't user-configurable. Useful for diagnosis:
 | Observer attempts | 5 | `om/checkpoint/observer.ts` | Max model/attempt loop iterations per observer pass |
 | Checkpoint fractions | `[0.35, 0.55]` | `om/checkpoint/store.ts` | Default observer checkpoint schedule as fractions of the effective threshold |
 | `self_compact` eligibility | 50% | `om/checkpoint/store.ts` | Main agent may submit a handoff from this threshold fraction |
-| Preparation notice | 68% | `om/checkpoint/store.ts` | Steering notice asking the agent to stop and call `self_compact` |
+| Preparation notice | 75% | `om/checkpoint/store.ts` | Steering notice asking the agent to stop and call `self_compact` |
 | Retained tail budget | 25% of threshold | `core/tail-retention.ts` | Provider-visible raw tail cap after deterministic projection |
 | Tool-call argument trim | 2,000 tokens | `core/tail-retention.ts` | Arguments above this are middle-truncated in the retained tail |
 | Observer tool-result digest | 10,000 chars (configurable) | `om/checkpoint/observer.ts` | Default large-tool-result threshold; `observerToolResultMaxChars` |

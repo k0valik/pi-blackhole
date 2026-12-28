@@ -96,6 +96,7 @@ describe("registerCheckpointTrigger", () => {
     expect(notice).toContain("self_compact");
     expect(notice).toContain("forward-looking handoff");
     expect(notice.toLowerCase()).toContain("next action");
+    expect(observerPass).not.toHaveBeenCalled();
   });
 
   it("does not auto-run the observer in manual or pi-default compaction modes", async () => {

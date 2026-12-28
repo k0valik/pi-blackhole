@@ -360,6 +360,28 @@ export interface RenderCompactionSummaryInput {
   maxSummaryTokens?: number;
   /** 1-based ordinal of the compaction being rendered; defaults to prior + 1. */
   compactionNumber?: number;
+  /** Optional fresh agent summary from prefix-compaction replay. */
+  agentSummary?: string;
+  /** Dedicated cap for the agent summary section; defaults to 25% of maxSummaryTokens. */
+  agentSummaryMaxTokens?: number;
+}
+
+function renderAgentSummarySection(
+  agentSummary: string | undefined,
+  maxTokens: number | undefined,
+): string {
+  const raw = agentSummary?.trim();
+  if (!raw) return "";
+  const body = raw.replace(/^\[Agent Summary\]\s*/i, "").trim();
+  if (!body) return "";
+  const text = `[Agent Summary]\n${body}`;
+  return maxTokens && Number.isFinite(maxTokens) && maxTokens > 0
+    ? fitTextToTokens(
+        text,
+        Math.floor(maxTokens),
+        "[Agent summary truncated to token budget; use recall for full pre-compaction context.]",
+      )
+    : text;
 }
 
 function checkpointPinnedText(records: readonly StoredCheckpoint[]): string {
@@ -447,18 +469,24 @@ export function renderCheckpointCompactionSummary(
     input.maxSummaryTokens > 0
       ? Math.floor(input.maxSummaryTokens)
       : undefined;
+  const agentBudget =
+    input.agentSummaryMaxTokens ??
+    (maxSummaryTokens ? Math.max(200, Math.floor(maxSummaryTokens * 0.25)) : undefined);
+  const agentSection = renderAgentSummarySection(input.agentSummary, agentBudget);
+  const agentTokens = agentSection ? estimateStringTokens(agentSection) + 2 : 0;
   const historyBudget =
     input.historyBudgetTokens ??
     (maxSummaryTokens
-      ? Math.max(250, Math.floor(maxSummaryTokens * 0.2))
+      ? Math.max(250, Math.floor(maxSummaryTokens * 0.2) - agentTokens)
       : DEFAULT_HISTORY_BUDGET_TOKENS);
   const stateBudget = maxSummaryTokens
-    ? Math.max(300, Math.floor(maxSummaryTokens * 0.45))
+    ? Math.max(300, Math.floor(maxSummaryTokens * (agentSection ? 0.35 : 0.45)))
     : undefined;
   const sections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
-    renderCheckpointHistory(records, context, historyBudget),
+    agentSection,
+    renderCheckpointHistory(records, context, Math.max(120, historyBudget)),
     buildDeterministicAppendix({
       cwd: input.cwd,
       vccSummary: input.vccSummary,
@@ -527,12 +555,17 @@ function renderAppendOverlayContent(
 ): string {
   const latest = records.at(-1)!;
   const files = input.files ?? {};
+  const agentBudget =
+    input.agentSummaryMaxTokens ??
+    (maxOverlayTokens ? Math.max(200, Math.floor(maxOverlayTokens * 0.3)) : undefined);
+  const agentSection = renderAgentSummarySection(input.agentSummary, agentBudget);
   const stateBudget = maxOverlayTokens
-    ? Math.max(300, Math.floor(maxOverlayTokens * 0.55))
+    ? Math.max(300, Math.floor(maxOverlayTokens * (agentSection ? 0.4 : 0.55)))
     : undefined;
   const sections = [
     renderCompactionIndicator(input.entries, input.compactionNumber),
     renderCanonicalState(records, stateBudget ? { maxTokens: stateBudget } : {}),
+    agentSection,
     buildDeterministicAppendix({
       cwd: input.cwd,
       vccSummary: input.vccSummary,

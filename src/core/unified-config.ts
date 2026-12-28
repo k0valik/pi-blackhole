@@ -131,19 +131,30 @@ export interface UnifiedConfig {
    *  "off"    — only evaluate the threshold when the agent finishes a run (default) */
   midRunCompaction: "resume" | "pause" | "off";
 
-  /** Opt-in idle/cache-aware compaction (default false). When a run settles
-   *  with context at or above idleCompactionMinFraction of the effective
-   *  threshold, arm a timer for idleCompactionAfterMs (or the active model's
-   *  prompt-cache TTL when unset). If the session stays idle that long, compact
-   *  using existing checkpoints/VCC fallback without extra LLM calls. Unknown
-   *  cache TTLs leave the feature disabled unless an explicit delay is set. */
+  /** Opt-in idle/cache-aware compaction (default false). After expiry of the
+   *  active model's prompt cache, compact deterministically using existing
+   *  checkpoints/VCC fallback without extra LLM calls. Requires a declared
+   *  model.promptCache TTL or idleCompactionCacheTtlMs heuristic. */
   idleCompaction: boolean;
   /** Fraction of the effective threshold that must be reached before an idle
    *  timer may arm. Default 0.85; must be in (0, 1]. */
   idleCompactionMinFraction: number;
-  /** Explicit idle delay in ms before idle compaction fires. Optional; when
-   *  unset the model.promptCache TTL for the effective retention tier is used. */
+  /** Assumed prompt-cache TTL in ms used when the active model declares no
+   *  promptCache metadata. Semantics: cache deadline = lastCacheUse + TTL.
+   *  Optional; when unset the model.promptCache TTL is used. */
+  idleCompactionCacheTtlMs?: number;
+  /** @deprecated Legacy alias for idleCompactionCacheTtlMs (assumed cache TTL). */
   idleCompactionAfterMs?: number;
+
+  /** Opt-in prefix compaction replay: replay the captured session request to
+   *  the active model (exact cached prefix) or a configured secondary model,
+   *  appending one summary instruction, then merge the agent summary with the
+   *  deterministic checkpoint summary. */
+  prefixCompaction: boolean;
+  /** Optional target model for prefix compaction replay. Unset = active
+   *  session model (exact prefix-cache path). A different model uses a
+   *  canonical serialized replay and does not expect a prefix-cache hit. */
+  prefixCompactionModel?: OmModelConfig;
 
   /** Checkpoint-observer scheduling fractions of the effective compaction
    *  threshold, sorted ascending; each checkpoint in a cycle consumes the next
@@ -313,7 +324,9 @@ export const DEFAULTS: UnifiedConfig = {
   midRunCompaction: "off",
   idleCompaction: false,
   idleCompactionMinFraction: 0.85,
+  idleCompactionCacheTtlMs: undefined,
   idleCompactionAfterMs: undefined,
+  prefixCompaction: false,
   checkpointFractions: [0.35, 0.55],
   observerGraceTimeoutMs: 30_000,
   observerToolResultMaxChars: 10_000,
@@ -644,6 +657,7 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
 
   // Booleans — om
   if (typeof raw.idleCompaction === "boolean") c.idleCompaction = raw.idleCompaction;
+  if (typeof raw.prefixCompaction === "boolean") c.prefixCompaction = raw.prefixCompaction;
   if (
     typeof raw.idleCompactionMinFraction === "number" &&
     Number.isFinite(raw.idleCompactionMinFraction) &&
@@ -679,6 +693,7 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     "reflectionsPoolMaxTokens",
     "agentMaxTurns",
     "providerIdleTimeoutMs",
+    "idleCompactionCacheTtlMs",
     "idleCompactionAfterMs",
     "observerGraceTimeoutMs",
     "observerToolResultMaxChars",
@@ -703,7 +718,9 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
     const v = validator(raw[k]);
     if (v !== undefined) {
       if (
-        (k === "idleCompactionAfterMs" || k === "observerGraceTimeoutMs") &&
+        (k === "idleCompactionAfterMs" ||
+          k === "idleCompactionCacheTtlMs" ||
+          k === "observerGraceTimeoutMs") &&
         v > MAX_TIMER_DELAY_MS
       ) {
         continue;
@@ -721,6 +738,8 @@ function parseConfig(raw: Record<string, unknown>): Partial<UnifiedConfig> {
   if (model) c.model = model;
   const obsModel = parseModel(raw.observerModel);
   if (obsModel) c.observerModel = obsModel;
+  const prefixModel = parseModel(raw.prefixCompactionModel);
+  if (prefixModel) c.prefixCompactionModel = prefixModel;
 
   // Fallback model arrays
   const obsFallback = parseModelArray(raw.observerFallbackModels);

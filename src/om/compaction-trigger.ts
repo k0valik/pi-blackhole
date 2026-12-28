@@ -327,7 +327,12 @@ async function handleTurnEnd(
         ui,
         "Observational memory: self_compact accepted; compacting at turn boundary",
       );
-      await inlineCompact(ctx.sessionManager);
+      runtime.agentSuppliedHandoffForNextCompact = true;
+      try {
+        await inlineCompact(ctx.sessionManager);
+      } finally {
+        runtime.agentSuppliedHandoffForNextCompact = false;
+      }
       resetMidRunRetry(runtime);
       if (sessionId) runtime.selfCompactContinuationSessionId = sessionId;
       if (runtime.pendingSelfCompact?.id === pendingSelfCompact.id) {

@@ -47,6 +47,7 @@ const ZERO_MEANS_UNSET: ReadonlySet<string> = new Set([
   "compactAfterRatio",
   "compactReserveTokens",
   "idleCompactionAfterMs",
+  "idleCompactionCacheTtlMs",
 ]);
 
 describe("example-config.json completeness", () => {

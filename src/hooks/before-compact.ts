@@ -7,7 +7,11 @@
  *   and renderSummary to append observations/reflections to the output.
  * - This is the single joining point between pi-vcc and OM.
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  SessionBeforeCompactEvent,
+} from "@earendil-works/pi-coding-agent";
 import { convertToLlm, estimateTokens } from "@earendil-works/pi-coding-agent";
 import { writeFileSync } from "fs";
 import {
@@ -60,6 +64,12 @@ import {
 import { checkpointSummaryBudgetTokens, fitTextToTokens } from "../om/checkpoint/budget.js";
 import { collectCheckpointFileIndex } from "../om/checkpoint/files.js";
 import { collectCheckpoints, uncoveredSourceEntries } from "../om/checkpoint/store.js";
+import {
+  captureCoversSelectedIds,
+  getPrefixCapture,
+  runPrefixReplay,
+  type PrefixReplayResult,
+} from "../om/prefix-compaction/index.js";
 
 /**
  * Entries that belong to the provider-visible conversation tail. Distinct from
@@ -494,9 +504,15 @@ function noteYieldToPiSummarizer(omRuntime: Runtime, ctx: ExtensionContext, reas
 }
 
 export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) => {
-  pi.on("session_before_compact", (event, ctx) => {
+  const handle = (
+    event: SessionBeforeCompactEvent,
+    ctx: ExtensionContext,
+    prefixReplay?: PrefixReplayResult,
+  ): any => {
     const { preparation, branchEntries, customInstructions } = event;
     const isPiVcc = customInstructions === PI_VCC_COMPACT_INSTRUCTION;
+    const skipPrefixReplayForHandoff = omRuntime.agentSuppliedHandoffForNextCompact;
+    omRuntime.agentSuppliedHandoffForNextCompact = false;
 
     // Establish attribution for this attempt before config/context access can
     // throw. Every attempt overwrites stale state; success/failure hooks consume it.
@@ -897,6 +913,33 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     const agentSelectedIds = ownCut.selectedIds;
     const firstKeptEntryId = ownCut.firstKeptEntryId;
 
+    let effectivePrefixReplay = prefixReplay;
+    if (effectivePrefixReplay?.ok && effectivePrefixReplay.mode === "exact") {
+      const capture = getPrefixCapture(omRuntime);
+      if (
+        skipPrefixReplayForHandoff ||
+        !capture ||
+        !captureCoversSelectedIds(branchEntries as Entry[], capture, agentSelectedIds)
+      ) {
+        trace("before_compact.prefix_replay_discarded", {
+          reason: skipPrefixReplayForHandoff
+            ? "self_compact_handoff"
+            : !capture
+              ? "no_capture"
+              : "stale_capture",
+          captureLeafId: effectivePrefixReplay.captureLeafId,
+        });
+        effectivePrefixReplay = { ok: false, reason: "stale_capture" };
+      }
+    }
+    const agentSummaryText =
+      effectivePrefixReplay?.ok && effectivePrefixReplay.text?.trim()
+        ? effectivePrefixReplay.text.trim()
+        : undefined;
+    if (prefixReplay && !prefixReplay.ok) {
+      trace("before_compact.prefix_replay_failed", { reason: prefixReplay.reason });
+    }
+
     // ── Session-global indices for summary refs ──────────────────────
     // Recall numbers messages across the whole session file (all windows,
     // all branches); the selected window is zero-based. Map each selected
@@ -1052,6 +1095,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         fileIndex: checkpointFileIndex,
         files: { mode: "replace" },
         maxSummaryTokens: checkpointSectionBudget,
+        ...(agentSummaryText ? { agentSummary: agentSummaryText } : {}),
       });
     const withFallback = (summary: string | undefined): string | undefined => {
       if (!summary) return summary;
@@ -1072,8 +1116,11 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     };
     let checkpointSummary = memoryEnabled ? withFallback(renderCheckpoint()) : undefined;
     const rawSummary = checkpointSummary ?? vccSummary;
-    const summary =
-      memoryEnabled && !checkpointSummary ? capRenderedSummary(rawSummary) : rawSummary;
+    let summary = memoryEnabled && !checkpointSummary ? capRenderedSummary(rawSummary) : rawSummary;
+    if (!checkpointSummary && agentSummaryText) {
+      const agentSection = `[Agent Summary]\n${agentSummaryText.replace(/^\[Agent Summary\]\s*/i, "").trim()}`;
+      summary = `${rawSummary}\n\n${agentSection}`;
+    }
 
     // Append-mode provider projection: immutable delta-only segments plus one
     // mutable bottom overlay (canonical state + deterministic appendix).
@@ -1101,6 +1148,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
             maxSegmentTokens: appendSegmentBudget,
             maxOverlayTokens: appendOverlayBudget,
             throughCheckpointSequence: appendThroughCheckpointSequence,
+            ...(agentSummaryText ? { agentSummary: agentSummaryText } : {}),
           })
         : undefined;
     const appendOverlaySummary = appendMode
@@ -1532,14 +1580,56 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         details: {
           ...details,
           "om.folded": omDetails,
+          ...(effectivePrefixReplay?.ok
+            ? {
+                prefixCompaction: {
+                  mode: effectivePrefixReplay.mode,
+                  provider: effectivePrefixReplay.provider,
+                  model: effectivePrefixReplay.id,
+                  api: effectivePrefixReplay.api,
+                  captureLeafId: effectivePrefixReplay.captureLeafId,
+                  usage: effectivePrefixReplay.usage,
+                },
+              }
+            : {}),
           ...(effectiveTailBehavior === "unobserved" || pressureEnabled
             ? { "om.preserveSourceHistory": true }
             : {}),
         },
         tokensBefore: preparation.tokensBefore,
         firstKeptEntryId,
+        ...(effectivePrefixReplay?.ok && effectivePrefixReplay.usage
+          ? { usage: effectivePrefixReplay.usage }
+          : {}),
       },
     };
+  };
+
+  pi.on("session_before_compact", (event, ctx) => {
+    try {
+      omRuntime.ensureConfig(ctx.cwd ?? process.cwd(), (msg) => ctx.ui?.notify?.(msg, "warning"));
+      const isPiVcc = event.customInstructions === PI_VCC_COMPACT_INSTRUCTION;
+      const wantsReplay =
+        omRuntime.config.prefixCompaction === true &&
+        !omRuntime.idleCompactionActive &&
+        !omRuntime.agentSuppliedHandoffForNextCompact &&
+        !matchesSkippedProvider(omRuntime.config, ctx.model) &&
+        omRuntime.config.compactionEngine !== "pi-default" &&
+        (omRuntime.config.compaction !== "off" || isPiVcc) &&
+        (omRuntime.config.compaction !== "manual" || isPiVcc);
+      if (!wantsReplay) return handle(event, ctx);
+      const branchEntries = event.branchEntries as Entry[];
+      return runPrefixReplay({
+        runtime: omRuntime,
+        ctx,
+        branchEntries,
+        previousSummary: event.preparation?.previousSummary,
+        tokensBefore: event.preparation?.tokensBefore,
+        signal: event.signal,
+      }).then((result) => handle(event, ctx, result));
+    } catch {
+      return handle(event, ctx);
+    }
   });
 
   // Fire success toast for /compact path only (delayed to let UI settle).

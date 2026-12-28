@@ -41,7 +41,7 @@ export function resolveCheckpointFractions(config?: {
   return valid.length > 0 ? [...new Set(valid)].sort((a, b) => a - b) : CHECKPOINT_FRACTIONS;
 }
 /** Preparation notice fraction of the effective compaction threshold. */
-export const COMPACTION_NOTICE_FRACTION = 0.68;
+export const COMPACTION_NOTICE_FRACTION = 0.75;
 /** `self_compact` eligibility fraction of the effective compaction threshold. */
 export const SELF_COMPACT_ELIGIBLE_FRACTION = 0.5;
 

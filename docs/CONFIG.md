@@ -27,9 +27,12 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
   "contextPressureFallback": "off", // "off" | "vcc"
   "showPreCompactionMessage": true, // Copy the latest assistant output only if dropped (max 16 KiB)
   "midRunCompaction": "off",    // "resume" | "pause" | "off" (default: off)
-  "idleCompaction": false,       // opt-in idle/cache-aware compaction (default: false)
+  "idleCompaction": false,       // opt-in after-expiry idle compaction (default: false)
   "idleCompactionMinFraction": 0.85, // arm idle timer at this fraction of the effective threshold
-  "idleCompactionAfterMs": 0,    // explicit idle delay in ms; 0/unset derives from model.promptCache TTL
+  "idleCompactionCacheTtlMs": 0, // assumed prompt-cache TTL when model.promptCache is absent; 0/unset = unset
+  "idleCompactionAfterMs": 0,    // deprecated alias for idleCompactionCacheTtlMs (assumed cache TTL)
+  "prefixCompaction": false,     // opt-in prefix-compaction replay summary merged with checkpoints
+  // "prefixCompactionModel": { "provider": "...", "id": "...", "thinking": "..." }, // optional target model; unset = active model (exact cached prefix)
   "checkpointFractions": [0.35, 0.55], // observer checkpoint schedule fractions of the effective threshold
   "observerGraceTimeoutMs": 30000, // wait for an already-started observer checkpoint before compacting; 0 cancels immediately
   "observerToolResultMaxChars": 10000, // observer-only tool-result truncation threshold; keeps leading/trailing ~20%; 0 disables
@@ -239,32 +242,60 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 { "midRunCompaction": "pause" }
 ```
 
-### `idleCompaction`, `idleCompactionMinFraction`, `idleCompactionAfterMs`
+### `idleCompaction`, `idleCompactionMinFraction`, `idleCompactionCacheTtlMs`
 
-Opt-in **idle/cache-aware compaction** (default off). When a run has settled and the measured context is at or above `idleCompactionMinFraction` (default `0.85`) of the effective auto-compaction threshold, Blackhole arms a timer. If the session stays idle for the required delay, it compacts using existing checkpoints/VCC fallback without making another model call. The next real request then starts from the smaller compacted context instead of paying a cold full-context prefill after the provider prompt cache has expired.
+Opt-in **after-expiry idle compaction** (default off). When a run has settled and the measured context is at or above `idleCompactionMinFraction` (default `0.85`) of the effective auto-compaction threshold, Blackhole arms a timer for the estimated expiry of the active session model's prompt cache. **After** the cache has expired it compacts using existing checkpoints/VCC fallback without making another model call and without any post-compaction warm-up request. Idle compaction never runs prefix-compaction replay: after expiry there is no warm prefix to reuse.
 
-The delay prefers an explicit `idleCompactionAfterMs`; when unset it uses the active model's `promptCache` TTL for the effective retention tier (`PI_CACHE_RETENTION=long` selects the long tier, `none` disables; otherwise short). If neither is known, idle compaction remains off. Explicit delays above Node's maximum timer delay (`2,147,483,647` ms) are rejected by config/env parsing and runtime delay resolution clamps to that bound. Any turn start, session switch, abort, or successful compaction cancels the timer. It honors the normal compaction ownership gates (`compaction: "auto"`, `compactionEngine: "blackhole"`, skipped providers, persisted sessions, pending `self_compact` intents), waits for an already-started observer checkpoint within `observerGraceTimeoutMs`, and re-evaluates context pressure before firing.
+The deadline is `lastCacheUse + TTL`. `lastCacheUse` is the latest post-compaction cache use on the active branch for the active provider/model: a successful or aborted assistant request timestamp, or a pi `usage` entry with `kind: "cache_warm"` (so pi's idle cache warming moves the deadline). Error replies and entries before the latest compaction/model boundary are ignored; a session with no post-compaction cache use is not armed. TTL precedence: the model's declared `promptCache` for the effective retention tier (`config.cacheRetention`, then `PI_CACHE_RETENTION`; `long`/`none`/`short`), then the configured heuristic `idleCompactionCacheTtlMs` (legacy `idleCompactionAfterMs` is accepted as an alias). If neither is known, idle compaction stays off. Timer wake-ups reread the branch and re-arm when a `cache_warm` refreshed the cache. Values above Node's maximum timer delay (`2,147,483,647` ms) are rejected.
+
+Any turn start, session switch, abort, or successful compaction cancels the timer. It honors the normal compaction ownership gates (`compaction: "auto"`, `compactionEngine: "blackhole"`, skipped providers, persisted sessions, pending `self_compact` intents, pending messages), waits for an already-started observer checkpoint within `observerGraceTimeoutMs`, and re-evaluates context pressure before firing. After idle compaction completes, `cache_warming_decision` stops pi from warming the fresh compacted prefix until the next real turn. Pi's own idle warming requires declared `model.promptCache` metadata and `cacheWarming: "idle"`.
 
 ```jsonc
 // Default: off
 { "idleCompaction": false }
 
-// Opt in, firing after the model prompt-cache TTL elapses
-{ "idleCompaction": true, "idleCompactionAfterMs": 0 }
+// DeepSeek-style heuristic when the model declares no promptCache TTL: assumed 30-minute cache
+{ "idleCompaction": true, "idleCompactionCacheTtlMs": 1800000 }
 
-// Explicit 10-minute idle delay near 90% of the effective threshold
-{ "idleCompaction": true, "idleCompactionAfterMs": 600000, "idleCompactionMinFraction": 0.9 }
+// Require higher pressure before arming
+{ "idleCompaction": true, "idleCompactionCacheTtlMs": 1800000, "idleCompactionMinFraction": 0.9 }
 ```
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `idleCompaction` | boolean | `false` | Opt-in; no extra LLM call is made by the idle trigger |
+| `idleCompaction` | boolean | `false` | Opt-in; deterministic, no extra LLM call, no warm-up |
 | `idleCompactionMinFraction` | number | `0.85` | Must be in `(0, 1]`; fraction of the effective threshold |
-| `idleCompactionAfterMs` | number | unset (`0` = unset) | Optional explicit delay in ms; unset derives from model prompt-cache TTL; max `2,147,483,647` |
+| `idleCompactionCacheTtlMs` | number | unset (`0` = unset) | Assumed cache TTL in ms when `model.promptCache` is absent; deadline = lastCacheUse + TTL; max `2,147,483,647` |
+| `idleCompactionAfterMs` | number | unset | Deprecated alias for `idleCompactionCacheTtlMs` (assumed cache TTL, not a delay after settlement) |
+
+### `prefixCompaction`, `prefixCompactionModel`
+
+Opt-in **prefix compaction replay** (default off). When enabled and blackhole owns compaction, the extension captures the last successful provider request for the active session model (in memory; cleared on model/session/compaction/branch boundaries, unavailable after resume/reload) and, during `session_before_compact`, appends one summary instruction to a replay of that conversation. The parsed agent handoff is rendered as a budgeted `[Agent Summary]` section alongside the deterministic checkpoint state/history/appendix (append mode places it in the mutable overlay); it is not persisted as a checkpoint record and never replaces canonical checkpoint state. If replay fails, returns a tool call/empty reply, or the capture is stale (selected cut includes entries after the captured request leaf), compaction falls back deterministically.
+
+- **Same model (default):** `prefixCompactionModel` unset or matching the active provider/id replays the exact captured payload with only the appended instruction, preserving the provider prefix cache. Supported wire formats are resolved via `model.api`: `openai-completions`, `openai-responses`, and `anthropic-messages` (unsupported APIs fail closed). No output-token/thinking change is made; the exact request is reused.
+- **Secondary model:** a configured different provider/id receives a canonical serialized replay of the current session projection (no prefix-cache expectation, cold send) with its own context-window gate. There is no silent fallback to the session model on failure.
+- **Skipped cases:** `self_compact` already supplied the handoff (or is pending), idle/after-expiry compaction, skipped providers, and non-owner modes. No post-compaction warm-up request is ever sent.
+- **Stale capture safety:** exact replay is used only when the captured request leaf covers every entry selected for summarization; mid-run/tool-result entries added after the last answered request make the capture stale and fall back deterministically. Capture timing depends on `before_provider_request` extension order; if a later extension rewrites the payload the replay fails closed.
+
+```jsonc
+// Default: off
+{ "prefixCompaction": false }
+
+// Exact prefix-cache replay on the active session model
+{ "prefixCompaction": true }
+
+// Cheap secondary model (canonical replay, cold cache)
+{ "prefixCompaction": true, "prefixCompactionModel": { "provider": "stepfun", "id": "step-5", "thinking": "medium" } }
+```
+
+| Key | Type | Default | Notes |
+|-----|------|---------|-------|
+| `prefixCompaction` | boolean | `false` | Opt-in; adds one summary request during compaction when eligible |
+| `prefixCompactionModel` | model object | unset | Optional target model; unset/active model uses exact captured payload; secondary uses canonical replay; invalid model fails closed to deterministic |
 
 ### `checkpointFractions`
 
-Observer checkpoint schedule within each compaction cycle, expressed as fractions of the effective compaction threshold. Default `[0.35, 0.55]`. Values must be numbers in `(0, 1]`; the loader filters invalid entries, deduplicates, and sorts ascending. Each committed checkpoint in a cycle consumes the next fraction slot; once all slots are consumed, the background trigger can still run early when uncovered tokens reach the observer's usable input budget (`observerSpacingTokens`). The preparation notice stays at `0.68` and `self_compact` eligibility at `0.50` (code constants, not part of this array). Automatic checkpoint scheduling is suppressed in `compaction: "manual"`/`"off"` and `compactionEngine: "pi-default"`; manual `/blackhole` runs the observer first when `nextCheckpointDue` reports due, then compacts with available checkpoints (or VCC fallback).
+Observer checkpoint schedule within each compaction cycle, expressed as fractions of the effective compaction threshold. Default `[0.35, 0.55]`. Values must be numbers in `(0, 1]`; the loader filters invalid entries, deduplicates, and sorts ascending. Each committed checkpoint in a cycle consumes the next fraction slot; once all slots are consumed, the background trigger can still run early when uncovered tokens reach the observer's usable input budget (`observerSpacingTokens`). The preparation notice stays at `0.75` and `self_compact` eligibility at `0.50` (code constants, not part of this array). Automatic checkpoint scheduling is suppressed in `compaction: "manual"`/`"off"` and `compactionEngine: "pi-default"`; manual `/blackhole` runs the observer first when `nextCheckpointDue` reports due, then compacts with available checkpoints (or VCC fallback).
 
 | Type | Default | Range |
 |------|---------|-------|
@@ -700,7 +731,9 @@ Boolean parsing accepts `1`, `true`, `yes`, `on` (and `0`, `false`, `no`, `off`)
 | `PI_BLACKHOLE_MID_RUN_COMPACTION` | `midRunCompaction` (`resume` \| `pause` \| `off`) | `PI_BLACKHOLE_MID_RUN_COMPACTION=resume` |
 | `PI_BLACKHOLE_IDLE_COMPACTION` | `idleCompaction` (`true` \| `false`) | `PI_BLACKHOLE_IDLE_COMPACTION=true` |
 | `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION` | `idleCompactionMinFraction` (`0`–`1`] | `PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION=0.9` |
-| `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` (ms) | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS=600000` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS` | `idleCompactionCacheTtlMs` (ms) | `PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS=1800000` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` (deprecated alias) | `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS=1800000` |
+| `PI_BLACKHOLE_PREFIX_COMPACTION` | `prefixCompaction` (`true` \| `false`) | `PI_BLACKHOLE_PREFIX_COMPACTION=true` |
 | `PI_BLACKHOLE_CHECKPOINT_FRACTIONS` | `checkpointFractions` (comma-separated fractions) | `PI_BLACKHOLE_CHECKPOINT_FRACTIONS=0.35,0.6` |
 | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS` | `observerGraceTimeoutMs` (ms) | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS=15000` |
 | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` (chars) | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS=10000` |
@@ -734,6 +767,7 @@ Boolean fields:
 | `PI_BLACKHOLE_STATUSBAR` | `statusBar` |
 | `PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS` | `showWorkerNotifications` |
 | `PI_BLACKHOLE_IDLE_COMPACTION` | `idleCompaction` |
+| `PI_BLACKHOLE_PREFIX_COMPACTION` | `prefixCompaction` |
 
 Enum fields (case-insensitive; invalid values fall back):
 
@@ -760,7 +794,8 @@ Integer fields (invalid values fall back; `reflectionsPoolMaxTokens` also accept
 | `PI_BLACKHOLE_AGENT_MAX_TURNS` | `agentMaxTurns` |
 | `PI_BLACKHOLE_PROVIDER_IDLE_TIMEOUT_MS` | `providerIdleTimeoutMs` |
 | `PI_BLACKHOLE_WORKER_ATTEMPT_TIMEOUT_MS` | `workerAttemptTimeoutMs` |
-| `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS` | `idleCompactionCacheTtlMs` |
+| `PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS` | `idleCompactionAfterMs` (deprecated alias) |
 | `PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS` | `observerGraceTimeoutMs` |
 | `PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS` | `observerToolResultMaxChars` |
 | `PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS` | `checkpointSummaryMaxTokens` |

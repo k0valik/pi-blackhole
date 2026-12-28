@@ -7,6 +7,7 @@ import { Runtime } from "../src/om/runtime.js";
 import {
   DEFAULT_IDLE_COMPACTION_MIN_FRACTION,
   evaluateIdleCompaction,
+  findLastCacheUse,
   registerIdleCompactionTrigger,
   resolveIdleCompactionDelayMs,
   resolveSessionCacheTtlMs,
@@ -20,6 +21,28 @@ function messageEntry(id: string, text: string): Entry {
     timestamp: "2026-12-19T10:00:00.000Z",
     message: { role: "user", content: [{ type: "text", text }] },
   };
+}
+
+function assistantEntry(
+  id: string,
+  text: string,
+  at: number = Date.now(),
+  provider = "test",
+  model = "model",
+): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: new Date(at).toISOString(),
+    message: {
+      role: "assistant",
+      provider,
+      model,
+      stopReason: "stop",
+      timestamp: at,
+      content: [{ type: "text", text }],
+    },
+  } as Entry;
 }
 
 const baseConfig = {
@@ -42,6 +65,7 @@ describe("idle compaction configuration", () => {
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS;
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS;
     delete process.env.PI_BLACKHOLE_CHECKPOINT_FRACTIONS;
     delete process.env.PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS;
     delete process.env.PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS;
@@ -52,6 +76,7 @@ describe("idle compaction configuration", () => {
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION;
     delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS;
+    delete process.env.PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS;
     delete process.env.PI_BLACKHOLE_CHECKPOINT_FRACTIONS;
     delete process.env.PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS;
     delete process.env.PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS;
@@ -130,6 +155,32 @@ describe("idle compaction configuration", () => {
       checkpointSummaryMaxTokens: 5000,
     });
   });
+
+  it("parses prefix compaction config and idle cache TTL heuristic", () => {
+    write({
+      prefixCompaction: true,
+      prefixCompactionModel: { provider: "stepfun", id: "step-5", thinking: "medium" },
+      idleCompaction: true,
+      idleCompactionCacheTtlMs: 1_800_000,
+    });
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      prefixCompaction: true,
+      prefixCompactionModel: { provider: "stepfun", id: "step-5", thinking: "medium" },
+      idleCompaction: true,
+      idleCompactionCacheTtlMs: 1_800_000,
+    });
+    write({ idleCompactionCacheTtlMs: 2_147_483_648, prefixCompaction: "yes" });
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      idleCompactionCacheTtlMs: undefined,
+      prefixCompaction: false,
+    });
+    process.env.PI_BLACKHOLE_PREFIX_COMPACTION = "true";
+    process.env.PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS = "900000";
+    expect(loadUnifiedConfig(dir)).toMatchObject({
+      prefixCompaction: true,
+      idleCompactionCacheTtlMs: 900_000,
+    });
+  });
 });
 
 describe("idle compaction policy", () => {
@@ -142,14 +193,22 @@ describe("idle compaction policy", () => {
     expect(resolveSessionCacheTtlMs({ promptCache: { short: 0 } }, {})).toBeUndefined();
   });
 
-  it("prefers an explicit delay over the model cache TTL", () => {
+  it("prefers declared model cache TTL and falls back to configured assumed TTL", () => {
     expect(
       resolveIdleCompactionDelayMs(
-        { idleCompactionAfterMs: 5000 },
+        { idleCompactionCacheTtlMs: 5000 },
         { promptCache: { short: 10 } },
         {},
       ),
-    ).toEqual({ requiredIdleMs: 5000, source: "configured" });
+    ).toEqual({ requiredIdleMs: 10_000, source: "cache-ttl", cacheTtlMs: 10_000 });
+    expect(resolveIdleCompactionDelayMs({ idleCompactionCacheTtlMs: 5000 }, {}, {})).toEqual({
+      requiredIdleMs: 5000,
+      source: "configured",
+    });
+    expect(resolveIdleCompactionDelayMs({ idleCompactionAfterMs: 5000 }, {}, {})).toEqual({
+      requiredIdleMs: 5000,
+      source: "configured",
+    });
     expect(resolveIdleCompactionDelayMs({}, { promptCache: { short: 10 } }, {})).toEqual({
       requiredIdleMs: 10_000,
       source: "cache-ttl",
@@ -227,7 +286,7 @@ describe("idle compaction policy", () => {
 
 function setupTrigger(
   configOverrides: Record<string, unknown> = {},
-  entries: Entry[] = [messageEntry("big", "x".repeat(5000))],
+  entries: Entry[] = [messageEntry("big", "x".repeat(5000)), assistantEntry("assistant-1", "done")],
 ) {
   const handlers = new Map<string, any>();
   const pi: any = {
@@ -246,6 +305,8 @@ function setupTrigger(
   runtime.config.idleCompaction = true;
   runtime.config.idleCompactionMinFraction = DEFAULT_IDLE_COMPACTION_MIN_FRACTION;
   runtime.config.idleCompactionAfterMs = undefined;
+  runtime.config.idleCompactionCacheTtlMs = undefined;
+  runtime.config.cacheRetention = undefined;
   runtime.config.skipForProviders = [];
   runtime.config.debugLog = false;
   Object.assign(runtime.config, configOverrides);
@@ -295,7 +356,7 @@ describe("idle compaction trigger", () => {
   });
 
   it("uses an explicit idle delay even without model cache metadata", () => {
-    const { handlers, ctx } = setupTrigger({ idleCompactionAfterMs: 5000 });
+    const { handlers, ctx } = setupTrigger({ idleCompactionCacheTtlMs: 5000 });
     ctx.model.promptCache = undefined;
     handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
     vi.advanceTimersByTime(4_999);
@@ -311,7 +372,7 @@ describe("idle compaction trigger", () => {
     expect(disabled.ctx.compact).not.toHaveBeenCalled();
 
     const below = setupTrigger();
-    below.setEntries([messageEntry("small", "x")]);
+    below.setEntries([messageEntry("small", "x"), assistantEntry("assistant-2", "ok")]);
     below.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, below.ctx);
     vi.advanceTimersByTime(60_000);
     expect(below.ctx.compact).not.toHaveBeenCalled();
@@ -377,5 +438,86 @@ describe("idle compaction trigger", () => {
     skipped.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, skipped.ctx);
     vi.advanceTimersByTime(20_000);
     expect(skipped.ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it("finds the last cache use after compaction, filtering model and error entries", () => {
+    const now = Date.now();
+    const entries: Entry[] = [
+      messageEntry("u1", "hi"),
+      assistantEntry("a1", "ok", now - 50_000),
+      {
+        type: "compaction",
+        id: "c1",
+        summary: "s",
+        firstKeptEntryId: "u1",
+        timestamp: new Date(now - 40_000).toISOString(),
+      } as any,
+      assistantEntry("a2", "after", now - 30_000),
+      assistantEntry("a3", "other", now - 10_000, "other", "model"),
+      assistantEntry("a4", "failed", now - 5_000),
+    ];
+    (entries[5] as any).message.stopReason = "error";
+    entries.push({
+      type: "usage",
+      id: "warm",
+      kind: "cache_warm",
+      provider: "test",
+      model: "model",
+      timestamp: new Date(now - 20_000).toISOString(),
+    } as any);
+    const baseline = findLastCacheUse(entries, { provider: "test", id: "model" });
+    expect(baseline).toEqual({ lastUseAt: now - 20_000, source: "cache_warm" });
+  });
+
+  it("does not arm without post-compaction cache use", () => {
+    const { handlers, ctx } = setupTrigger();
+    ctx.sessionManager.getBranch = () => [
+      {
+        type: "compaction",
+        id: "c1",
+        summary: "s",
+        firstKeptEntryId: "u1",
+        timestamp: new Date().toISOString(),
+      },
+      messageEntry("u1", "x".repeat(5000)),
+    ];
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(60_000);
+    expect(ctx.compact).not.toHaveBeenCalled();
+  });
+
+  it("re-arms when a cache_warm entry moves the deadline", () => {
+    const { handlers, ctx, setEntries } = setupTrigger();
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(5_000);
+    setEntries([
+      messageEntry("big", "x".repeat(5000)),
+      assistantEntry("assistant-1", "done", Date.now() - 5_000),
+      {
+        type: "usage",
+        id: "warm",
+        kind: "cache_warm",
+        provider: "test",
+        model: "model",
+        timestamp: new Date(Date.now()).toISOString(),
+      } as any,
+    ]);
+    vi.advanceTimersByTime(5_000);
+    expect(ctx.compact).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(4_999);
+    expect(ctx.compact).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(ctx.compact).toHaveBeenCalledOnce();
+  });
+
+  it("suppresses post-compaction cache warming until the next real turn", () => {
+    const { handlers, runtime, ctx } = setupTrigger();
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(10_000);
+    expect(ctx.compact).toHaveBeenCalledOnce();
+    expect(handlers.get("cache_warming_decision")({}, ctx)).toEqual({ action: "stop" });
+    handlers.get("agent_start")({ type: "agent_start" }, ctx);
+    expect(handlers.get("cache_warming_decision")({}, ctx)).toBeUndefined();
+    expect(runtime.idleCompactionActive).toBe(false);
   });
 });

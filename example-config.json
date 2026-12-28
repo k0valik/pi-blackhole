@@ -1,10 +1,9 @@
 {
-  "_comment": "blackhole unified configuration v2 — ~/.pi/agent/pi-blackhole/pi-blackhole-config.json",
+  "_comment": "blackhole unified configuration v2 \u2014 ~/.pi/agent/pi-blackhole/pi-blackhole-config.json",
   "_all_settings_in_one_file": true,
-  "_new_keys": "compaction, compactionEngine, compactionSummaryMode, tailBehavior, sessionFallback — new config surface",
-  "_renamed": "was example-config-v2.json; old example-config.json → example-config-old.json",
+  "_new_keys": "compaction, compactionEngine, compactionSummaryMode, tailBehavior, sessionFallback \u2014 new config surface",
+  "_renamed": "was example-config-v2.json; old example-config.json \u2192 example-config-old.json",
   "_comment_modelCooldowns": "Each model entry accepts cooldownHours (default 1h; rate-limit/quota/billing, config/auth and unknown failures; 0 disables all persisted cooldowns) and cooldownMinutesTransient (default 5m; network/overload/5xx; 0 = in-cycle only). Content refusals never persist a cooldown.",
-
   "compaction": "auto",
   "compactionEngine": "blackhole",
   "compactionSummaryMode": "append",
@@ -22,10 +21,8 @@
   "compactAfterTokens": 0,
   "compactAfterRatio": 0,
   "compactReserveTokens": 0,
-
   "skipForProviders": [],
-  "_comment_skipForProviders": "EXPERIMENTAL compatibility shim (pi-codex-compaction coexistence): providers for which blackhole steps aside entirely — no compaction, no observational-memory consolidation. Entries: bare provider or 'provider:api'. Env override PI_BLACKHOLE_SKIP_PROVIDERS (comma-separated). Default [] = disabled. Deliberately unsurfaced in README/CONFIG.md; do not rely on it.",
-
+  "_comment_skipForProviders": "EXPERIMENTAL compatibility shim (pi-codex-compaction coexistence): providers for which blackhole steps aside entirely \u2014 no compaction, no observational-memory consolidation. Entries: bare provider or 'provider:api'. Env override PI_BLACKHOLE_SKIP_PROVIDERS (comma-separated). Default [] = disabled. Deliberately unsurfaced in README/CONFIG.md; do not rely on it.",
   "model": {
     "_comment": "Base model (last fallback before session model).",
     "provider": "openrouter",
@@ -33,7 +30,6 @@
     "thinking": "low",
     "cooldownHours": 6
   },
-
   "observerModel": {
     "_comment": "Observer primary: Qwen3 Next 80B via OpenRouter free (strong extraction with reasoning).",
     "provider": "openrouter",
@@ -57,17 +53,33 @@
       "cooldownHours": 6
     }
   ],
-
   "compactAfterPreset": "default",
   "_comment_compactAfterPreset": "Compaction threshold preset selection (default 'default'). The no-knob default is no longer a fixed 81000 tokens: the built-in 'default' curve supplies the ratio bound for the composed threshold (floor(window x ratio), 0.90 @ 32,768 -> 0.40 @ 1,048,576). The effective threshold is min(cap, ratio x window, window - reserve); a file compactAfterTokens of exactly 81000 is legacy scaffold residue and is dropped at load.",
   "compactAfterPresets": {
     "default": [
-      { "window": 32768, "ratio": 0.9 },
-      { "window": 131072, "ratio": 0.8 },
-      { "window": 262144, "ratio": 0.7 },
-      { "window": 1048576, "ratio": 0.4 }
+      {
+        "window": 32768,
+        "ratio": 0.9
+      },
+      {
+        "window": 131072,
+        "ratio": 0.8
+      },
+      {
+        "window": 262144,
+        "ratio": 0.7
+      },
+      {
+        "window": 1048576,
+        "ratio": 0.4
+      }
     ],
-    "early-1m": [{ "window": 131072, "ratio": 0.6 }]
+    "early-1m": [
+      {
+        "window": 131072,
+        "ratio": 0.6
+      }
+    ]
   },
   "_comment_compactAfterPresets": "Hand-edited preset definitions only - never a settings-modal field, and config saves carry them verbatim. Same-name entries override the built-in curve; new names extend the table and appear in the modal's preset select. 'early-1m' is an example user preset (single anchor = constant ratio).",
   "retainedToolOutputMaxTokens": 20000,
@@ -77,7 +89,6 @@
   "agentMaxTurns": 16,
   "providerIdleTimeoutMs": 0,
   "workerAttemptTimeoutMs": 0,
-
   "memory": true,
   "subagentMemory": "off",
   "sessionFallback": false,
@@ -88,59 +99,65 @@
   "showWorkerNotifications": true,
   "debug": false,
   "debugLog": false,
-
   "_notes": [
     "v2 config surface:",
-    "  compaction (auto|manual|off) — how compaction triggers",
-    "  compactionEngine (blackhole|pi-default) — who handles it",
-    "  compactionSummaryMode (default|append) — replace one summary or freeze auto-compaction segments (default: append)",
-    "  tailBehavior (pi-default|minimal|unobserved) — how much stays visible",
-    "  midRunCompaction (resume|pause|off) — threshold check during tool loops",
-    "  idleCompaction (true|false, default false) — opt-in idle/cache-aware compaction after a settled run near the threshold; uses existing checkpoints/VCC summary with no extra LLM call",
-    "  idleCompactionMinFraction (0-1, default 0.85) — fraction of effective threshold required before idle compaction arms",
-    "  idleCompactionAfterMs (ms, 0=not set) — explicit idle delay before firing; when unset, derives from the active model's prompt-cache TTL (unknown TTL leaves idle compaction off)",
-    "  checkpointFractions (array of fractions in (0,1], default [0.35, 0.55]) — observer checkpoint schedule within each compaction cycle; after these slots, observer-budget spacing applies",
-    "  observerGraceTimeoutMs (ms, 0=cancel immediately, default 30000) — how long compaction waits for an already-started observer checkpoint before cancelling it",
-    "  observerToolResultMaxChars (chars, 0=disabled, default 10000) — observer tool results above this size keep leading/trailing ~20% excerpts; omitted chars remain recallable",
-    "  checkpointSummaryMaxTokens (tokens, 0=derive, default 0) — rendered checkpoint summary cap; 0 derives 12% of the effective threshold clamped to 1500..40000",
-    "  showPreCompactionMessage (true|false) — display-only copy of the latest assistant answer, only if compaction dropped it; rendered under the compaction card and never sent to the model",
-    "  compactAfterTokens (0=not set) — optional absolute cap composed with ratio/reserve bounds by minimum; any value other than 81000, while 0 means unset",
-    "  compactAfterRatio (0-1, 0=not set) — opt-in explicit ratio bound floor(contextWindow x ratio), replacing the preset ratio; re-derived on every check so /model changes take effect",
-    "  compactReserveTokens (0=not set) — opt-in headroom bound window - reserve, composed with cap/ratio bounds by minimum",
-    "  retainedToolOutputMaxTokens — newest-first historical tool-output text budget; older text remains available through recall",
-    "  recallResponseMaxChars (default 48000, 0=unbounded) — cap on a single recall tool / /blackhole-recall response; per-entry and per-line shares are derived from it",
-    "  observationsPoolMaxTokens / reflectionsPoolMaxTokens — historical ledger rendering caps for legacy om.* records only; checkpoint observer output uses checkpointSummaryMaxTokens",
-    "  append rebase — pressure plus useful saving at existing compactions; cadence unchanged",
-    "  sessionFallback (true|false) — false by default: opt in to the session model as last-resort observer fallback",
-    "  fullFoldAlways (true|false) — historical ledger rendering: treat every compaction as a full-fold boundary for legacy reflections/drops",
-    "  reflectionTimestamps / reflectionSupersedes — historical ledger rendering toggles for legacy om.* records",
-    "  statusBar (true|false) — footer checkpoint/context gauges (O/S/X) plus observer events",
-    "  showWorkerNotifications (true|false) — routine checkpoint-observer progress toasts; false leaves warnings, errors and command output visible (observer notification/debug wiring tracked in work_docs/plan-checkpointed-compaction-rework.md)",
-    "  providerIdleTimeoutMs (ms, 0=disabled, unset=inherit pi default) — body-idle timeout for background observer provider streams",
-    "  workerAttemptTimeoutMs (ms, 0/unset=disabled, max 2147483647) — hard elapsed deadline per observer/model attempt; a configured candidate's timeout engages its cooldown + the next fallback; the session fallback is tried once per observer pass, with no cooldown",
-    "  cacheRetention (none|short|long, unset=inherit pi's effective setting) — prompt-cache retention for the checkpoint observer stream; left unset here on purpose, since pinning \"short\" downgrades a host whose effective setting is longer. \"long\" is opt-in, and adapters that lack it ignore the value",
-    "  compactAfterPreset / compactAfterPresets — auto-compaction preset ratio curve selection + definitions (default curve 0.90@32k → 0.40@1M), composed with cap/reserve bounds; a file compactAfterTokens of exactly 81000 is legacy residue and is dropped",
+    "  compaction (auto|manual|off) \u2014 how compaction triggers",
+    "  compactionEngine (blackhole|pi-default) \u2014 who handles it",
+    "  compactionSummaryMode (default|append) \u2014 replace one summary or freeze auto-compaction segments (default: append)",
+    "  tailBehavior (pi-default|minimal|unobserved) \u2014 how much stays visible",
+    "  midRunCompaction (resume|pause|off) \u2014 threshold check during tool loops",
+    "  idleCompaction (true|false, default false) \u2014 opt-in idle/cache-aware compaction after a settled run near the threshold; uses existing checkpoints/VCC summary with no extra LLM call",
+    "  idleCompactionMinFraction (0-1, default 0.85) \u2014 fraction of effective threshold required before idle compaction arms",
+    "  idleCompactionAfterMs (ms, 0=not set) \u2014 explicit idle delay before firing; when unset, derives from the active model's prompt-cache TTL (unknown TTL leaves idle compaction off)",
+    "  checkpointFractions (array of fractions in (0,1], default [0.35, 0.55]) \u2014 observer checkpoint schedule within each compaction cycle; after these slots, observer-budget spacing applies",
+    "  observerGraceTimeoutMs (ms, 0=cancel immediately, default 30000) \u2014 how long compaction waits for an already-started observer checkpoint before cancelling it",
+    "  observerToolResultMaxChars (chars, 0=disabled, default 10000) \u2014 observer tool results above this size keep leading/trailing ~20% excerpts; omitted chars remain recallable",
+    "  checkpointSummaryMaxTokens (tokens, 0=derive, default 0) \u2014 rendered checkpoint summary cap; 0 derives 12% of the effective threshold clamped to 1500..40000",
+    "  showPreCompactionMessage (true|false) \u2014 display-only copy of the latest assistant answer, only if compaction dropped it; rendered under the compaction card and never sent to the model",
+    "  compactAfterTokens (0=not set) \u2014 optional absolute cap composed with ratio/reserve bounds by minimum; any value other than 81000, while 0 means unset",
+    "  compactAfterRatio (0-1, 0=not set) \u2014 opt-in explicit ratio bound floor(contextWindow x ratio), replacing the preset ratio; re-derived on every check so /model changes take effect",
+    "  compactReserveTokens (0=not set) \u2014 opt-in headroom bound window - reserve, composed with cap/ratio bounds by minimum",
+    "  retainedToolOutputMaxTokens \u2014 newest-first historical tool-output text budget; older text remains available through recall",
+    "  recallResponseMaxChars (default 48000, 0=unbounded) \u2014 cap on a single recall tool / /blackhole-recall response; per-entry and per-line shares are derived from it",
+    "  observationsPoolMaxTokens / reflectionsPoolMaxTokens \u2014 historical ledger rendering caps for legacy om.* records only; checkpoint observer output uses checkpointSummaryMaxTokens",
+    "  append rebase \u2014 pressure plus useful saving at existing compactions; cadence unchanged",
+    "  sessionFallback (true|false) \u2014 false by default: opt in to the session model as last-resort observer fallback",
+    "  fullFoldAlways (true|false) \u2014 historical ledger rendering: treat every compaction as a full-fold boundary for legacy reflections/drops",
+    "  reflectionTimestamps / reflectionSupersedes \u2014 historical ledger rendering toggles for legacy om.* records",
+    "  statusBar (true|false) \u2014 footer checkpoint/context gauges (O/S/X) plus observer events",
+    "  showWorkerNotifications (true|false) \u2014 routine checkpoint-observer progress toasts; false leaves warnings, errors and command output visible (observer notification/debug wiring tracked in work_docs/plan-checkpointed-compaction-rework.md)",
+    "  providerIdleTimeoutMs (ms, 0=disabled, unset=inherit pi default) \u2014 body-idle timeout for background observer provider streams",
+    "  workerAttemptTimeoutMs (ms, 0/unset=disabled, max 2147483647) \u2014 hard elapsed deadline per observer/model attempt; a configured candidate's timeout engages its cooldown + the next fallback; the session fallback is tried once per observer pass, with no cooldown",
+    "  cacheRetention (none|short|long, unset=inherit pi's effective setting) \u2014 prompt-cache retention for the checkpoint observer stream; left unset here on purpose, since pinning \"short\" downgrades a host whose effective setting is longer. \"long\" is opt-in, and adapters that lack it ignore the value",
+    "  compactAfterPreset / compactAfterPresets \u2014 auto-compaction preset ratio curve selection + definitions (default curve 0.90@32k \u2192 0.40@1M), composed with cap/reserve bounds; a file compactAfterTokens of exactly 81000 is legacy residue and is dropped",
     "",
     "Backward compat: old keys (overrideDefaultCompaction, noAutoCompact, passive)",
     "are migrated to new keys at load time.",
     "",
     "Env overrides:",
-    "  PI_BLACKHOLE_PASSIVE=1  → compaction:off + memory:false",
-    "  PI_BLACKHOLE_COMPACTION  → override compaction setting",
-    "  PI_BLACKHOLE_COMPACTION_ENGINE → override compactionEngine setting",
-    "  PI_BLACKHOLE_COMPACTION_SUMMARY_MODE → override compactionSummaryMode setting",
-    "  PI_BLACKHOLE_IDLE_COMPACTION → override idleCompaction toggle",
-    "  PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION → override idleCompactionMinFraction (0-1]",
-    "  PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS → override idleCompactionAfterMs",
-    "  PI_BLACKHOLE_CHECKPOINT_FRACTIONS → comma-separated observer checkpoint fractions (e.g. 0.35,0.6)",
-    "  PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS → override observerGraceTimeoutMs",
-    "  PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS → override observerToolResultMaxChars",
-    "  PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS → override checkpointSummaryMaxTokens",
-    "  PI_BLACKHOLE_COMPACT_AFTER_PRESET → override the compaction preset curve selection",
-    "  PI_BLACKHOLE_RETAINED_TOOL_OUTPUT_MAX_TOKENS → override retained tool-output budget",
-    "  PI_BLACKHOLE_REFLECTIONS_POOL_MAX_TOKENS → override reflection output budget",
-    "  PI_BLACKHOLE_CACHE_RETENTION → override observer prompt-cache retention (none|short|long)",
-    "  PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS → override routine observer progress toasts",
-    "  PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHARS → override the recall response cap"
-  ]
+    "  PI_BLACKHOLE_PASSIVE=1  \u2192 compaction:off + memory:false",
+    "  PI_BLACKHOLE_COMPACTION  \u2192 override compaction setting",
+    "  PI_BLACKHOLE_COMPACTION_ENGINE \u2192 override compactionEngine setting",
+    "  PI_BLACKHOLE_COMPACTION_SUMMARY_MODE \u2192 override compactionSummaryMode setting",
+    "  PI_BLACKHOLE_IDLE_COMPACTION \u2192 override idleCompaction toggle",
+    "  PI_BLACKHOLE_IDLE_COMPACTION_MIN_FRACTION \u2192 override idleCompactionMinFraction (0-1]",
+    "  PI_BLACKHOLE_IDLE_COMPACTION_AFTER_MS \u2192 override idleCompactionAfterMs",
+    "  PI_BLACKHOLE_CHECKPOINT_FRACTIONS \u2192 comma-separated observer checkpoint fractions (e.g. 0.35,0.6)",
+    "  PI_BLACKHOLE_OBSERVER_GRACE_TIMEOUT_MS \u2192 override observerGraceTimeoutMs",
+    "  PI_BLACKHOLE_OBSERVER_TOOL_RESULT_MAX_CHARS \u2192 override observerToolResultMaxChars",
+    "  PI_BLACKHOLE_CHECKPOINT_SUMMARY_MAX_TOKENS \u2192 override checkpointSummaryMaxTokens",
+    "  PI_BLACKHOLE_COMPACT_AFTER_PRESET \u2192 override the compaction preset curve selection",
+    "  PI_BLACKHOLE_RETAINED_TOOL_OUTPUT_MAX_TOKENS \u2192 override retained tool-output budget",
+    "  PI_BLACKHOLE_REFLECTIONS_POOL_MAX_TOKENS \u2192 override reflection output budget",
+    "  PI_BLACKHOLE_CACHE_RETENTION \u2192 override observer prompt-cache retention (none|short|long)",
+    "  PI_BLACKHOLE_SHOW_WORKER_NOTIFICATIONS \u2192 override routine observer progress toasts",
+    "  PI_BLACKHOLE_RECALL_RESPONSE_MAX_CHARS \u2192 override the recall response cap",
+    "  prefixCompaction (true|false, default false) \u2014 opt-in prefix compaction replay: replay the captured session request to the active model (exact cached prefix) or prefixCompactionModel (canonical replay, cold cache), append a summary instruction, and merge the agent summary with checkpoints",
+    "  prefixCompactionModel (optional model object) \u2014 target model for prefix replay; unset = active session model (exact prefix cache). Omit to use the active model; set provider/id/thinking to use a secondary cheap model",
+    "  idleCompactionCacheTtlMs (ms, 0=not set) \u2014 assumed prompt-cache lifetime when model.promptCache is absent; idle compaction fires after lastCacheUse + TTL (cache_warm entries move lastCacheUse). Replaces the ambiguous idleCompactionAfterMs delay semantics",
+    "  PI_BLACKHOLE_PREFIX_COMPACTION \u2192 override prefixCompaction toggle",
+    "  PI_BLACKHOLE_IDLE_COMPACTION_CACHE_TTL_MS \u2192 override idleCompactionCacheTtlMs"
+  ],
+  "idleCompactionCacheTtlMs": 0,
+  "prefixCompaction": false
 }

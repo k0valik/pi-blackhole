@@ -229,7 +229,7 @@ describe("/blackhole-memory command", () => {
     expect(msg).toContain("── Context ──");
     expect(msg).toContain("Compaction:");
     expect(msg).toContain("Next checkpoint: 55% of threshold");
-    expect(msg).toContain("Preparation notice: 68% of threshold");
+    expect(msg).toContain("Preparation notice: 75% of threshold");
     expect(msg).toContain("── Legacy ledger (historical compatibility) ──");
     expect(msg).toContain("Observations: 3 recorded");
     expect(msg).toContain("Reflections:  2 recorded");
