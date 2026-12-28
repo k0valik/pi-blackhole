@@ -3,6 +3,7 @@
 ### Fixed
 
 - **Recall regex queries can no longer stall the session on pathological backtracking.** Model-supplied regex terms are capped at 512 characters and dry-run against the same blocks, lines, and tool calls the search will inspect under a 75 ms `node:vm` timeout. If any regex term is too long or could not finish in budget, all regex terms are searched as literal text instead of risking a hang.
+- **Inline compaction finds the live host when Pi is launched through a wrapper or a package path without its own name.** Stack frames now identify the host package by its `package.json` instead of requiring `@earendil-works/pi-coding-agent` in the path, and a frame from the already-loaded bundle chunk is tried directly instead of relying on `process.argv[1]` to point at Pi's CLI. This fixes `host AgentSession module could not be resolved` on managed installations and wrapped launchers ([#230](https://github.com/k0valik/pi-blackhole/issues/230)).
 
 ---
 

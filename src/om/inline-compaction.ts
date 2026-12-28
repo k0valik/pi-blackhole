@@ -496,10 +496,6 @@ export function parseHostFramePaths(stack: string): string[] {
     const match = line.match(/\((.+):\d+:\d+\)\s*$/) ?? line.match(/\bat (.+):\d+:\d+\s*$/);
     if (!match?.[1]) continue;
     const rawPath = match[1].trim();
-    const normalizedPath = rawPath.replaceAll("\\", "/");
-    if (!normalizedPath.includes("@earendil-works/pi-coding-agent")) {
-      continue;
-    }
     if (
       !rawPath.startsWith("file://") &&
       !rawPath.startsWith("/") &&
@@ -699,8 +695,12 @@ export async function installHostInlineCompactionAdapter(
   const packageRoots = new Set<string>();
   const authoritativeRoots = new Set<string>();
   const hostPaths = new Set<string>();
+  const stackHostPaths = new Set<string>();
   const stack = options.stack ?? new Error().stack ?? "";
-  for (const framePath of parseHostFramePaths(stack)) hostPaths.add(framePath);
+  for (const framePath of parseHostFramePaths(stack)) {
+    hostPaths.add(framePath);
+    stackHostPaths.add(framePath);
+  }
 
   const entrypoint = options.entrypoint ?? process.argv[1];
   if (entrypoint) hostPaths.add(entrypoint);
@@ -740,15 +740,46 @@ export async function installHostInlineCompactionAdapter(
   for (const hostPath of hostPaths) {
     for (const packageRoot of packageRoots) {
       if (findPiPackageRoot(hostPath) !== packageRoot) continue;
+      let resolvedHostPath = hostPath;
+      try {
+        resolvedHostPath = realpathSync(hostPath);
+      } catch {
+        // Keep the supplied path when it cannot be resolved.
+      }
+      const isBundledHostPath = isWithinDirectory(
+        resolvedHostPath,
+        join(packageRoot, "dist", "bundle"),
+      );
+      if (isBundledHostPath) {
+        authoritativeRoots.add(packageRoot);
+        // A stack frame from an already-loaded bundle chunk is a cache-hit
+        // candidate itself, even when process.argv[1] is not Pi's CLI.
+        if (stackHostPaths.has(hostPath) && !fastCandidates.has(resolvedHostPath)) {
+          fastCandidates.set(resolvedHostPath, packageRoot);
+          attemptedPaths.add(resolvedHostPath);
+        }
+      }
       const runtimeModule = findBundledRuntimeModule(hostPath, packageRoot);
-      if (!runtimeModule) continue;
-      const isBundledModule = isWithinDirectory(runtimeModule, join(packageRoot, "dist", "bundle"));
-      if (isBundledModule) authoritativeRoots.add(packageRoot);
-      const candidate = isBundledModule
-        ? runtimeModule
-        : (findAgentSessionModule(runtimeModule, packageRoot) ?? runtimeModule);
-      fastCandidates.set(candidate, packageRoot);
-      attemptedPaths.add(candidate);
+      if (runtimeModule) {
+        const isBundledModule = isWithinDirectory(
+          runtimeModule,
+          join(packageRoot, "dist", "bundle"),
+        );
+        if (isBundledModule) authoritativeRoots.add(packageRoot);
+        const candidate = isBundledModule
+          ? runtimeModule
+          : (findAgentSessionModule(runtimeModule, packageRoot) ?? runtimeModule);
+        if (!fastCandidates.has(candidate)) {
+          fastCandidates.set(candidate, packageRoot);
+          attemptedPaths.add(candidate);
+        }
+      } else if (!isBundledHostPath) {
+        const agentModule = findAgentSessionModule(resolvedHostPath, packageRoot);
+        if (agentModule && !fastCandidates.has(agentModule)) {
+          fastCandidates.set(agentModule, packageRoot);
+          attemptedPaths.add(agentModule);
+        }
+      }
     }
   }
 
