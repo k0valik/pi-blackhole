@@ -20,6 +20,13 @@ const SORENSEN_FUZZY_THRESHOLD = 0.7;
 const SORENSEN_MIN_LEVENSHTEIN = 0.45;
 
 /**
+ * Characters replaced by a space before comparing text: everything except
+ * letters, combining marks and decimal digits of any script. Emoji variation
+ * selectors and keycaps are combining marks too, but carry no text.
+ */
+const NON_WORD_CHARS = /[^\p{L}\p{M}\p{Nd}\s]|[\uFE0E\uFE0F\u{E0100}-\u{E01EF}\p{Me}]/gu;
+
+/**
  * Tokens stripped before similarity scoring — "user"/"agent" appear in the
  * vast majority of observations and would dominate token-set overlap.
  */
@@ -367,6 +374,7 @@ export function stemToken(token: string): string {
 export function tokenizeSurfaceContent(content: string): string[] {
   // Expand common contractions so "don't" and "do not" share tokens
   const expanded = content
+    .normalize("NFC")
     .replace(/\bdon't\b/gi, "do not")
     .replace(/\bcan't\b/gi, "cannot")
     .replace(/\bwon't\b/gi, "will not")
@@ -396,16 +404,16 @@ export function tokenizeSurfaceContent(content: string): string[] {
     .replace(/\bwe're\b/gi, "we are")
     .replace(/\bthey're\b/gi, "they are");
   // Split camelCase and PascalCase before stripping non-alpha
-  const splitCamel = expanded.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const splitCamel = expanded.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2");
   const rawTokens = splitCamel
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(NON_WORD_CHARS, " ")
     .split(/\s+/)
     .filter(
       (t) =>
         t.length >= 3 &&
         !STOP_WORDS.has(t) &&
-        !/^\d+$/.test(t) &&
+        !/^\p{Nd}+$/u.test(t) &&
         // Filter commit-like hex sequences (a7a15b5a, 837530d7, etc.)
         !/^[a-f0-9]{7,}$/i.test(t) &&
         // Filter single letters attached to parens/hyphens
@@ -463,9 +471,20 @@ export function simHashHammingDistance(a: bigint, b: bigint): number {
   return count;
 }
 
-export function normalizeContent(content: string): string {
+/** Keep a UTF-16 slice from splitting a surrogate pair at the boundary. */
+function capUtf16(value: string, cap: number): string {
+  if (value.length <= cap) return value;
+  let end = cap;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return value.slice(0, end);
+}
+
+/** Full normalized text shared by identity keys and bounded fuzzy keys. */
+function normalizeText(content: string): string {
   // Expand common contractions so "don't" and "do not" normalize identically
   const expanded = content
+    .normalize("NFC")
     .replace(/\bdon't\b/gi, "do not")
     .replace(/\bcan't\b/gi, "cannot")
     .replace(/\bwon't\b/gi, "will not")
@@ -494,12 +513,23 @@ export function normalizeContent(content: string): string {
     .replace(/\byou're\b/gi, "you are")
     .replace(/\bwe're\b/gi, "we are")
     .replace(/\bthey're\b/gi, "they are");
-  return expanded
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, NORM_CAP);
+  return expanded.toLowerCase().replace(NON_WORD_CHARS, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Bounded normalized text for fuzzy comparisons and length/hash gates. */
+export function normalizeContent(content: string): string {
+  return capUtf16(normalizeText(content), NORM_CAP);
+}
+
+/**
+ * Full normalized identity key for exact grouping and variant detection.
+ * Symbol/emoji-only content has no normalized words, so keep a trimmed raw
+ * fallback instead of collapsing every such note onto the same empty key.
+ */
+export function exactContentKey(content: string): string {
+  const normalized = normalizeText(content);
+  if (normalized) return normalized;
+  return content.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 function levenshteinSimilarity(a: string, b: string): number {
@@ -624,19 +654,25 @@ class UnionFind {
 
 /** Exact normalized-content group shared by observation and reflection clustering. */
 interface ClusterGroup<T> {
+  /** Full normalized identity key (raw fallback for symbol-only groups). */
   key: string;
+  /** Bounded normalized text; empty for symbol-only groups. */
+  boundedKey: string;
   members: T[];
 }
 
 function groupByNormalizedContent<T extends ClusterableItem>(items: T[]): Array<ClusterGroup<T>> {
-  const groups = new Map<string, T[]>();
+  const groups = new Map<string, ClusterGroup<T>>();
   for (const item of items) {
-    const key = normalizeContent(item.content);
+    const key = exactContentKey(item.content);
     const group = groups.get(key);
-    if (group) group.push(item);
-    else groups.set(key, [item]);
+    if (group) {
+      group.members.push(item);
+    } else {
+      groups.set(key, { key, boundedKey: normalizeContent(item.content), members: [item] });
+    }
   }
-  return [...groups.entries()].map(([key, members]) => ({ key, members }));
+  return [...groups.values()];
 }
 
 function collectMergedGroups<T>(
@@ -650,7 +686,7 @@ function collectMergedGroups<T>(
     if (acc) {
       acc.members.push(...g.members);
     } else {
-      merged.set(root, { key: g.key, members: [...g.members] });
+      merged.set(root, { key: g.key, boundedKey: g.boundedKey, members: [...g.members] });
     }
   });
   return [...merged.values()];
@@ -669,8 +705,12 @@ function fuzzyMergeGroups<T>(groups: Array<ClusterGroup<T>>): Array<ClusterGroup
       const rootI = uf.find(i);
       const rootJ = uf.find(j);
       if (rootI === rootJ) continue;
-      const a = groups[i].key;
-      const b = groups[j].key;
+      const a = groups[i].boundedKey;
+      const b = groups[j].boundedKey;
+      if (!a || !b) continue;
+      // Equal bounded keys from distinct exact groups mean the difference is
+      // past NORM_CAP; keep them separate instead of fuzzing the truncation.
+      if (a === b && groups[i].key !== groups[j].key) continue;
       const la = a.length;
       const lb = b.length;
       if (Math.abs(la - lb) > (1 - FUZZY_THRESHOLD) * Math.max(la, lb, 1)) continue;
@@ -698,7 +738,9 @@ function sorensenMergeGroups<T extends ClusterableItem>(
 ): Array<ClusterGroup<T>> {
   const uf = new UnionFind(groups.length);
   // Precompute reps, tokens, sets, and SimHash64 for O(n) precomputation
-  const groupReps = groups.map((g) => normalizeContent(pickRep(g.members).content));
+  const reps = groups.map((g) => pickRep(g.members).content);
+  const exactKeys = reps.map((content) => exactContentKey(content));
+  const groupReps = reps.map((content) => normalizeContent(content));
   const tokenLists = groupReps.map((s) => tokenizeContent(s));
   const repTokens = tokenLists.map((tokens) => new Set(tokens));
   const repHashes = tokenLists.map((tokens) => computeSimHash64(tokens));
@@ -709,6 +751,8 @@ function sorensenMergeGroups<T extends ClusterableItem>(
       if (rootI === rootJ) continue;
       const a = groupReps[i];
       const b = groupReps[j];
+      if (!a || !b) continue;
+      if (a === b && exactKeys[i] !== exactKeys[j]) continue;
       const la = a.length;
       const lb = b.length;
       if (Math.abs(la - lb) > (1 - SORENSEN_FUZZY_THRESHOLD) * Math.max(la, lb, 1)) continue;
@@ -748,8 +792,8 @@ function finalizeClusters<T extends ClusterableItem>(
     const { members } = group;
     const bestRelevance = opts.bestRelevanceOf(members);
     const rep = opts.repOf(members, bestRelevance);
-    const repKey = normalizeContent(rep.content);
-    const variants = members.filter((m) => m !== rep && normalizeContent(m.content) !== repKey);
+    const repKey = exactContentKey(rep.content);
+    const variants = members.filter((m) => m !== rep && exactContentKey(m.content) !== repKey);
     const allIds: string[] = [];
     for (const m of members) {
       const id = opts.idOf(m);
