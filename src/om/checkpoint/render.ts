@@ -51,14 +51,35 @@ function renderCanonicalStateText(
   const state = record.state;
   const lines: string[] = ["[Session State]", `Checkpoint record: ${record.id}`];
   const body: string[] = [];
-  if (state.objective) body.push(`Objective: ${state.objective}`);
-  if (state.currentState) body.push(`Current state: ${state.currentState}`);
+  const maxTokens = options.maxTokens;
+  const scalarBudget = maxTokens ? Math.max(20, Math.floor(maxTokens * 0.25)) : undefined;
+  const scalarFields: Array<{ label: string; text: string }> = [];
+  if (state.objective)
+    scalarFields.push({ label: "Objective", text: `Objective: ${state.objective}` });
+  if (state.currentState) {
+    scalarFields.push({ label: "Current state", text: `Current state: ${state.currentState}` });
+  }
+  const scalarCap =
+    scalarBudget !== undefined && scalarFields.length > 0
+      ? Math.max(12, Math.floor(scalarBudget / scalarFields.length))
+      : undefined;
+  const boundedScalar = (field: { label: string; text: string }): string =>
+    scalarCap !== undefined
+      ? fitTextToTokens(
+          field.text,
+          scalarCap,
+          `[${field.label} truncated to state budget; recall ${record.id} for full state.]`,
+        )
+      : field.text;
   // Forward-looking handoff ordering: next actions/blockers/constraints lead;
   // completed milestones follow so discoverable implementation recaps do not
-  // crowd out what the resuming assistant should do next.
+  // crowd out what the resuming assistant should do next. Scalar free text is
+  // bounded under a token budget so it cannot consume the entire state budget
+  // before these lists are rendered.
   body.push(...renderListField("Next actions", state.nextActions));
   body.push(...renderListField("Blocked", state.blocked));
   body.push(...renderListField("Constraints", state.constraints));
+  body.push(...scalarFields.map(boundedScalar));
   body.push(...renderListField("In progress", state.inProgress));
   body.push(...renderListField("Completed", state.completed));
   if (body.length === 0) {
@@ -528,24 +549,96 @@ export interface RenderedAppendCompactionParts {
   checkpointRecordIds: string[];
 }
 
+/**
+ * Collapsed provenance for checkpoint records already represented by earlier
+ * immutable segments. Used when a rebase starts a new chain so durable
+ * decisions/rejected approaches from the replaced chain remain recallable from
+ * provider context instead of disappearing silently.
+ */
+export function renderPriorCheckpointProvenance(
+  entries: Entry[],
+  throughCheckpointSequence: number,
+  context?: CheckpointRenderContext,
+  maxTokens?: number,
+): string {
+  if (!Number.isFinite(throughCheckpointSequence) || throughCheckpointSequence <= 0) return "";
+  const prior = collectCheckpoints(entries).filter(
+    (item) => item.record.sequence <= Math.floor(throughCheckpointSequence),
+  );
+  if (prior.length === 0) return "";
+  const text = renderCollapsedHistory(prior, context, MAX_COLLAPSED_SKELETONS);
+  return typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+    ? fitTextToTokens(
+        text,
+        Math.floor(maxTokens),
+        `[Earlier checkpoint provenance truncated; recall checkpoint record ids: ${listCheckpointRecordIds(prior.map((item) => item.record.id))}.]`,
+      )
+    : text;
+}
+
 function renderAppendDeltaContent(
   newRecords: readonly StoredCheckpoint[],
   allRecords: readonly StoredCheckpoint[],
   throughCheckpointSequence: number,
   context: CheckpointRenderContext,
+  maxTokens?: number,
 ): string {
-  const lines = ["[Checkpoint Delta]"];
+  const header = "[Checkpoint Delta]";
   if (newRecords.length === 0) {
     const latest = allRecords.at(-1);
-    lines.push(
+    return [
+      header,
       `No new checkpoint delta was recorded for this compaction slice` +
         ` (checkpoint horizon #${throughCheckpointSequence}` +
         `${latest ? `; latest record ${latest.record.id} (#${latest.record.sequence})` : ""}).`,
-    );
-    return lines.join("\n");
+    ].join("\n");
   }
-  lines.push(newRecords.map((item) => renderHistoryBlock(item, context)).join("\n\n"));
-  return lines.join("\n");
+  const blocks = newRecords.map((item) => renderHistoryBlock(item, context));
+  const full = [header, ...blocks].join("\n\n");
+  if (
+    typeof maxTokens !== "number" ||
+    !Number.isFinite(maxTokens) ||
+    maxTokens <= 0 ||
+    estimateStringTokens(full) <= maxTokens
+  ) {
+    return full;
+  }
+  const budget = Math.floor(maxTokens);
+  const omittedLine = (omitted: readonly StoredCheckpoint[]): string =>
+    `[Older new checkpoints omitted from this segment for token budget; recall checkpoint record ids: ${listCheckpointRecordIds(omitted.map((item) => item.record.id))} for full deltas.]`;
+  // Keep the newest checkpoint blocks; older blocks collapse to a recall
+  // pointer rather than letting an early oversized block prefix-truncate the
+  // newest decisions/next state away.
+  for (let start = blocks.length - 1; start >= 1; start--) {
+    const candidate = [
+      header,
+      omittedLine(newRecords.slice(0, start)),
+      ...blocks.slice(start),
+    ].join("\n\n");
+    if (estimateStringTokens(candidate) <= budget) return candidate;
+  }
+  const newest = newRecords[newRecords.length - 1]!;
+  const newestBlock = blocks[blocks.length - 1]!;
+  const omitted = newRecords.slice(0, -1);
+  const prefixParts = [header];
+  if (omitted.length > 0) prefixParts.push(omittedLine(omitted));
+  const prefix = prefixParts.join("\n\n");
+  const available = budget - estimateStringTokens(prefix) - 2;
+  if (available > 8) {
+    const boundedNewest = fitTextToTokens(
+      newestBlock,
+      available,
+      `[Newest checkpoint delta truncated to segment budget; recall ${newest.record.id} for full delta.]`,
+    );
+    const candidate = `${prefix}\n\n${boundedNewest}`;
+    if (estimateStringTokens(candidate) <= budget) return candidate;
+  }
+  const fallback = `${prefix}\n\n${newestBlock}`;
+  return fitTextToTokens(
+    fallback,
+    budget,
+    `[Append segment delta truncated to token budget; newest checkpoint record id: ${newest.record.id}; recall it for full delta.]`,
+  );
 }
 
 function renderAppendOverlayContent(
@@ -613,13 +706,19 @@ export function renderAppendCompactionParts(
       : 0,
   );
   const newRecords = records.filter((item) => item.record.sequence > through);
-  const segmentBase = renderAppendDeltaContent(newRecords, records, through, context);
   const maxSegmentTokens =
     typeof input.maxSegmentTokens === "number" &&
     Number.isFinite(input.maxSegmentTokens) &&
     input.maxSegmentTokens > 0
       ? Math.floor(input.maxSegmentTokens)
       : undefined;
+  const segmentBase = renderAppendDeltaContent(
+    newRecords,
+    records,
+    through,
+    context,
+    maxSegmentTokens,
+  );
   const markerIds = listCheckpointRecordIds(
     (newRecords.length > 0 ? newRecords : records.slice(-6)).map((item) => item.record.id),
   );

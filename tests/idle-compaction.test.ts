@@ -216,6 +216,16 @@ describe("idle compaction policy", () => {
     });
     expect(resolveIdleCompactionDelayMs({}, {}, {})).toEqual({ reason: "unknown_cache_ttl" });
     expect(
+      resolveIdleCompactionDelayMs({ idleCompactionCacheTtlMs: 5000 }, {}, {}, "none"),
+    ).toEqual({ reason: "cache_disabled" });
+    expect(
+      resolveIdleCompactionDelayMs(
+        { idleCompactionCacheTtlMs: 5000 },
+        { promptCache: { short: 10 } },
+        { PI_CACHE_RETENTION: "none" },
+      ),
+    ).toEqual({ reason: "cache_disabled" });
+    expect(
       resolveIdleCompactionDelayMs({ idleCompactionAfterMs: 9_999_999_999 }, {}, {})!
         .requiredIdleMs,
     ).toBe(2_147_483_647);
@@ -508,6 +518,15 @@ describe("idle compaction trigger", () => {
     expect(ctx.compact).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(ctx.compact).toHaveBeenCalledOnce();
+  });
+
+  it("cancels the idle timer on same-session tree navigation", () => {
+    const { handlers, ctx } = setupTrigger();
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(5_000);
+    handlers.get("session_tree")({}, ctx);
+    vi.advanceTimersByTime(60_000);
+    expect(ctx.compact).not.toHaveBeenCalled();
   });
 
   it("suppresses post-compaction cache warming until the next real turn", () => {

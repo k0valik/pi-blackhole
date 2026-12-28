@@ -60,6 +60,7 @@ import { estimateEntryTokens, estimateStringTokens } from "../om/tokens.js";
 import {
   renderAppendCompactionParts,
   renderCheckpointCompactionSummary,
+  renderPriorCheckpointProvenance,
 } from "../om/checkpoint/render.js";
 import { checkpointSummaryBudgetTokens, fitTextToTokens } from "../om/checkpoint/budget.js";
 import { collectCheckpointFileIndex } from "../om/checkpoint/files.js";
@@ -1461,10 +1462,23 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
           .filter((part) => part.length > 0)
           .join("\n\n");
         try {
+          const rebaseCarrySummary =
+            appendThroughCheckpointSequence > 0
+              ? renderPriorCheckpointProvenance(
+                  checkpointEntries,
+                  appendThroughCheckpointSequence,
+                  {
+                    indexByEntryId: globalIndexById,
+                    lineageEntryIds: memoryRenderEnvironment.lineageEntryIds,
+                  },
+                  Math.max(200, Math.floor(checkpointSummaryMaxTokens * 0.2)),
+                )
+              : "";
           const result = buildAppendOnlyDetails({
             branchEntries: branchEntries as any[],
             manualRebase: isPiVcc || pressureBridged,
             freshSummary: freshSegmentSummary,
+            ...(rebaseCarrySummary ? { rebaseCarrySummary } : {}),
             overlaySummary: appendOverlaySummary,
             trailingSummary,
             currentCoverage,
@@ -1619,6 +1633,30 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
         (omRuntime.config.compaction !== "manual" || isPiVcc);
       if (!wantsReplay) return handle(event, ctx);
       const branchEntries = event.branchEntries as Entry[];
+      const targetConfig = omRuntime.config.prefixCompactionModel;
+      const activeModel = ctx.model as { provider?: string; id?: string } | undefined;
+      const exactPath =
+        !targetConfig ||
+        (targetConfig.provider === activeModel?.provider && targetConfig.id === activeModel?.id);
+      if (exactPath) {
+        const capture = getPrefixCapture(omRuntime);
+        if (!capture) return handle(event, ctx, { ok: false, reason: "no_capture" });
+        // Check stale-capture coverage BEFORE paying for the replay request.
+        // handle() repeats this check against its final cut as a safety net.
+        const cut = buildOwnCut(
+          branchEntries as any[],
+          event.preparation?.firstKeptEntryId,
+          omRuntime.config.tailBehavior ?? "minimal",
+          { allowIntraTurnCut: event.reason === "overflow" },
+        );
+        if (!cut.ok || !captureCoversSelectedIds(branchEntries, capture, cut.selectedIds)) {
+          return handle(event, ctx, {
+            ok: false,
+            reason: cut.ok ? "stale_capture" : "cut_unavailable",
+            captureLeafId: capture.leafId,
+          });
+        }
+      }
       return runPrefixReplay({
         runtime: omRuntime,
         ctx,

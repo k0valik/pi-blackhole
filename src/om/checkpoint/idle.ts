@@ -38,6 +38,7 @@ export type IdleCompactionDecisionReason =
   | "disabled"
   | "below_fraction"
   | "unknown_cache_ttl"
+  | "cache_disabled"
   | "not_idle_long_enough"
   | "no_cache_use";
 
@@ -106,7 +107,8 @@ export function resolveIdleCompactionDelayMs(
 ):
   | { requiredIdleMs: number; source: "configured" }
   | { requiredIdleMs: number; source: "cache-ttl"; cacheTtlMs: number }
-  | { reason: "unknown_cache_ttl" } {
+  | { reason: "unknown_cache_ttl" | "cache_disabled" } {
+  if (effectiveTier(env, retention) === "none") return { reason: "cache_disabled" };
   const declared = resolveSessionCacheTtlMs(model, env, retention);
   if (declared !== undefined) {
     return { requiredIdleMs: declared, source: "cache-ttl", cacheTtlMs: declared };
@@ -567,6 +569,9 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
     armAfterSettled(ctx as unknown as IdleCompactionCtx);
   });
   pi.on("session_compact", () => {
+    clearTimer();
+  });
+  pi.on("session_tree", () => {
     clearTimer();
   });
 }

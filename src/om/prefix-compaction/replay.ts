@@ -79,6 +79,9 @@ function interpretResponse(
   if (response?.stopReason === "error") {
     return { ok: false, ...meta, reason: response?.errorMessage ?? "provider_error" };
   }
+  if (response?.stopReason === "length") {
+    return { ok: false, ...meta, reason: "truncated_reply" };
+  }
   const text = replyText(response);
   if (!text || hasToolCall(response)) {
     return {
@@ -142,6 +145,10 @@ async function sendExact(
       return fork;
     },
   };
+  // `modelRegistry.complete` goes straight to the provider (with auth/routing
+  // and our onPayload override); it does not run the session extension
+  // `before_provider_request` chain again, so captured payloads that already
+  // reflect other extensions' mutations are not mutated a second time.
   runtime.prefixReplayInFlight = true;
   try {
     let response = await registry.complete(ctx.model, stubContext, options as never);
@@ -290,8 +297,11 @@ export async function runPrefixReplay(input: PrefixReplayInput): Promise<PrefixR
     const ask = buildPrefixAsk();
     const inputTokens = estimateStringTokens(combined) + estimateStringTokens(ask);
     const window =
-      (targetModel as { contextWindow?: number }).contextWindow ??
-      targetConfigResolved.contextWindow;
+      (typeof targetConfigResolved.contextWindow === "number" &&
+      Number.isFinite(targetConfigResolved.contextWindow) &&
+      targetConfigResolved.contextWindow > 0
+        ? targetConfigResolved.contextWindow
+        : (targetModel as { contextWindow?: number }).contextWindow) ?? 128_000;
     if (!fitsWindow(window, inputTokens)) return { ok: false, reason: "target_context_window" };
     const sent = await sendCanonical(
       ctx,

@@ -178,6 +178,27 @@ function pending(summary = "handoff"): NonNullable<Runtime["pendingSelfCompact"]
 }
 
 describe("compaction trigger — self_compact lifecycle hardening", () => {
+  it("cancels a queued self_compact when compaction mode is non-auto or memory is disabled", async () => {
+    for (const configure of [
+      (runtime: Runtime) => {
+        runtime.config.compaction = "manual";
+      },
+      (runtime: Runtime) => {
+        runtime.isMemoryEnabled = () => false;
+      },
+    ]) {
+      const entries = [messageEntry("a"), messageEntry("b")];
+      const inlineCompact = vi.fn(async () => {});
+      const { handlers, appended, runtime, ctx } = captureTrigger(entries, inlineCompact);
+      runtime.pendingSelfCompact = pending();
+      configure(runtime);
+      await handlers.get("turn_end")(turnEndEvent(), ctx);
+      expect(runtime.pendingSelfCompact).toBeUndefined();
+      expect(appended).toHaveLength(0);
+      expect(inlineCompact).not.toHaveBeenCalled();
+    }
+  });
+
   it("keeps pending intent and appends the checkpoint once across a transient retry", async () => {
     const entries = [messageEntry("a"), messageEntry("b")];
     const inlineCompact = vi.fn(async () => {

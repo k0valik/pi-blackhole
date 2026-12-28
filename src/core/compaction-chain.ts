@@ -59,6 +59,9 @@ export interface BuildAppendOnlyDetailsInput {
   manualRebase: boolean;
   /** Delta-only immutable segment content for this compaction slice. */
   freshSummary: string;
+  /** Collapsed provenance of prior checkpoints to carry only when a rebase
+   *  replaces the active chain (omitted on normal appends). */
+  rebaseCarrySummary?: string;
   /** Mutable bottom overlay content (canonical state + deterministic appendix). */
   overlaySummary: string;
   trailingSummary: string;
@@ -592,10 +595,14 @@ export function buildAppendOnlyDetails(input: BuildAppendOnlyDetailsInput): {
       ? { retainedTailProjection: input.retainedTailProjection }
       : {}),
   });
+  const rebaseCarry = input.rebaseCarrySummary?.trim();
+  const rebaseContent = rebaseCarry
+    ? `${rebaseCarry}\n\n${input.freshSummary}`
+    : input.freshSummary;
   const rebase = detailsFor(
     createSegment(
       1,
-      input.freshSummary,
+      rebaseContent,
       aggregateCoverage,
       input.tokensBefore,
       checkpointThroughSequence,

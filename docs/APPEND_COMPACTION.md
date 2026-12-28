@@ -60,7 +60,7 @@ All full checkpoint records, source entries, coverage ranges, and recall access 
 
 ### Rebase and fallback
 
-In append mode, explicit `/blackhole` is a manual rebase. It starts a new chain with one delta-only segment (`sequence: 1`) for the latest slice and a fresh bottom overlay; earlier chain segments disappear from the provider projection but remain on disk and on the branch. Ordinary automatic compaction appends a new segment; pressure/overflow rebase policy still applies when useful reduction is available.
+In append mode, explicit `/blackhole` is a manual rebase. It starts a new chain with one delta-only segment (`sequence: 1`) for the latest slice and a fresh bottom overlay; earlier chain segments disappear from the active segment list but remain on disk and on the branch, and a bounded collapsed provenance of their checkpoint records (record ids, coverage, and decision/rejected-approach highlights) is carried into the new chain-start segment so durable history stays recallable from provider context. Ordinary automatic compaction appends a new segment; pressure/overflow rebase policy still applies when useful reduction is available.
 
 Each compaction also stores one complete fallback summary. If the prior complete summary is unavailable, append details are missing or invalid, the chain is on another branch, or the active fallback message cannot be matched exactly once, Blackhole keeps the normal one-summary fallback path. It does not silently repair a malformed append chain. Append details are not version-numbered; malformed or incomplete details fail closed.
 

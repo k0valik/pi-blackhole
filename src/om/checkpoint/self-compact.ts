@@ -226,6 +226,17 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
             details: { accepted: false, reason: "provider_skipped" },
           };
         }
+        if (typeof runtime.isMemoryEnabled === "function" && !runtime.isMemoryEnabled(ctx)) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "self_compact rejected: observational memory is disabled for this session, so its handoff would not enter compaction output.",
+              },
+            ],
+            details: { accepted: false, reason: "memory_disabled" },
+          };
+        }
         const sessionId = ctx.sessionManager.getSessionId();
         const entries = ctx.sessionManager.getBranch() as Entry[];
         if (signal?.aborted === true || ctx.signal?.aborted === true) {
@@ -321,6 +332,17 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
               { type: "text" as const, text: "self_compact rejected: summary must be non-empty." },
             ],
             details: { accepted: false, reason: "empty_summary" },
+          };
+        }
+        if (runtime.config.compaction !== "auto") {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `self_compact rejected: blackhole auto-compaction is disabled (compaction="${runtime.config.compaction}"); use /blackhole explicitly or set compaction to "auto".`,
+              },
+            ],
+            details: { accepted: false, reason: "compaction_mode" },
           };
         }
         const pending: PendingSelfCompact = {

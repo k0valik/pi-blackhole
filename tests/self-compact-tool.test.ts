@@ -158,6 +158,23 @@ describe("self_compact tool", () => {
     expect(result.details).toMatchObject({ accepted: false, reason: "empty_summary" });
     expect(runtime.pendingSelfCompact).toBeUndefined();
   });
+
+  it("rejects when observational memory is disabled for the session", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    runtime.isMemoryEnabled = () => false;
+    const result = await call(tool, { summary: "handoff" }, ctx);
+    expect(result.details).toMatchObject({ accepted: false, reason: "memory_disabled" });
+    expect(runtime.pendingSelfCompact).toBeUndefined();
+  });
+
+  it("rejects when blackhole auto-compaction is off or manual", async () => {
+    for (const compaction of ["off", "manual"]) {
+      const { tool, ctx, runtime } = setup([messageEntry("big", 4000)], { compaction });
+      const result = await call(tool, { summary: "handoff" }, ctx);
+      expect(result.details).toMatchObject({ accepted: false, reason: "compaction_mode" });
+      expect(runtime.pendingSelfCompact).toBeUndefined();
+    }
+  });
   it("rejects calls made while the active run is being aborted", async () => {
     const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
     const result = await tool.execute(

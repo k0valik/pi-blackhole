@@ -327,6 +327,28 @@ describe("prefix replay", () => {
     expect(seenContext.messages[0].content).toContain("[Agent Summary]");
   });
 
+  it("prefers the configured target contextWindow override over registry metadata", async () => {
+    const runtime = makeRuntime({
+      prefixCompactionModel: { provider: "cheap", id: "s", contextWindow: 50_000 },
+    });
+    const target = { provider: "cheap", id: "s", api: "openai-responses", contextWindow: 10 };
+    const complete = vi.fn(async () => ({
+      role: "assistant",
+      provider: "cheap",
+      model: "s",
+      stopReason: "stop",
+      content: [{ type: "text", text: "canonical summary" }],
+    }));
+    const ctx: any = {
+      cwd: "/tmp/p",
+      model: { provider: "p", id: "m", api: "openai-completions", contextWindow: 100_000 },
+      modelRegistry: { find: vi.fn(() => target), complete },
+      sessionManager: { getSessionId: () => "s1" },
+    };
+    const result = await runPrefixReplay({ runtime, ctx, branchEntries: [] });
+    expect(result).toMatchObject({ ok: true, mode: "canonical" });
+  });
+
   it("fails closed for missing target model or too-small target window", async () => {
     const runtime = makeRuntime({
       prefixCompactionModel: { provider: "cheap", id: "s" },
@@ -438,16 +460,42 @@ describe("before-compact prefix integration", () => {
     expect(result.compaction.summary).not.toContain("AGENT_SUMMARY_TOKEN");
   });
 
-  it("discards exact replay when the selected cut is newer than the capture leaf", async () => {
+  it("discards a stale exact capture before paying for the replay call", async () => {
     const h = setup({ compactionSummaryMode: "append" });
     h.runtime.prefixCapture = makeCapture(
       { model: "m", messages: [{ role: "user", content: "hi" }] },
       "m1",
     );
     const result = await h.handlers.get("session_before_compact")(h.event, h.ctx);
-    expect(h.complete).toHaveBeenCalledOnce();
+    expect(h.complete).not.toHaveBeenCalled();
     expect(result.compaction.summary).not.toContain("AGENT_SUMMARY_TOKEN");
     expect(result.compaction.details.prefixCompaction).toBeUndefined();
+  });
+
+  it("rejects a truncated replay reply instead of merging a partial handoff", async () => {
+    const runtime = makeRuntime();
+    runtime.prefixCapture = makeCapture(
+      { model: "m", messages: [{ role: "user", content: "hi" }] },
+      "e1",
+    );
+    const ctx: any = {
+      cwd: "/tmp/p",
+      model: { provider: "p", id: "m", api: "openai-completions", contextWindow: 100_000 },
+      modelRegistry: {
+        complete: vi.fn(async (_model: any, _ctx: any, opts: any) => {
+          opts.onPayload();
+          return {
+            role: "assistant",
+            stopReason: "length",
+            content: [{ type: "text", text: "[Agent Summary]\npartial" }],
+          };
+        }),
+      },
+      sessionManager: { getSessionId: () => "s1" },
+    };
+    expect((await runPrefixReplay({ runtime, ctx, branchEntries: [] })).reason).toBe(
+      "truncated_reply",
+    );
   });
 
   it("skips replay on idle oracle compaction", async () => {

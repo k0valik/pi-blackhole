@@ -242,6 +242,22 @@ async function handleTurnEnd(
   if (pendingSelfCompact && pendingSelfCompact.sessionId === sessionId) {
     const hasUI = ctx.hasUI;
     const ui = ctx.ui;
+    if (runtime.config.compaction !== "auto") {
+      runtime.pendingSelfCompact = undefined;
+      dbg("self_compact.cancelled", {
+        id: pendingSelfCompact.id,
+        reason: "compaction_mode",
+      });
+      return;
+    }
+    if (typeof runtime.isMemoryEnabled === "function" && !runtime.isMemoryEnabled(ctx)) {
+      runtime.pendingSelfCompact = undefined;
+      dbg("self_compact.cancelled", {
+        id: pendingSelfCompact.id,
+        reason: "memory_disabled",
+      });
+      return;
+    }
     if (
       typeof ctx.sessionManager?.getBranch === "function" &&
       !pendingBranchMatches(pendingSelfCompact, ctx.sessionManager.getBranch() as Entry[])
