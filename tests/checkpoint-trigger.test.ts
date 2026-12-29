@@ -19,6 +19,23 @@ function messageEntry(id: string, chars: number): Entry {
   };
 }
 
+function assistantWithUsage(id: string, totalTokens: number): Entry {
+  return {
+    type: "message",
+    id,
+    timestamp: "2026-12-19T10:00:00.000Z",
+    message: {
+      role: "assistant",
+      content: [],
+      provider: "test",
+      model: "session",
+      stopReason: "stop",
+      usage: { totalTokens },
+      timestamp: 1,
+    },
+  } as unknown as Entry;
+}
+
 function makeEnv(entries: Entry[], configOverrides: Record<string, unknown> = {}) {
   const handlers = new Map<string, any[]>();
   const pi: any = {
@@ -99,6 +116,23 @@ describe("registerCheckpointTrigger", () => {
     expect(notice).toContain("not a request to end the user's task");
     expect(notice).not.toContain("STOP EXPANDING THE TASK");
     expect(observerPass).not.toHaveBeenCalled();
+  });
+
+  it("sends the preparation notice at 82% of the effective threshold, not below", async () => {
+    observerPass.mockReset().mockResolvedValue({ ok: true });
+    const below = makeEnv([assistantWithUsage("below", 819)]);
+    await below.fire("turn_end", {}, below.ctx);
+    await below.runtime.consolidationPromise;
+    expect(below.pi.sendMessage).not.toHaveBeenCalled();
+
+    observerPass.mockReset().mockResolvedValue({ ok: true });
+    const at = makeEnv([assistantWithUsage("at", 820)]);
+    await at.fire("turn_end", {}, at.ctx);
+    await at.runtime.consolidationPromise;
+    expect(at.pi.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ customType: "blackhole-compaction-notice" }),
+      expect.objectContaining({ deliverAs: "steer" }),
+    );
   });
 
   it("does not auto-run the observer in manual or pi-default compaction modes", async () => {
