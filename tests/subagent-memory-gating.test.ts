@@ -198,6 +198,47 @@ describe("Runtime.isMemoryEnabled", () => {
   });
 });
 
+describe("Runtime.isCompactionEnabled", () => {
+  it("disables Blackhole compaction for a detected subagent when the knob is off", () => {
+    const runtime = new Runtime();
+    runtime.config.memory = true;
+    runtime.config.subagentMemory = "off";
+    process.env.PI_SUBAGENT_CHILD = "1";
+
+    expect(runtime.isCompactionEnabled(ctxFor("child-1"))).toBe(false);
+  });
+
+  it("keeps Blackhole compaction for the parent session in the same runtime", () => {
+    const runtime = new Runtime();
+    runtime.config.memory = true;
+    runtime.config.subagentMemory = "off";
+
+    const parent = ctxFor("parent-1");
+    runtime.noteSessionStart(parent, { reason: "startup" });
+
+    expect(runtime.isCompactionEnabled(parent)).toBe(true);
+    expect(runtime.isCompactionEnabled(ctxFor("child-1"))).toBe(false);
+  });
+
+  it("honours inherit for a detected subagent", () => {
+    const runtime = new Runtime();
+    runtime.config.memory = true;
+    runtime.config.subagentMemory = "inherit";
+    process.env.PI_SUBAGENT_CHILD = "1";
+
+    expect(runtime.isCompactionEnabled(ctxFor("child-1"))).toBe(true);
+  });
+
+  it("keeps compaction enabled on a main session when memory is false", () => {
+    const runtime = new Runtime();
+    runtime.config.memory = false;
+    runtime.config.subagentMemory = "off";
+
+    expect(runtime.isMemoryEnabled(ctxFor("parent-1"))).toBe(false);
+    expect(runtime.isCompactionEnabled(ctxFor("parent-1"))).toBe(true);
+  });
+});
+
 describe("checkpoint trigger wiring", () => {
   it("returns before launching an observer when isMemoryEnabled is false", () => {
     const runtime = {

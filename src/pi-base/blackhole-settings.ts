@@ -221,14 +221,14 @@ export const config = new ConfigManager<UnifiedConfig>({
     {
       key: "subagentMemory",
       type: "enum",
-      label: "Subagent observational memory",
+      label: "Subagent memory & compaction",
       description:
-        "In detected subagent sessions: off skips OM workers and injection, inherit keeps the main-session behavior. Compaction is unaffected.",
+        "In subagent sessions: off skips OM and extension-owned compaction (Pi may run native compaction); inherit keeps main behavior.",
       value: cfg.subagentMemory ?? "off",
       options: ["off", "inherit"],
       optionLabels: {
-        off: "off — no OM in subagents (default)",
-        inherit: "inherit — run OM in subagents too",
+        off: "off — skip OM and extension compaction in subagents",
+        inherit: "inherit — run OM and compaction too",
       },
     },
     {

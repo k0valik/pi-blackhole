@@ -60,6 +60,7 @@ function createMockPi(
     ensureConfig: vi.fn(() => {}),
     config,
     isMemoryEnabled: () => config.memory !== false,
+    isCompactionEnabled: () => true,
     noteSubagentMemorySkip: vi.fn(),
   };
   return {
@@ -191,6 +192,35 @@ describe("registerBeforeCompactHook: cancel paths", () => {
       cancel: true,
     });
     expect(existsSync(DEBUG_PATH)).toBe(false);
+  });
+});
+
+describe("registerBeforeCompactHook: subagent gating", () => {
+  beforeEach(() => {
+    if (existsSync(DEBUG_PATH)) unlinkSync(DEBUG_PATH);
+  });
+  afterEach(() => {
+    if (existsSync(DEBUG_PATH)) unlinkSync(DEBUG_PATH);
+  });
+
+  test("yields auto compaction to Pi when Blackhole compaction is disabled for a subagent", () => {
+    const { pi, invoke, omRuntime, notifyCalls } = createMockPi();
+    omRuntime.isCompactionEnabled = () => false;
+    registerBeforeCompactHook(pi, omRuntime);
+
+    const entries = [msg("m1", "user"), msg("m2", "assistant")];
+    expect(invoke(makeEvent(entries, undefined))).toBeUndefined();
+    expect(notifyCalls).toHaveLength(0);
+  });
+
+  test("yields explicit /blackhole compaction too when the subagent gate is off", () => {
+    const { pi, invoke, omRuntime } = createMockPi();
+    omRuntime.isCompactionEnabled = () => false;
+    registerBeforeCompactHook(pi, omRuntime);
+
+    const entries = [msg("m1", "user"), msg("m2", "assistant")];
+    expect(invoke(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION))).toBeUndefined();
+    expect(omRuntime.compactWasPiVcc).toBe(false);
   });
 });
 

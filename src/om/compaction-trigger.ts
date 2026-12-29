@@ -45,6 +45,10 @@ function maybeWaitForActiveObserverGrace(
   return runtime.waitForActiveCheckpointObserver(sessionId, runtime.config.observerGraceTimeoutMs);
 }
 
+function subagentCompactionDisabled(runtime: Runtime, ctx: any): boolean {
+  return typeof runtime.isCompactionEnabled === "function" && !runtime.isCompactionEnabled(ctx);
+}
+
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (error && typeof error === "object" && "message" in error) {
@@ -177,6 +181,7 @@ export function registerCompactionTrigger(
     // adapter is known-permanently unavailable — surface that once so the
     // setting isn't silently inert.
     if (
+      !subagentCompactionDisabled(runtime, ctx) &&
       (runtime.config.midRunCompaction === "resume" ||
         ctx?.sessionManager?.isPersisted?.() === false) &&
       runtime.inlineCompactionAdapterStatus?.supported === false &&
@@ -246,6 +251,11 @@ async function handleTurnEnd(
   runtime.ensureConfig(ctx.cwd, (msg) => ctx.ui?.notify?.(msg, "warning"));
   const dbg = (ev: string, d?: Record<string, unknown>) =>
     debugLog(ev, d, runtime.config.debugLog === true);
+
+  if (subagentCompactionDisabled(runtime, ctx)) {
+    dbg("compaction_trigger.turn_end.skip", { reason: "subagent" });
+    return;
+  }
 
   // Agent-requested `self_compact`: execute at this safe turn boundary via the
   // non-aborting inline path regardless of the midRunCompaction setting. Never
@@ -752,6 +762,11 @@ function handleAgentEnd(pi: ExtensionAPI, event: any, ctx: any, runtime: Runtime
     compactAfterTokens: runtime.config.compactAfterTokens,
     threshold,
   });
+
+  if (subagentCompactionDisabled(runtime, ctx)) {
+    dbg("compaction_trigger.skip", { reason: "subagent" });
+    return;
+  }
 
   // Unified + legacy compaction guards (shared with the turn_end path)
   // Fail-closed for non-persisted sessions (issue #92): when the inline

@@ -29,8 +29,9 @@ import { modelIdentity } from "./worker-usage.js";
 import type { PendingSelfCompact } from "./checkpoint/types.js";
 import {
   detectSubagentSession,
-  isSubagentMemoryDisabled,
   probeFromContext,
+  isSubagentCompactionDisabled,
+  isSubagentMemoryDisabled,
   registerRootSession,
   unregisterRootSession,
   type SubagentContextLike,
@@ -484,6 +485,18 @@ export class Runtime {
     if (config.memory === false) return false;
     if ((config.subagentMemory ?? "off") !== "off") return true;
     return !isSubagentMemoryDisabled(config.subagentMemory, this.getSubagentDecision(ctx));
+  }
+
+  /**
+   * Effective Blackhole compaction ownership switch for THIS event's session.
+   * Detected children skip Blackhole's compaction triggers and yield the
+   * session_before_compact hook to Pi's native summarizer by default. Unlike
+   * isMemoryEnabled, `memory: false` does not disable compaction on a main
+   * session. Never mutates the shared config.
+   */
+  isCompactionEnabled(ctx?: SubagentContextLike, config: Runtime["config"] = this.config): boolean {
+    if ((config.subagentMemory ?? "off") !== "off") return true;
+    return !isSubagentCompactionDisabled(config.subagentMemory, this.getSubagentDecision(ctx));
   }
 
   /** Debug-log the first skipped OM launch per session. */

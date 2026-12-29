@@ -327,6 +327,14 @@ export function isSubagentMemoryDisabled(
   return (mode ?? "off") === "off" && decision.isSubagent;
 }
 
+/** True when the knob asks to skip Blackhole-owned compaction for a detected subagent. */
+export function isSubagentCompactionDisabled(
+  mode: SubagentMemoryMode | undefined,
+  decision: SubagentDecision,
+): boolean {
+  return (mode ?? "off") === "off" && decision.isSubagent;
+}
+
 /** Parse/canonicalize a file or env value; undefined means "not a valid value". */
 export function normalizeSubagentMemoryMode(value: unknown): SubagentMemoryMode | undefined {
   if (typeof value !== "string") return undefined;

@@ -302,6 +302,13 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
     clearTimer();
     try {
       runtime.ensureConfig(ctx.cwd ?? process.cwd(), (msg) => ctx.ui?.notify?.(msg, "warning"));
+      if (
+        typeof runtime.isCompactionEnabled === "function" &&
+        !runtime.isCompactionEnabled(ctx as any)
+      ) {
+        dbg("idle_compaction.skip", { reason: "subagent" });
+        return;
+      }
       if (!runtime.config.idleCompaction) {
         dbg("idle_compaction.skip", { reason: "disabled" });
         return;
@@ -391,6 +398,13 @@ export function registerIdleCompactionTrigger(pi: ExtensionAPI, runtime: Runtime
         runtime.config.compactionEngine === "pi-default"
       ) {
         dbg("idle_compaction.skip", { reason: "compaction_mode" });
+        return;
+      }
+      if (
+        typeof runtime.isCompactionEnabled === "function" &&
+        !runtime.isCompactionEnabled(ctx as any)
+      ) {
+        dbg("idle_compaction.skip", { reason: "subagent" });
         return;
       }
       if (!runtime.config.idleCompaction) {

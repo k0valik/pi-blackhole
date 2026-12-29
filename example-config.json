@@ -104,6 +104,7 @@
   "_notes": [
     "v2 config surface:",
     "  compaction (auto|manual|off) \u2014 how compaction triggers",
+    "  subagentMemory (off|inherit, default off) \u2014 off skips OM workers/injection and Blackhole-owned compaction in detected subagent sessions (Pi native compaction may still run)",
     "  compactionEngine (blackhole|pi-default) \u2014 who handles it",
     "  compactionSummaryMode (default|append) \u2014 replace one summary or freeze auto-compaction segments (default: append)",
     "  tailBehavior (pi-default|minimal|unobserved) \u2014 how much stays visible",

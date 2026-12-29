@@ -85,6 +85,7 @@ function captureHandler(
     resetInfoGate: vi.fn(),
     flushNoticeSummary: vi.fn(),
     isMemoryEnabled: () => true,
+    isCompactionEnabled: () => true,
     noteSubagentMemorySkip: vi.fn(),
     // Passthrough: call ui.notify so tests can observe notification content
     tryEmitInfo: vi.fn((hasUI: boolean, ui: any, msg: string) => {
@@ -1976,5 +1977,41 @@ describe("Eligibility guard (proactive auto-compaction Nothing to compact / sess
     expect(runtime.compactInFlight).toBe(false);
     expect(refreshedIneligible).toHaveBeenCalledTimes(1);
     expect(eligibleInitially).not.toHaveBeenCalled();
+  });
+});
+
+describe("subagent compaction gating", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("skips agent_end auto-compaction for a detected subagent", async () => {
+    const { handler, runtime } = captureHandler({ compactAfterTokens: 3 });
+    runtime.isCompactionEnabled = () => false;
+    const ctx = fakeCtx([dueBranch]);
+
+    handler(agentEnd(), ctx);
+    await flushAll();
+
+    expect(runtime.compactInFlight).toBe(false);
+    expect(ctx.compact).not.toHaveBeenCalled();
+    expect(ctx.ui.notify).not.toHaveBeenCalled();
+    expect(ctx.sessionManager.getBranch).not.toHaveBeenCalled();
+  });
+
+  it("skips turn_end inline compaction for a detected subagent", async () => {
+    const { turnHandler, runtime, inlineCompact } = captureHandler({ compactAfterTokens: 3 });
+    runtime.isCompactionEnabled = () => false;
+    const ctx = fakeCtx([dueBranch]);
+
+    await turnHandler(turnEnd(), ctx);
+
+    expect(inlineCompact).not.toHaveBeenCalled();
+    expect(ctx.compact).not.toHaveBeenCalled();
+    expect(runtime.compactInFlight).toBe(false);
   });
 });

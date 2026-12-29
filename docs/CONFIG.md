@@ -60,7 +60,7 @@ The config file must contain **valid JSON**. A trailing comma, partial write, or
 
   // ── Observational Memory ──
   "memory": true,                 // Enable checkpoint observer + content injection
-  "subagentMemory": "off",        // "off" = no OM in detected subagents, "inherit" = follow memory
+  "subagentMemory": "off",        // "off" = no OM or Blackhole compaction in detected subagents; "inherit" = follow main behavior
   "sessionFallback": false,       // Opt in to the session model as last-resort observer fallback
   "agentMaxTurns": 16,            // Max turns per checkpoint observer run
   "providerIdleTimeoutMs": 0,     // Background provider body-idle timeout in ms (0 = disabled, unset = inherit pi default)
@@ -229,7 +229,7 @@ Full mechanism, history, and debugging guide: [mid-run-compaction.md](mid-run-co
 
 `"pause"` is intentionally different: it calls public `ctx.compact()`, which aborts the active run by design. That abort may propagate to extensions which treat the run signal as user cancellation, so use `"resume"` for transparent/subagent workflows.
 
-**Non-persisted sessions (subagents, SDK/flow runners).** In-memory sessions (`SessionManager.inMemory()`) are typically disposed by their parent right after `agent_end`, so the deferred `agent_end` compaction reliably loses that race and bails on a stale extension ctx ([#92](https://github.com/k0valik/pi-blackhole/issues/92)); and `"pause"`'s run-interrupting `ctx.compact()` has no user to hand control back to. Non-persisted sessions therefore resolve **all three** `midRunCompaction` values to the transparent inline path at `turn_end` — same-run continuation, no abort, runner lifecycle untouched. Persisted sessions (TUI, file-backed) keep the configured semantics exactly. Fail-closed: when the inline adapter is unsupported for the host, non-persisted sessions skip mid-run compaction entirely — surfaced once per process via the `agent_start` warning; per-turn skips are debug-logged only (they are not counted, since the skip fires every turn while over threshold and would inflate a counter denominated in scheduled compactions). Separate visibility: every *scheduled* auto-compaction skipped because the ctx went stale is counted (`Skipped compactions (disposed ctx): N` in `/blackhole-memory` status, process-wide so a parent surfaces nested-session skips) and warned once per session (UI notification, or stderr for headless runs). Adapter-unavailable warnings are UI-only by design — headless sessions get no `console.warn` (it would leak into the subagent transcript) and the parent cannot be reached without knowing the subagent host, so headless operators watch `debug.ndjson` instead. The `agent_end` deferral remains as a backstop for persisted sessions and for pressure that only crosses the threshold on a run's final turn; non-persisted sessions with an unsupported adapter skip the settled path too (fail-closed).
+**Non-persisted sessions (subagents, SDK/flow runners).** In-memory sessions (`SessionManager.inMemory()`) are typically disposed by their parent right after `agent_end`, so the deferred `agent_end` compaction reliably loses that race and bails on a stale extension ctx ([#92](https://github.com/k0valik/pi-blackhole/issues/92)); and `"pause"`'s run-interrupting `ctx.compact()` has no user to hand control back to. Non-persisted sessions therefore resolve **all three** `midRunCompaction` values to the transparent inline path at `turn_end` when Blackhole owns compaction — same-run continuation, no abort, runner lifecycle untouched. Persisted sessions (TUI, file-backed) keep the configured semantics exactly. **Detected subagents are gated separately:** with `subagentMemory: "off"` (default), Blackhole skips both compaction triggers and the `session_before_compact` hook for detected child sessions (including persisted child transcripts), so Blackhole never owns their compaction; Pi's native summarizer can still compact them at Pi's own threshold. Fail-closed: when the inline adapter is unsupported for the host, non-persisted sessions skip mid-run compaction entirely — surfaced once per process via the `agent_start` warning; per-turn skips are debug-logged only (they are not counted, since the skip fires every turn while over threshold and would inflate a counter denominated in scheduled compactions). Separate visibility: every *scheduled* auto-compaction skipped because the ctx went stale is counted (`Skipped compactions (disposed ctx): N` in `/blackhole-memory` status, process-wide so a parent surfaces nested-session skips) and warned once per session (UI notification, or stderr for headless runs). Adapter-unavailable warnings are UI-only by design — headless sessions get no `console.warn` (it would leak into the subagent transcript) and the parent cannot be reached without knowing the subagent host, so headless operators watch `debug.ndjson` instead. The `agent_end` deferral remains as a backstop for persisted sessions and for pressure that only crosses the threshold on a run's final turn; non-persisted sessions with an unsupported adapter skip the settled path too (fail-closed).
 
 **Re-trigger safety:** after a successful compaction, accumulated tokens are counted from the fresh compaction entry. Failed or cancelled attempts are suspended until pressure drops below the threshold.
 
@@ -525,22 +525,22 @@ Controls whether observational memory workers run and whether OM content is inje
 
 ### `subagentMemory`
 
-Controls observational memory in sessions detected as subagents. Compaction is unaffected: children keep whatever `compactionEngine` their config resolves to.
+Controls observational memory and Blackhole-owned compaction in sessions detected as subagents. Under `"off"` (default), children run no OM workers or OM injection, Blackhole skips its own auto-compaction triggers, and the `session_before_compact` hook yields to Pi's native summarizer instead of producing a no-memory Blackhole summary. Pi itself can still compact a child natively at Pi's threshold if the runner/host allows it.
 
 | Value | Behavior |
 |-------|----------|
-| `"off"` | No OM workers and no OM injection in detected children (default) |
-| `"inherit"` | Children follow the same `memory` value as the main session |
+| `"off"` | No OM workers/injection and no Blackhole-owned compaction in detected children (default) |
+| `"inherit"` | Children follow the main session's `memory` value and Blackhole compaction ownership |
 
 Detection is centralized in `src/core/subagent-detector.ts`: runner env markers (`PI_SUBAGENT_*`, `GENTLE_PI_AGENTS_*`), runner-owned session paths/custom entries, in-memory `fork`, and a generic ancestry marker (`PI_BLACKHOLE_ROOT_SESSIONS`) that every main session registers for its children. Unknown sessions are treated as main. `/resume` is ambiguous: a resumed session is treated as main unless a positive child signal is present. The ancestry registry is pruned at session shutdown (reload excepted) so a later main session in the same host is not mistaken for a child. For an unsupported runner, list extra env names in `PI_BLACKHOLE_SUBAGENT_MARKERS` (comma-separated).
 
 Full mechanism, decision order, known blind spots and debugging: [subagent-detection.md](subagent-detection.md).
 
-Precedence: `memory: false` still disables OM everywhere. Under `"off"`, a detected child stays off even if an inherited `PI_BLACKHOLE_MEMORY=true` resolved `memory` to true; to opt one child back in, set `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` (or the config value) for that child. Set `PI_BLACKHOLE_SUBAGENT_MEMORY=off` to force the default when the file says `inherit`.
+Precedence: `memory: false` still disables OM everywhere (but does not disable Blackhole compaction on a main session). Under `"off"`, a detected child stays off even if an inherited `PI_BLACKHOLE_MEMORY=true` resolved `memory` to true; to opt one child back in, set `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` (or the config value) for that child. Set `PI_BLACKHOLE_SUBAGENT_MEMORY=off` to force the default when the file says `inherit`.
 
 ```jsonc
-{ "subagentMemory": "off" }      // default: no OM in subagents
-{ "subagentMemory": "inherit" }  // run OM in subagents too
+{ "subagentMemory": "off" }      // default: no OM or Blackhole compaction in subagents
+{ "subagentMemory": "inherit" }  // run OM and Blackhole compaction in subagents too
 ```
 
 ### `sessionFallback`

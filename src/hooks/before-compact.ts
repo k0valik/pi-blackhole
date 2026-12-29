@@ -28,6 +28,7 @@ import {
   projectAppendOnlyContext,
 } from "../core/compaction-chain.js";
 import { getModelProvider, matchesSkippedProvider } from "../core/provider-skip.js";
+import type { SubagentContextLike } from "../core/subagent-detector.js";
 import { isPiVccAppendDetails, type PiVccCompactionDetails } from "../details";
 import {
   assignAliasesForSelection,
@@ -522,6 +523,22 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI, omRuntime: Runtime) 
     omRuntime.ensureConfig(ctx.cwd ?? process.cwd(), (msg) => ctx.ui?.notify?.(msg, "warning"));
     const trace = (ev: string, d?: Record<string, unknown>) =>
       debugLog(ev, d, omRuntime.config.debugLog === true);
+
+    // Subagent gate: detected children yield the compaction hook to Pi's native
+    // summarizer when Blackhole compaction is disabled for them. Returning
+    // undefined keeps the hook out of the compaction result entirely; Pi can
+    // still compact natively at its own threshold if the host/runner allows it.
+    if (
+      typeof omRuntime.isCompactionEnabled === "function" &&
+      !omRuntime.isCompactionEnabled(ctx as unknown as SubagentContextLike)
+    ) {
+      // We did not own this attempt: clear attribution flags so compact-failed
+      // and session_compact handlers treat it as Pi's compaction.
+      omRuntime.compactWasPiVcc = false;
+      omRuntime.lastCompactCancelled = false;
+      trace("before_compact.yield_to_pi_subagent", { reason: "subagent_compaction_off" });
+      return;
+    }
 
     // Provider-aware skip: another engine owns compaction for this provider
     // (e.g. pi-codex-compaction for OpenAI Codex). Step aside entirely so

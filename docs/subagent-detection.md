@@ -1,10 +1,10 @@
 # Subagent Detection and Memory Gating
 
-How Blackhole decides that a session is a subagent's, and why those sessions run no observational memory by default — the signal order, the `subagentMemory` knob, precedence, and the known blind spots.
+How Blackhole decides that a session is a subagent's, and why those sessions run no observational memory or Blackhole-owned compaction by default — the signal order, the `subagentMemory` knob, precedence, and the known blind spots.
 
-Audience: users whose subagent runner is not recognised, extension authors adding a runner, and anyone debugging a `subagent.memory_skipped` record.
+Audience: users whose subagent runner is not recognised, extension authors adding a runner, and anyone debugging a `subagent.memory_skipped` or subagent compaction skip.
 
-See also: [[CONFIG.md]] (`subagentMemory` reference), [[observational-memory.md]] (the OM pipeline that is gated), [[mid-run-compaction.md]] (compaction, which is **not** gated), [[recall.md]] and [[architecture.md]] (module map).
+See also: [[CONFIG.md]] (`subagentMemory` reference), [[observational-memory.md]] (the OM pipeline that is gated), [[mid-run-compaction.md]] (compaction ownership that is gated for children), [[recall.md]] and [[architecture.md]] (module map).
 
 ## Why subagents are gated
 
@@ -21,7 +21,7 @@ The workers fire on token thresholds (`observeAfterTokens`, `reflectAfterTokens`
 
 There is no pi-level "this is a subagent" flag. Every runner needs a different answer — exclude Blackhole from the child's extension list, wrap it in an env-setting shim, or turn memory off per child — and several of those options do not exist for in-process runners. `subagentMemory` replaces that with one builtin default plus centralized, best-effort detection.
 
-Compaction is deliberately untouched: children keep whatever `compactionEngine` their own config resolves to. The knob gates OM workers and OM content injection only.
+Compaction is gated too under `"off"`. Child sessions load the same extension and inherit the global config, so Blackhole's auto-compaction trigger would otherwise fire at the parent's effective threshold. With OM disabled a child has no checkpoint records, so that compaction produces a much weaker fallback summary (or no retained context), and long-running subagents get cut off early. Instead, detected children skip Blackhole's compaction triggers (`turn_end`, `agent_end`, idle) and the `session_before_compact` hook yields to Pi's native summarizer. Pi itself can still compact a child natively at Pi's own threshold/overflow if the runner allows it; Blackhole simply does not own that compaction.
 
 ## The knob
 
@@ -38,8 +38,10 @@ What `"off"` gates, in order of the session lifecycle:
 - `observeTailOnShutdown` — no shutdown observer attempt.
 - The OM-injection sites in `before-compact.ts` — no observations/reflections are injected into the summary.
 - Status-bar O/P gauges — hidden for a gated session.
-
-Compaction scheduling, eligibility and the summary pipeline are not gated.
+- `registerCompactionTrigger` — `turn_end`/`agent_end` auto-compaction triggers skip detected children (debug reason `subagent`).
+- `registerIdleCompactionTrigger` — idle compaction never arms or fires for detected children.
+- `session_before_compact` — the hook returns early and yields to Pi's native summarizer (`before_compact.yield_to_pi_subagent`), including for an explicit `/blackhole` instruction; Blackhole does not return or cancel a compaction result.
+- `self_compact` — already rejected when OM is disabled for the session.
 
 ## Decision order
 
@@ -109,17 +111,18 @@ A manually resumed *child* therefore keeps OM unless one of the stronger signals
 ## Gating internals
 
 - `Runtime.noteSessionStart(ctx, event)` decides once at `session_start`, caches the decision per session id, and registers main ancestry. `Runtime.getSubagentDecision(ctx)` lazily probes and self-heals a missing `session_start` for main sessions.
-- `Runtime.isMemoryEnabled(ctx, config)` is the gate. It reads the *current* config and the per-session decision; it never writes `runtime.config`, because in-process children share one `Runtime` with the parent. Mutating config to gate a child would turn OM off for the parent too.
+- `Runtime.isMemoryEnabled(ctx, config)` is the OM gate. It reads the *current* config and the per-session decision; it never writes `runtime.config`, because in-process children share one `Runtime` with the parent. Mutating config to gate a child would turn OM off for the parent too.
+- `Runtime.isCompactionEnabled(ctx, config)` is the Blackhole-compaction-ownership gate. It uses the same per-session decision and `subagentMemory` knob, but ignores `memory: false` on a main session (main compaction still works without OM). When false, compaction triggers skip and the before-compact hook yields to Pi.
 - `noteSubagentMemorySkip` writes one `subagent.memory_skipped` debug record per session, including the reason (`env:PI_SUBAGENT_CHILD`, `session:root_ancestor_mismatch`, …). It is debug-only; no toast.
 
 ## Precedence
 
 | Situation | Result |
 |---|---|
-| Main session, any knob | OM follows `memory` (unchanged) |
-| Detected child, `subagentMemory: "off"` (default) | OM off, even if `memory` resolved to `true` (including an inherited `PI_BLACKHOLE_MEMORY=true`) |
-| Detected child, `subagentMemory: "inherit"` | OM follows the child's resolved `memory`; an explicit `PI_BLACKHOLE_MEMORY=true` in that child works |
-| Any session, `memory: false` | OM off everywhere |
+| Main session, any knob | OM follows `memory`; Blackhole compaction follows the compaction guards (unchanged) |
+| Detected child, `subagentMemory: "off"` (default) | OM off and Blackhole compaction triggers/hook skipped, even if `memory`/config resolved to `true`/`blackhole`; Pi native compaction may still run |
+| Detected child, `subagentMemory: "inherit"` | OM follows the child's resolved `memory` and Blackhole compaction ownership follows the normal compaction guards |
+| Any session, `memory: false` | OM off everywhere (does not disable main-session compaction) |
 | One child wants in under the default | Set `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` (or the config value) for that child |
 
 "Knob wins under `off`" is intentional. Several runners copy `process.env` into the child wholesale, so a parent exporting `PI_BLACKHOLE_MEMORY=true` would otherwise silently re-enable workers in every child — exactly the failure the `pi-blackhole-child-guard` shim had to work around by setting two variables. The cost is that `PI_BLACKHOLE_MEMORY=true` alone cannot opt a child in; the opt-in is the one documented knob.
@@ -163,11 +166,11 @@ The env list is also already an integration escape hatch: users of an unsupporte
 
 ## Debugging
 
-With `debugLog: true`, every session writes a `subagent.detect` record with the decision and reason, and a gated session writes one `subagent.memory_skipped` record containing the same reason. (`session_start` loads config before deciding, so `subagent.detect` appears in a fresh detached child too.) Use them to answer "why is my child running OM?" (no `memory_skipped`, so look at the reason tables) and "why did my main session lose OM?" (a record with an unexpected reason, usually an ambient env var or a shared config).
+With `debugLog: true`, every session writes a `subagent.detect` record with the decision and reason, and a gated session writes one `subagent.memory_skipped` record containing the same reason. Child compaction gates log `before_compact.yield_to_pi_subagent`, `compaction_trigger.turn_end.skip { reason: "subagent" }`, `compaction_trigger.skip { reason: "subagent" }`, or `idle_compaction.skip { reason: "subagent" }`. (`session_start` loads config before deciding, so `subagent.detect` appears in a fresh detached child too.) Use them to answer "why is my child running OM?" (no `memory_skipped`, so look at the reason tables) and "why did my main session lose OM?" (a record with an unexpected reason, usually an ambient env var or a shared config).
 
 Checklist:
 
-1. `grep subagent.memory_skipped ~/.pi/agent/pi-blackhole/debug.ndjson` — is the child gated at all?
+1. `grep subagent.memory_skipped ~/.pi/agent/pi-blackhole/debug.ndjson` — is the child gated at all? Check for `yield_to_pi_subagent` / compaction skip `subagent` records to confirm compaction is yielding.
 2. If not, is any Tier 1 marker or extra marker visible in the child's environment?
 3. If neither, does the child inherit `PI_BLACKHOLE_ROOT_SESSIONS`? A clean-env runner will not.
 4. Is the session `resume` or `new`? Those reasons resolve to main unless stronger evidence exists.

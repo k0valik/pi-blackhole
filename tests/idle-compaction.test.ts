@@ -438,6 +438,14 @@ describe("idle compaction trigger", () => {
     expect(pending.ctx.compact).not.toHaveBeenCalled();
   });
 
+  it("skips detected subagents when Blackhole compaction is disabled for them", () => {
+    const { handlers, runtime, ctx } = setupTrigger();
+    runtime.isCompactionEnabled = () => false;
+    handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, ctx);
+    vi.advanceTimersByTime(20_000);
+    expect(ctx.compact).not.toHaveBeenCalled();
+  });
+
   it("respects compaction mode and skipped-provider guards", () => {
     const manual = setupTrigger({ compaction: "manual" });
     manual.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, manual.ctx);

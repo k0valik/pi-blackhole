@@ -30,6 +30,7 @@ import { createPiAgentSessionHarness } from "./fixtures/pi-agent-session.js";
 import { createExtensionApiDouble } from "./fixtures/pi-extension-api.js";
 import { Runtime } from "../src/om/runtime.js";
 import { registerCompactionTrigger } from "../src/om/compaction-trigger.js";
+import { resetSubagentDetectorState } from "../src/core/subagent-detector.js";
 
 interface FakeTurnContext {
   messages: unknown[];
@@ -1924,6 +1925,7 @@ export function main() {}
       releaseFinalResponse.release();
       await promptPromise?.catch(() => undefined);
       harness.cleanup();
+      resetSubagentDetectorState();
     }
   });
 
@@ -2240,6 +2242,7 @@ export function main() {}
    * the next provider request and must not abort the run.
    */
   async function runTurnEndCompactionScenario(options: TurnEndScenarioOptions): Promise<void> {
+    resetSubagentDetectorState();
     await options.install();
 
     const turnEndHandlers: ExtensionHandler<TurnEndEvent>[] = [];
@@ -2435,6 +2438,7 @@ export function main() {}
       releaseFinalResponse.release();
       await promptPromise?.catch(() => undefined);
       harness.cleanup();
+      resetSubagentDetectorState();
     }
   }
 

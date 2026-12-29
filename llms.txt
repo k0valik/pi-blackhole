@@ -296,7 +296,7 @@ Based on interview answers, build the config object. Write it to:
 
   // ── Memory ──
   "memory": true,                 // false = no checkpoint observer, no memory injection
-  "subagentMemory": "off",        // "off" = no OM in detected subagents; "inherit" = follow memory
+  "subagentMemory": "off",        // "off" = no OM or Blackhole compaction in detected subagents; "inherit" = follow main behavior
   "sessionFallback": false,       // true = session model as last-resort observer fallback (never affects Pi's summarizer on a yield)
   "fullFoldAlways": true,         // historical ledger rendering only: treat first compaction as legacy full-fold boundary
   "reflectionTimestamps": true,    // historical ledger rendering only: show legacy reflection evidence time
@@ -522,7 +522,7 @@ These override config file values at load time, applied AFTER config is parsed. 
 | `PI_BLACKHOLE_SUBAGENT_MEMORY` | Overrides `subagentMemory` | `off`, `inherit` |
 | `PI_BLACKHOLE_SUBAGENT_MARKERS` | Extra env names that mark a session as a subagent | comma-separated names |
 
-`subagentMemory` defaults to `"off"`: the checkpoint observer and memory injection are skipped in detected subagent sessions, while compaction is unaffected. Under `"off"`, an inherited `PI_BLACKHOLE_MEMORY=true` does not re-enable children; use `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` for a per-child opt-in. `memory: false` still disables OM everywhere. A resumed session is treated as main unless a positive child signal is present, and the ancestry registry is pruned at session shutdown (reload excepted).
+`subagentMemory` defaults to `"off"`: the checkpoint observer, memory injection, Blackhole auto-compaction triggers, and the Blackhole `session_before_compact` hook are skipped in detected subagent sessions, handing compaction to Pi's native summarizer if Pi itself triggers it. Under `"off"`, an inherited `PI_BLACKHOLE_MEMORY=true` does not re-enable children; use `PI_BLACKHOLE_SUBAGENT_MEMORY=inherit` for a per-child opt-in to both OM and Blackhole compaction. `memory: false` still disables OM everywhere (without disabling main-session compaction). A resumed session is treated as main unless a positive child signal is present, and the ancestry registry is pruned at session shutdown (reload excepted).
 
 Legacy aliases (still work): `PI_VCC_OM_PASSIVE`, `PI_OBSERVATIONAL_MEMORY_PASSIVE`.
 

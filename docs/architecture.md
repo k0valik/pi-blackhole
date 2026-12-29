@@ -67,7 +67,7 @@ validation. Normal module caching reuses imports on later calls.
 
 ### Lifecycle hooks
 
-- **`session_start` / `session_shutdown`** — Runtime generation lifecycle, subagent detection, checkpoint/idle timer reset.
+- **`session_start` / `session_shutdown`** — Runtime generation lifecycle, subagent detection (which also gates Blackhole compaction ownership under `subagentMemory: "off"`), checkpoint/idle timer reset.
 - **`agent_start` / `turn_end`** — Checkpoint scheduling, preparation notice (`steer`), and mid-run/hard-threshold compaction evaluation; `self_compact` intents execute at `turn_end`; observer and compaction writers serialize through observer grace.
 - **`agent_end`** — Settled auto-compaction backstop. **`agent_before_settle`** — final actionable boundary that injects one `blackhole-compaction-continue` continuation when a `self_compact` compaction was followed only by a text acknowledgment or no post-compaction work (no user/queued message or tool calls).
 - **`/blackhole` command handler** — Manual compaction: waits for an active observer, runs a due observer checkpoint, compacts immediately with existing checkpoints/VCC fallback, then sends the follow-up prompt or post-compaction continuation steer after `onComplete`.
