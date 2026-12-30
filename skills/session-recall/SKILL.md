@@ -1,11 +1,12 @@
 ---
 name: session-recall
 description: >-
-  Browse the current Pi session history and checkpointed compaction records:
-  concise outline, #N entry refs, #N:text/#N:path drill-downs, checkpoint or
-  memory record ids, scoped search, and source:file. Use when you need to
-  reorient after compaction, resolve a checkpoint pointer, or search earlier
-  work without reading raw session JSONL.
+  Search and browse your own Pi session history after compaction or
+  self_compact: pre-compaction messages, tool output, assistant thinking, and
+  checkpoint records. Use when a rendered summary mentions a checkpoint record
+  id, #N/#N:path anchor, firstKept, [Checkpoint Timeline], collapsed history,
+  or `recall` pointer, or to find where a decision, constraint, blocker, user
+  request, or rejected approach came from without reading raw session JSONL.
 ---
 
 # Session recall / browser
