@@ -112,6 +112,9 @@ describe("registerCheckpointTrigger", () => {
     const notice = pi.sendMessage.mock.calls[0]?.[0]?.content ?? "";
     expect(notice).toContain("self_compact");
     expect(notice).toContain("forward-looking handoff");
+    expect(notice).toContain("required `summary` field");
+    expect(notice).toContain("optional `state`/`delta` patches");
+    expect(notice).toContain("`delta.decisions`");
     expect(notice.toLowerCase()).toContain("next action");
     expect(notice).toContain("not a request to end the user's task");
     expect(notice).not.toContain("STOP EXPANDING THE TASK");

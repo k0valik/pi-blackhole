@@ -84,9 +84,10 @@ function sendNotice(
   map.set(key, "sent");
   const text =
     "COMPACTION PREPARATION NOTICE — context is near the compaction threshold; this is not a request to end the user's task. " +
-    "Pause new tool calls, exploration, or long reasoning now and call self_compact alone as your next action with a concise forward-looking handoff for your future self: " +
+    "Pause new tool calls, exploration, or long reasoning now and call self_compact alone as your next action: " +
+    "put the concise forward-looking handoff in the required `summary` field, and use optional `state`/`delta` patches for " +
     "ordered next steps, blockers, active constraints (retire revoked ones with state.supersededConstraints), " +
-    "decisions and rationale, rejected approaches, and non-obvious context. Do not recap implementation details, " +
+    "decisions and rationale (`delta.decisions`), rejected approaches, and non-obvious context. Do not recap implementation details, " +
     "diffs, commits, tests, or files that code, git, or recall can rediscover. If you cannot call self_compact " +
     "immediately, finish only the smallest safe boundary; the harness will compact at the threshold.";
   try {

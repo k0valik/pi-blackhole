@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Compile } from "typebox/compile";
 import {
   hasSiblingToolCalls,
   registerSelfCompactTool,
@@ -123,6 +124,119 @@ describe("self_compact tool", () => {
       "blocked or nextActions",
     );
     expect(tool.promptGuidelines.join(" ")).not.toContain("state.supersededConstraints");
+  });
+
+  it("accepts misplaced delta fields under state and preserves them", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await call(
+      tool,
+      {
+        summary: "handoff",
+        state: {
+          decisions: ["misplaced decision"],
+          rejectedApproaches: ["misplaced rejection"],
+          importantEvents: ["misplaced event"],
+          openQuestions: ["misplaced question"],
+        },
+      } as SelfCompactParams,
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact.delta).toMatchObject({
+      decisions: ["misplaced decision"],
+      rejectedApproaches: ["misplaced rejection"],
+      importantEvents: ["misplaced event"],
+      openQuestions: ["misplaced question"],
+    });
+  });
+
+  it("accepts state fields misplaced under delta and preserves them", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await call(
+      tool,
+      {
+        summary: "handoff",
+        delta: {
+          objective: "misplaced objective",
+          nextActions: ["misplaced action"],
+        },
+      } as SelfCompactParams,
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact.state).toMatchObject({
+      objective: "misplaced objective",
+      nextActions: ["misplaced action"],
+    });
+  });
+
+  it("accepts a missing summary by deriving it from structured state", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await call(
+      tool,
+      {
+        state: {
+          objective: "fallback objective",
+          currentState: "derived handoff state",
+          nextActions: ["continue"],
+        },
+      } as SelfCompactParams,
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact.summary).toBe("derived handoff state");
+  });
+
+  it("accepts the combined missing-summary and misplaced-delta shape", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await call(
+      tool,
+      {
+        reason: "context near threshold",
+        state: {
+          objective: "combined fallback objective",
+          decisions: ["combined misplaced decision"],
+        },
+      } as SelfCompactParams,
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact.summary).toBe("combined fallback objective");
+    expect(runtime.pendingSelfCompact.delta.decisions).toEqual(["combined misplaced decision"]);
+  });
+
+  it("accepts an empty summary by deriving it from state", async () => {
+    const { tool, ctx, runtime } = setup([messageEntry("big", 4000)]);
+    const result = await call(
+      tool,
+      {
+        summary: "   ",
+        state: { objective: "fallback objective" },
+      },
+      ctx,
+    );
+    expect(result.details).toMatchObject({ accepted: true });
+    expect(runtime.pendingSelfCompact.summary).toBe("fallback objective");
+  });
+
+  it("accepts delta fields in the declared delta object via schema validation", () => {
+    const { tool } = setup([messageEntry("a")]);
+    const validate = Compile(tool.parameters);
+    const parsed = validate.Parse({
+      summary: "handoff",
+      delta: { decisions: ["right bucket"] },
+    });
+    expect(parsed.delta.decisions).toEqual(["right bucket"]);
+  });
+
+  it("keeps schema lenient for missing summary and misplaced fields", () => {
+    const { tool } = setup([messageEntry("a")]);
+    const validate = Compile(tool.parameters);
+    expect(
+      validate.Check({
+        state: { decisions: ["misplaced"] },
+      }),
+    ).toBe(true);
   });
 
   it("rejects below the 50% eligibility gate without changing pending state", async () => {
