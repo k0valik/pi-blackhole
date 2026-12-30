@@ -57,7 +57,7 @@ Each checkpoint is an immutable branch custom entry `om.checkpoint.recorded` (`O
 
 ## `self_compact` tool
 
-Always registered by `src/om/checkpoint/self-compact.ts` with a static schema/description (cache-safe). The tool handler never mutates session history mid-call:
+Always registered by `src/om/checkpoint/self-compact.ts` with a static schema/description (cache-safe). Its always-on prompt footprint is one concise `self_compact`-named guideline; field-specific handoff rules live in the schema descriptions and the preparation notice. The tool handler never mutates session history mid-call:
 
 1. **Validate harness-side:** rejects `compactionEngine: "pi-default"`, skipped providers, aborted runs, sibling tool calls in the same assistant batch, unavailable inline adapter, and no-new-source-content only when no prior checkpoint exists (a background observer covering the latest source does not discard a queued handoff). Eligibility is `>= 50%` of the effective threshold.
 2. **Store intent:** accepts a forward-looking `summary` plus optional `state`/`delta` patches (including `state.supersededConstraints`); stores an idempotent `PendingSelfCompact` with the active branch entry-id snapshot on the runtime and returns an ack. Duplicate calls return the existing request id.

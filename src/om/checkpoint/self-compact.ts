@@ -31,7 +31,7 @@ export const SelfCompactSchema = Type.Object({
   summary: Type.String({
     minLength: 1,
     description:
-      "Forward-looking handoff to your future self: where things stand, next steps, blockers, constraints, decisions/rationale, rejected approaches, and non-obvious context. Do not recap implementation details that can be rediscovered from code, git, or recall.",
+      "Forward-looking handoff to your future self: where things stand, next steps, blockers, constraints, decisions/rationale, rejected approaches, and non-obvious context. Do not recap code, git, or recall.",
   }),
   reason: OptionalString,
   state: Type.Optional(
@@ -44,21 +44,25 @@ export const SelfCompactSchema = Type.Object({
       ),
       completed: Type.Optional(
         Type.Array(Type.String(), {
-          description: "Only milestones affecting continuation or preventing repeated work.",
+          description: "Durable milestones only; never record tool/reading/search progress.",
         }),
       ),
       inProgress: OptionalStringArray,
       blocked: OptionalStringArray,
       nextActions: Type.Optional(
         Type.Array(Type.String(), {
-          description: "Ordered concrete next steps; the heart of the handoff.",
+          description: "Ordered concrete next steps.",
         }),
       ),
-      constraints: OptionalStringArray,
+      constraints: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Active constraints; preserve exact existing wording for unchanged ones.",
+        }),
+      ),
       supersededConstraints: Type.Optional(
         Type.Array(Type.String(), {
           description:
-            "Exact prior constraints explicitly revoked or replaced; list them here to remove stale restrictions from canonical state.",
+            "Exact prior constraints explicitly revoked or replaced; removes them from canonical state.",
         }),
       ),
     }),
@@ -67,24 +71,27 @@ export const SelfCompactSchema = Type.Object({
     Type.Object({
       decisions: Type.Optional(
         Type.Array(Type.String(), {
-          description: "New decisions with brief rationale, especially non-obvious ones.",
+          description: "New decisions with brief rationale.",
         }),
       ),
       rejectedApproaches: Type.Optional(
         Type.Array(Type.String(), {
-          description: "Rejected approaches and why, so they are not retried.",
+          description: "Rejected approaches and why.",
         }),
       ),
       failuresAndFixes: Type.Optional(
         Type.Array(Type.String(), {
-          description:
-            "Only non-obvious errors/failures and the fix or prevention rule that changes future behavior.",
+          description: "Only non-obvious failures and the fix or prevention rule.",
         }),
       ),
-      importantEvents: OptionalStringArray,
+      importantEvents: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Only durable non-obvious events.",
+        }),
+      ),
       filesChanged: Type.Optional(
         Type.Array(Type.String(), {
-          description: "Optional pointers to key changed files; omit exhaustive lists.",
+          description: "Key changed files only; omit exhaustive lists.",
         }),
       ),
       verification: Type.Optional(
@@ -94,7 +101,11 @@ export const SelfCompactSchema = Type.Object({
           testsNotRun: OptionalStringArray,
         }),
       ),
-      openQuestions: OptionalStringArray,
+      openQuestions: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Unresolved continuation questions; mirror into blocked or nextActions.",
+        }),
+      ),
     }),
   ),
 });
@@ -197,20 +208,13 @@ export function registerSelfCompactTool(pi: ExtensionAPI, runtime: Runtime): voi
     name: SELF_COMPACT_TOOL_NAME,
     label: "Self compact",
     description:
-      "Hand off to your future self and compact at the next safe turn boundary. This is a one-time handoff, " +
-      "not part of normal task work: use it when a compaction preparation notice appears in the conversation, " +
-      "or when the context is clearly well past halfway and you need a usable continuation handoff. After a notice, " +
-      "make this tool your next action alone with the forward-looking handoff. The harness validates eligibility and " +
-      "compacts at the next safe turn boundary. Arguments may include state/delta patches; submit only work since the last checkpoint.",
-    promptSnippet:
-      "Call self_compact to hand off next steps and continuation context to your future self and compact at a safe boundary",
+      "A forward-looking handoff to your future self then compact at the next safe turn boundary. " +
+      "Use only after a compaction preparation notice (not part of normal task work). " +
+      "Call self_compact alone with summary and optional state/delta patches covering work since the last checkpoint; " +
+      "the harness validates eligibility.",
+    promptSnippet: "Hand off to your future self and compact at the next safe turn boundary",
     promptGuidelines: [
-      "Only when an actual compaction preparation notice appears in the conversation: pause the current task and call self_compact alone as your next action; do not start another tool call or exploration first. This notice is a request for a continuation handoff, not an instruction to stop working; after compaction completes, continue the task from the handoff.",
-      "Use self_compact for an explicit handoff when a compaction preparation notice asks you to prepare, or when the context is clearly well past halfway to compaction and a usable continuation handoff would help. Write a handoff to your future self: prioritize ordered next steps, blockers, active constraints, decisions/rationale, rejected approaches, and non-obvious context; do not recap implementation details that code, git, or recall can rediscover.",
-      "Use state.supersededConstraints for exact prior constraints explicitly revoked or replaced so stale restrictions do not survive.",
-      "Keep completed to durable milestones only (never tool reading/search progress), do not paraphrase already-listed constraints, and reflect any unresolved question that affects continuation in blocked or nextActions.",
-      "Record only non-obvious failures and fixes that change future behavior; omit routine tool/command mistakes.",
-      "Do not call self_compact in parallel with other unfinished tool calls.",
+      "Use self_compact alone as your next action only after a compaction preparation notice, then continue the task from the handoff.",
     ],
     parameters: SelfCompactSchema,
     async execute(_toolCallId, params: SelfCompactParams, signal, _onUpdate, ctx) {

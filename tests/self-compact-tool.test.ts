@@ -73,32 +73,56 @@ describe("self_compact tool", () => {
     expect(tool.description).toContain("harness validates eligibility");
   });
 
-  it("frames the tool as a forward-looking handoff rather than a changelog", () => {
+  it("keeps promptGuidelines to one concise self_compact-named rule", () => {
+    const { tool } = setup([messageEntry("a")]);
+    expect(tool.promptGuidelines).toHaveLength(1);
+    const guideline = tool.promptGuidelines[0];
+    expect(guideline).toMatch(/^Use self_compact\b/);
+    expect(guideline.length).toBeLessThan(220);
+  });
+
+  it("scopes the prompt guidance to a real preparation notice and continuation", () => {
+    const { tool } = setup([messageEntry("a")]);
+    const guideline = tool.promptGuidelines[0];
+    expect(guideline).toContain("compaction preparation notice");
+    expect(guideline).toContain("alone");
+    expect(guideline).toContain("continue the task");
+    expect(guideline).not.toContain("STOP new work");
+  });
+
+  it("keeps the description concise and focused on the tool handoff contract", () => {
     const { tool } = setup([messageEntry("a")]);
     expect(tool.description).toContain("forward-looking handoff");
-    expect(tool.promptGuidelines.join(" ")).toContain("future self");
-    expect(tool.promptGuidelines.join(" ")).toContain("do not recap");
-    expect(tool.promptGuidelines.join(" ")).toContain("do not start another tool call");
-    expect(tool.promptGuidelines.join(" ")).toContain("next action");
-  });
-
-  it("scopes the handoff instruction to a real preparation notice instead of stopping normal work", () => {
-    const { tool } = setup([messageEntry("a")]);
-    const guidance = tool.promptGuidelines.join(" ");
-    expect(tool.description).toContain("compaction preparation notice");
     expect(tool.description.toLowerCase()).toContain("not part of normal task work");
-    expect(guidance).toContain("Only when an actual compaction preparation notice appears");
-    expect(guidance).toContain("not an instruction to stop working");
-    expect(guidance).toContain("after compaction completes, continue the task");
-    expect(guidance).not.toContain("STOP new work");
+    expect(tool.description).toContain("harness validates eligibility");
+    expect(tool.description).toContain("last checkpoint");
+    expect(tool.description.length).toBeLessThan(360);
+    expect(tool.promptSnippet).toContain("compact");
   });
 
-  it("guides self_compact away from process logs and duplicate/open-question drift", () => {
+  it("does not ask the model to guess threshold timing", () => {
     const { tool } = setup([messageEntry("a")]);
-    const guidance = tool.promptGuidelines.join(" ").toLowerCase();
-    expect(guidance).toContain("reading/search progress");
-    expect(guidance).toContain("paraphras");
-    expect(guidance).toContain("unresolved question");
+    expect(tool.promptGuidelines.join(" ").toLowerCase()).not.toContain("halfway");
+    expect(tool.description.toLowerCase()).not.toContain("halfway");
+  });
+
+  it("keeps field-specific handoff rules in schema descriptions instead of global guidelines", () => {
+    const { tool } = setup([messageEntry("a")]);
+    const schema = tool.parameters;
+    expect(schema.properties.summary.description).toContain("Do not recap");
+    expect(schema.properties.state.properties.completed.description.toLowerCase()).toContain(
+      "reading/search progress",
+    );
+    expect(schema.properties.state.properties.constraints.description).toContain(
+      "exact existing wording",
+    );
+    expect(schema.properties.delta.properties.failuresAndFixes.description).toContain(
+      "non-obvious",
+    );
+    expect(schema.properties.delta.properties.openQuestions.description).toContain(
+      "blocked or nextActions",
+    );
+    expect(tool.promptGuidelines.join(" ")).not.toContain("state.supersededConstraints");
   });
 
   it("rejects below the 50% eligibility gate without changing pending state", async () => {
