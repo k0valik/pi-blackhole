@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- **Offline checks for custom providers that share a model ID and API.** The new tests verify that the observer uses the selected provider and falls back safely when the provider is missing. The architecture guide explains how to diagnose a skipped handler without making live requests.
+
 ---
 
 ## [0.6.2] - 2026-12-28
