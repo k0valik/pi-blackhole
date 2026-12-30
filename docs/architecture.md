@@ -216,12 +216,16 @@ Central OM runtime managing model resolution, consolidation lifecycle, cooldown 
 
 The extension's consolidation agents are loaded via `jiti` with `moduleCache: false`, creating a separate `pi-ai` instance whose `apiProviderRegistry` lacks custom providers registered by other extensions (e.g., `claude-bridge`).
 
-The bridge solves this with two mechanisms:
+On every `agent_start`, [[index.ts]] calls `captureRegisteredProviderStreams()` to copy custom stream handlers from Pi's model registry into a shared map at `Symbol.for("pi-blackhole:provider-streams")`. Each handler is bound to its provider configuration. Registering a replacement for the same provider and API updates that entry on the next run.
 
-1. **Wrap `pi.registerProvider`** — Captures `streamSimple` functions at registration time into a `Symbol.for("pi-blackhole:provider-streams")` global Map, bound to the provider config they came from so class-based handlers keep their instance state. Handles providers registered after pi-blackhole's factory runs.
-2. **`agent_start` scan** — On first agent start, scans `modelRegistry.registeredProviders` for providers that registered before pi-blackhole loaded. Uses `hasScannedFallback` flag to run once.
+The observer, reflector and dropper use `createBridgeStreamFn()` in [[src/om/provider-stream.ts]] to choose a stream for each request. Two providers can serve the same model ID over the same API, so the model ID alone cannot identify the right handler.
 
-The `createBridgeStreamFn()` in [[src/om/provider-stream.ts]] lets jiti-loaded agents access these custom providers without going through pi-ai's registry.
+1. If the host exposes `modelRegistry.streamSimple`, let it route the request.
+2. Otherwise, look for a registered handler matching both `model.provider` and `model.api`. An alias can use an API-only match if exactly one handler serves that API.
+3. If the match is missing or ambiguous, check the shared map for the exact provider and API pair.
+4. If that pair is missing too, use the default `pi-ai/compat` stream.
+
+If a custom handler is skipped, check the selected model's provider and API against the registration and confirm that it supplies `streamSimple`. Run `pnpm test tests/observer-provider-stream.test.ts` to exercise these routing decisions with simulated streams, without credentials or network access.
 
 ## Upstream lineage
 
