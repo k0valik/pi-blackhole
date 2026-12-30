@@ -34,7 +34,8 @@
     "LICENSE",
     "README.md",
     "CHANGELOG.md",
-    "example-config.json"
+    "example-config.json",
+    "skills/"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -87,6 +88,9 @@
   "pi": {
     "extensions": [
       "./dist/index.js"
+    ],
+    "skills": [
+      "./skills"
     ]
   }
 }

@@ -25,7 +25,6 @@ import { registerPrefixCapture } from "./src/om/prefix-compaction/index.js";
 import { registerSelfCompactTool } from "./src/om/checkpoint/self-compact.js";
 import { registerCompactionTrigger } from "./src/om/compaction-trigger.js";
 import { registerStatusBar } from "./src/om/status-bar.js";
-import { registerRecallTool } from "./src/tools/recall";
 import { Runtime } from "./src/om/runtime.js";
 import { captureRegisteredProviderStreams } from "./src/om/provider-stream.js";
 import { installHostInlineCompactionAdapter } from "./src/om/inline-compaction.js";
@@ -106,6 +105,8 @@ export default async (pi: ExtensionAPI) => {
   registerBlackholeExportFlag(pi); // --blackhole-export "<args>" headless export for cron/sync jobs
 
   // Tools
-  registerRecallTool(pi, omRuntime); // unified recall service, budget-capped
+  // The recall tool is intentionally not registered: session history is
+  // browsed through the bundled session-recall skill/script instead of paying
+  // prompt-guideline + tool-schema cost in every session.
   registerSelfCompactTool(pi, omRuntime); // agent-requested compaction handoff
 };
