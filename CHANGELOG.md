@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Memory reviews no longer repeat on later turns after a successful review finds nothing to record.** An older reflection could leave pruning progress stuck even when the latest observations had been reviewed. The pruner now uses that review's coverage whether it drops anything or keeps everything.
+
 ---
 
 ## [0.6.2] - 2026-12-28

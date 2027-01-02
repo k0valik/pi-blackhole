@@ -261,6 +261,8 @@ At session shutdown, regular scheduling is suppressed synchronously — before t
 2. **Reflector** — `runReflectorStage()`: collect new observations since last reflection, run reflector agent loop, append/save reflections
 3. **Dropper** — `runDropperStage()`: collect active observations, run dropper agent loop, append/save drops
 
+A successful reflector review that emits no reflections writes no reflection entry. When it has observation coverage, it passes that coverage to the dropper in the same run so an older reflection does not hold back dropper progress, even if the dropper keeps every observation.
+
 Each stage clears `failedInCycle` between stages. Cursor state is flushed to pending file after all stages complete.
 
 ### Cursor system

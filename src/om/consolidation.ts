@@ -2230,7 +2230,13 @@ async function runReflectorStageBody(
         observationCoverageId ?? entries.at(-1)?.id ?? "unknown",
         "empty",
       );
-      return { outcome: "continue", sameRunReflections: [] };
+      // The review completed without a ledger entry. Pass its actual coverage,
+      // not the cursor fallback, so an older reflection cannot pin the dropper.
+      return {
+        outcome: "continue",
+        sameRunReflections: [],
+        effectiveReflectionCoverageId: observationCoverageId,
+      };
     }
     if (!observationCoverageId) {
       runtime.advanceCursor("reflector", entries.at(-1)?.id ?? "unknown", "empty");
