@@ -972,6 +972,90 @@ afterEach(() => {
   rmSync(cursorTestDir, { recursive: true, force: true });
 });
 
+describe.each([
+  { selection: "selected drops", droppedIds: ["bbbbbbbbbbbb"], state: "recorded" },
+  { selection: "no drops", droppedIds: undefined, state: "empty" },
+])(
+  "runConsolidationPipeline after an empty reflection review ($selection)",
+  ({ droppedIds, state }) => {
+    function emptyReviewFixture(): PipelineFixture {
+      const fixture = makePipelineFixture({
+        observeAfterTokens: 100_000,
+        entries: [
+          rawMessage("old-source", "Previously reviewed"),
+          observationsRecordedEntry("old-observations", {
+            coversUpToId: "old-source",
+            observations: [observation("aaaaaaaaaaaa", { sourceEntryIds: ["old-source"] })],
+          }),
+          reflectionsRecordedEntry("old-reflections", {
+            coversUpToId: "old-source",
+            reflections: [reflection("dddddddddddd", ["aaaaaaaaaaaa"])],
+          }),
+          observationsDroppedEntry("old-drops", {
+            coversUpToId: "old-source",
+            observationIds: ["aaaaaaaaaaaa"],
+          }),
+          rawMessage("reviewed-source", "Reviewed content. ".repeat(200)),
+          observationsRecordedEntry("new-observations", {
+            coversUpToId: "reviewed-source",
+            observations: [
+              observation("bbbbbbbbbbbb", { tokenCount: 200, sourceEntryIds: ["reviewed-source"] }),
+              observation("cccccccccccc", { tokenCount: 200, sourceEntryIds: ["reviewed-source"] }),
+            ],
+          }),
+        ],
+      });
+      fixture.runtime.config.compaction = "auto";
+      fixture.runtime.config.reflectAfterTokens = 100;
+      // The active pool is above the 10% cadence floor and below 70% pressure,
+      // including after a drop. The next turn must not pass the new-data gate.
+      fixture.runtime.config.observationsPoolMaxTokens = 1_000;
+      fixture.runtime.config.dropperPoolFullnessThreshold = 0.1;
+      fixture.runtime.config.dropperPressureThreshold = 0.7;
+      agents.runReflector.mockResolvedValue({ reflections: undefined });
+      agents.runDropper.mockResolvedValue(droppedIds);
+      return fixture;
+    }
+
+    test("advances the dropper cursor to the reviewed observation coverage", async () => {
+      const fixture = emptyReviewFixture();
+      await fixture.run();
+
+      expect(agents.runReflector).toHaveBeenCalledOnce();
+      expect(agents.runDropper).toHaveBeenCalledOnce();
+      expect(fixture.runtime.getCursor("dropper")).toEqual({ entryId: "reviewed-source", state });
+    });
+
+    test("appends only real drop results, anchored to the reviewed observation coverage", async () => {
+      const fixture = emptyReviewFixture();
+      const originalLength = fixture.entries.length;
+      await fixture.run();
+
+      expect(fixture.entries.slice(originalLength)).toEqual(
+        droppedIds
+          ? [
+              expect.objectContaining({
+                customType: "om.observations.dropped",
+                data: expect.objectContaining({
+                  coversUpToId: "reviewed-source",
+                  observationIds: droppedIds,
+                }),
+              }),
+            ]
+          : [],
+      );
+    });
+
+    test("is not due on the next turn without a new observation batch", async () => {
+      const fixture = emptyReviewFixture();
+      await fixture.run();
+      fixture.entries.push(rawMessage("next-source", "Unobserved content. ".repeat(200)));
+
+      expect(anyStageDue(fixture.entries, fixture.runtime)).toBe(false);
+    });
+  },
+);
+
 describe("worker attempt hard timeout", () => {
   test("observer falls through to the next model after the deadline", async () => {
     vi.useFakeTimers();
